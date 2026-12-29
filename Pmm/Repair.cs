@@ -6,7 +6,10 @@ using static Workspace;
 record RepairPolicy(ReviewRange Range,int[] Targets,int[] Keep,int MaxRounds,int MaxEdits,
     double MaxDeltaDegrees,double MinGain,Landmark[] Points,double Margin,ContactHold[] Contacts,Plant[] Plants);
 record RepairPatch(string Audit,Edit[][] Rounds);
-record RepairOutcome(Book Book,byte[] Bytes,string Token,object Report);
+record RepairOutcome(Book Book,byte[] Bytes,string Token,object Report)
+{
+    public object Response(bool confirmed,bool images=false) => new { Report,Token,confirmed,images };
+}
 
 sealed class Repair
 {

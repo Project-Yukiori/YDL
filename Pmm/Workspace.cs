@@ -11,6 +11,8 @@ static class Workspace
         WriteIndented = true,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
+    public static System.Text.Json.Nodes.JsonNode Schema<T>() =>
+        System.Text.Json.Schema.JsonSchemaExporter.GetJsonSchemaAsNode(Json,typeof(T),new() { TreatNullObliviousAsNonNullable=true });
     public static T Load<T>(string path)
     {
         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));

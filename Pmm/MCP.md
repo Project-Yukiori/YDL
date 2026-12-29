@@ -1,0 +1,103 @@
+# 用本地 MCP 审阅和返修动作
+
+Ydl.Pmm 自带 stdio 入口。客户端启动一个子进程，通过标准输入输出交换 JSON，关闭输入即退出。无需安装服务、注册工具、改用户配置或联网。默认只读工程选区。
+
+## 最短复跑
+
+按 [构建说明](README.md) 准备 Release 程序。从仓库根运行下面的 PowerShell 命令，使用两个新目录。第二个脚本是 Python 标准库客户端。它用第一个脚本自制的 PMM、选区和候选模拟人工批准，实际启动 stdio 进程，仅用于这些样例。
+
+~~~powershell
+$p = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+python -B sample/feedback.py $p feedback-result
+python -B sample/bridge.py $p feedback-result bridge-result
+~~~
+
+打开 feedback-result/normal/frames/index.html 看同帧图。bridge-result 中的 tools.json 和 approved-tools.json 是实际发现的工具模式，draft.json 是草稿，reviewed.ydlp 是确认件，changed.pmm 是原生导出，undone.ydlp 是逐字节恢复的底稿。
+
+## 手工走一遍
+
+先导入指定镜头。这组命令沿用上面的样例。换工程时重新指定编码、角色、轨道、锁和帧窗，替换策略中的 revision 和 modelSha256 为当前摘要值。
+
+~~~powershell
+$d = 'feedback-result/normal'
+$b = "$d/selected.ydlp"
+$policy = "$d/policy.json"
+$patch = "$d/repair.json"
+dotnet $p import "$d/scene.pmm" 932 "$d/scope.json" $b
+dotnet $p feedback summary $b --scoped
+dotnet $p feedback query-range $b "$d/short.json" --scoped --detail
+dotnet $p feedback audit $b $policy
+~~~
+
+让本地 MCP 客户端以 dotnet 为程序，按下表提供参数，变量替换为实际值。每一行都是一次独立启动。
+
+| 启动参数 | 工具 | 持久化权限 |
+| --- | --- | --- |
+| $p mcp $b | summary、query-range | 无 |
+| $p mcp $b $policy | 上述及 audit | 无 |
+| $p mcp $b $policy --draft | 上述及 preview | 仅内存 |
+| $p mcp $b $policy --approve $token $next | 上述及 confirm | 一次另存指定候选到固定新文件 |
+
+在草稿进程中检查 preview 返回的原始键、每轮修正、支撑、接触、边距、保护帧和未知项。需要画面对照时，由创作者将补丁保存在本地，用 CLI 复算并生成新审片目录。
+
+~~~powershell
+$review = dotnet $p feedback preview $b $policy $patch --frames "$d/my-review" | ConvertFrom-Json
+$review.data.report.rounds | Format-Table round, oldScore, score, gain
+$token = $review.data.token
+$next = "$d/accepted.ydlp"
+~~~
+
+预览令牌是候选指纹，单靠知道指纹无法赋权。MCP 的 --approve 参数和 confirm 的 token 都要求 64 位 ASCII 十六进制，大小写等价，不接受空格、前缀或截短。预览仍返回大写值。其他摘要和独立 CLI 的校验规则不变。仅在创作者接受整个候选后，才以该令牌和自选目标另启授权进程。不要让工具调用者控制启动参数或赋予它通用命令执行权限。
+
+客户端用同一补丁和令牌调用 confirm。服务端重开工程，核对模板、依赖、历史和策略，重算全部轮次，令牌必须同时匹配启动授权和请求。只允许在原目录新建 .ydlp，不覆盖旧文件。每次调用仍以启动底稿为准。确认后关闭输入，另开新文件继续编辑。
+
+~~~powershell
+dotnet $p feedback summary $next --scoped
+dotnet $p export $next "$d/accepted.pmm"
+dotnet $p undo $next $review.data.report.nextRevision "$d/reverted.ydlp"
+~~~
+
+## 客户端格式
+
+每行一个 UTF-8 JSON-RPC 2.0 对象，行尾 LF。输入每行最多 1 MiB，不接收批量数组。以下请求依次发送，等初始化成功后再通知，通知没有响应。
+
+~~~jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local-review","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"summary","arguments":{}}}
+~~~
+
+工具名填入 params.name，参数对象填入 params.arguments。文件示例均传入解析后的 JSON 内容。不能追加路径、策略覆盖或权限参数。
+
+| 工具 | arguments 内容 |
+| --- | --- |
+| summary | 空对象，可加布尔值 detail |
+| query-range | range 取 short.json 对象，含 revision、actor、modelSha256、track、start、end。可加 detail |
+| audit | 空对象。返回固定策略的 audit 摘要和基线 |
+| preview | patch 取 repair.json 对象，含 audit 和 rounds。每轮为编辑数组，各项有 track、frame、action 和 values |
+| confirm | 与 preview 相同的 patch，另加字符串 token |
+
+支持 2025-11-25、2025-06-18、2025-03-26、2024-11-05。未识别版本时返回 2025-11-25，客户端不支持时应断开。成功结果在 content 的 text 中给出 JSON，与对应 CLI 的 data 相同。前两个版本另有 structuredContent。无效方法、格式、未授权工具等返回 JSON-RPC error。工具执行被拒返回 isError=true 和 where、message，省略路径和原始异常。启动失败退出 2，正常 EOF 退出 0。仅支持串行请求及 ping。
+
+### 定位返修被拒的原因
+
+先看 where。patch.rounds[0][1] 表示首轮第二项，patch.rounds[0] 表示整轮检查。preview 和 confirm 返回相同的修正诊断。
+
+| message | 如何处理 |
+| --- | --- |
+| unapproved target | 选用 audit 列出的目标键 |
+| unapproved track or channel | 核对授权骨轨、hingeZ 和单个角度值 |
+| angle budget | 输入角度与底稿的差值超过限额，减小改动 |
+| native angle budget | 原生四元数回读后越界，给编码误差留出余量 |
+| no local improvement | 有改动的键没有向参考角靠近 |
+| insufficient improvement | 单键改善但整轮分数降幅未达 minGain |
+| invalid approval / stale approval | 检查令牌格式，复核底稿、策略、候选与启动授权 |
+
+只返回预先列明的固定原因。参数解析错误用 invalid arguments，其他未公开原因用 request rejected，不转发含文件名的原始错误、证据或输入内容。
+
+## 选区和边界
+
+MCP 的 summary 和 query-range 对应 CLI 的 --scoped 视图，参数放在 --detail 前。按导入时的角色、轨道和 30 fps 半开帧窗筛选键，空轨计零，首尾帧为 null。只显示所选轨道与窗口相交的锁段。子查询邻键不越出工程选区。切镜仍提示碰到窗口的保护对。详细姿势可由范围外插值、先前状态与依赖骨共同决定。旧 CLI 不加参数时保留原有邻键、全轨统计和锁清单。裁剪不影响求值和实际审计。审片对若要求读取工程选区外的姿态，MCP 拒绝该策略，请重新选择完整保护对。
+
+返修限于 [反馈入口](FEEDBACK.md) 的独立局部 Z 轴反转键。策略限定可改键和预算，也授权返回指定接触、支撑和构图探针。启动前检查这些探针和模型名称等元数据。无 shell、任意文件或网络工具。仅用可信本地工程，避免并发改写。复核不提供跨文件事务。

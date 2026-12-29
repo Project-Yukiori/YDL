@@ -47,6 +47,8 @@ static class FeedbackCli
         {
             bool detail = args.LastOrDefault()=="--detail";
             if (detail && operation is "summary" or "query-range") args=args[..^1];
+            bool scoped = args.LastOrDefault()=="--scoped" && operation is "summary" or "query-range";
+            if (scoped) args=args[..^1];
             Require(args.Length>=2,"feedback operation project ...");
             where = "project";
             var (book,scene,scope,revision) = Open(args[1]);
@@ -54,11 +56,11 @@ static class FeedbackCli
             switch (args)
             {
                 case ["summary",_]:
-                    data = FeedbackQuery.Summary(scene,scope,revision,detail);
+                    data = FeedbackQuery.Summary(scene,scope,revision,detail,scoped);
                     break;
                 case ["query-range",_,var range]:
                     where = "range";
-                    data = FeedbackQuery.Read(scene,scope,revision,Load<ReviewRange>(range),detail);
+                    data = FeedbackQuery.Read(scene,scope,revision,Load<ReviewRange>(range),detail,scoped);
                     break;
                 case ["audit",_,_]:
                 case ["preview",_,_,_]:
@@ -84,12 +86,11 @@ static class FeedbackCli
                             "numeric only for other aspect ratios");
                         Review(scene,outcome.Bytes,args[5],review.Frames);
                     }
-                    data = new { outcome.Report, outcome.Token, confirmed=operation=="confirm",
-                        images=operation=="preview" && args.Length==6 };
+                    data = outcome.Response(operation=="confirm",operation=="preview" && args.Length==6);
                     break;
                 default:
                     where = "arguments";
-                    throw new ArgumentException("summary book [--detail] | query-range book range [--detail] | audit book policy | preview book policy patch [--frames newDir] | confirm book policy patch token new.ydlp");
+                    throw new ArgumentException("summary book [--scoped] [--detail] | query-range book range [--scoped] [--detail] | audit book policy | preview book policy patch [--frames newDir] | confirm book policy patch token new.ydlp");
             }
             Print(new { protocol=Protocol,operation,mode,ok=true,data });
             return 0;

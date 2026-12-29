@@ -3,6 +3,7 @@ using System.Text.Json;
 using static Template;
 using static Workspace;
 
+if (args is ["mcp",..]) return McpServer.Run(args[1..]);
 if (args is ["feedback",..]) return FeedbackCli.Run(args[1..]);
 
 try
