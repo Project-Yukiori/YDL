@@ -31,7 +31,8 @@ static class Splice
             for (int i=0;i<keys.Length;i++)
             {
                 var k=keys[i];
-                Require((i==0 || keys[i-1].Frame<k.Frame) && k.PreviousIndex==(i==0 ? 0 : keys[i-1].ObjectIndex) &&
+                // The PMM reader validates root previous ids but never follows them.
+                Require((i==0 || keys[i-1].Frame<k.Frame && k.PreviousIndex==keys[i-1].ObjectIndex) &&
                     k.NextIndex==(i+1==keys.Length ? 0 : keys[i+1].ObjectIndex),"broken splice chain "+id);
             }
         }

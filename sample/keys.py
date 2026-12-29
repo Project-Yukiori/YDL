@@ -167,6 +167,40 @@ def apply(project,plan,name,verify=True):
 smile=dict(track="m7/f0",action="insert",frame=112,value=0)
 arm=dict(track="m7/b1",action="insert",frame=100,value=18)
 plan=request(book,[smile,arm])
+# These initial previous words are valid ids, but never edges in the forward traversal.
+def root_case(name,roots):
+    source=out/(name+"-source.pmm")
+    image=bytearray(original)
+    for lane,value in roots.items():
+        struct.pack_into("<i",image,track(inventory,lane)[0]["offset"]+4,value)
+    source.write_bytes(image)
+    project=out/(name+"-source.ydlp")
+    details=cli("import",source,932,out/"scope.json",project)["timing"]
+    assert all(track(details,lane)[0]["previousIndex"]==value for lane,value in roots.items())
+    return project,source
+
+
+def check_roots(name,roots):
+    project,source=root_case(name,roots)
+    updated,result,actual=apply(project,request(project,[smile,arm]),name,False)
+    data=(out/(name+".pmm")).read_bytes()
+    for lane in roots:
+        old=track(inventory,lane)[0]["offset"]
+        new=track(actual,lane)[0]["offset"]
+        assert data[new+4:new+8]==source.read_bytes()[old+4:old+8]
+    for lane in ("m7/f0","m7/b1"):
+        keys=track(actual,lane)
+        assert all(a["nextIndex"]==b["objectIndex"] and b["previousIndex"]==a["objectIndex"]
+                   for a,b in zip(keys,keys[1:]))
+        assert keys[-1]["nextIndex"]==0
+    restored=out/(name+"-undo.ydlp")
+    cli("undo",updated,result["token"],restored)
+    assert restored.read_bytes()==project.read_bytes()
+    ok(name+" preserved initial previous words with strict additional links and undo")
+
+
+check_roots("other-roots",{"m19/b1":1,"camera":2})
+check_roots("edited-roots",{"m7/b1":1,"m7/b4":82,"m7/f0":50,"m7/f1":1})
 first,review,after=apply(book,plan,"hold")
 assert track(after,"m7/f0")[1]["frame"]==112 and track(after,"m7/b1")[2]["frame"]==100
 assert next(i for i in review["report"]["impacts"] if i["track"]=="m7/f0")["before"]["weight"]>.9
@@ -315,6 +349,20 @@ broken.write_bytes(corrupt)
 cli("import",broken,932,out/"scope.json",blocked,error="invalid link")
 assert raw.read_bytes()==original and book.read_bytes()==initial
 ok("bad native reference stops import before any project file is published")
+for name,pos,value,error in [
+    ("dangling-root",start+4,987654,"invalid link"),
+    ("inconsistent-back",extra+2*62+8,4,"next/previous links disagree"),
+    ("inconsistent-forward",start+58+8,80,"next/previous links disagree")]:
+    corrupted=bytearray(original)
+    struct.pack_into("<i",corrupted,pos,value)
+    file=out/(name+".pmm")
+    file.write_bytes(corrupted)
+    cli("import",file,932,out/"scope.json",blocked,error=error)
+    assert file.read_bytes()==corrupted
+    ok("reject "+name+" before import")
+for name,lane,obj,op in [("orphan-target","m7/f0",58,drop[1]),("orphan-other","m7/f1",52,morph)]:
+    special,_=root_case(name,{lane:obj})
+    reject(name,special,request(special,[arm,op]),"splice would orphan initial previous id")
 
 
 def variant(name,last,latest=False):

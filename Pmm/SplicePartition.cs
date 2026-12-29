@@ -41,10 +41,14 @@ sealed class SplicePartition
             for (int i=0;i<edit.After.Length;i++)
             {
                 var lane=edit.After;
-                links.Add(lane[i].ObjectIndex,(i==0 ? 0 : lane[i-1].ObjectIndex,
+                links.Add(lane[i].ObjectIndex,(i==0 ? lane[i].PreviousIndex : lane[i-1].ObjectIndex,
                     i+1==lane.Length ? 0 : lane[i+1].ObjectIndex));
             }
         }
+        // Root previous fields are preserved verbatim, including those on untouched lanes.
+        var deletedIds=removed.Select(k=>k.ObjectIndex).ToHashSet();
+        Require(!old.Take(initial).Any(k=>deletedIds.Contains(k.PreviousIndex)),
+            "splice would orphan initial previous id");
         rows=old.Where(k=>!removed.Contains(k)).Concat(added).ToArray();
         byte[] data=new byte[checked(End-Start+(rows.Length-old.Length)*size)];
         using var writer=new BinaryWriter(new MemoryStream(data));
@@ -64,7 +68,7 @@ sealed class SplicePartition
             int pos=checked((int)writer.BaseStream.Position);
             writer.Write(source.Bytes,(int)k.Offset,extra ? size : size-4);
             int link=pos+(extra ? 8 : 4);
-            BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(link),pair.Prev);
+            if (extra) BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(link),pair.Prev);
             BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(link+4),pair.Next);
         }
         if (rows.Length==initial) writer.Write(0);
