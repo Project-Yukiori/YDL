@@ -108,8 +108,49 @@ def draft(book,rules,audit,name,rounds,*options):
     return path,result
 
 
+def cuts(book):
+    folder = book.parent
+    selection = json.loads((folder/"scope.json").read_bytes())
+    for source,declared in [("declared",[19]),("inferred",[])]:
+        case = folder/source
+        case.mkdir()
+        project_file = folder/(source+".ydlp")
+        cli("import",folder/"scene.pmm",932,save(case/"scope.json",dict(selection,cuts=declared)),project_file)
+        pair = [dict(left=19,right=20,source=source)]
+        summary = measure(project_file,"summary")
+        assert summary["cuts"]==[19] and summary["cutPairs"]==pair
+        rules = policy(project_file)
+        audit = measure(project_file,"audit",save(case/"policy.json",rules))
+        assert audit["cutPairs"]==pair and {19,20}<=set(audit["keep"])
+        query = dict(rules["range"],start=17,end=22,track="camera")
+        path = save(case/"range.json",query)
+        short = measure(project_file,"query-range",path)
+        result = measure(project_file,"query-range",path,"--detail")
+        save(case/"detail.json",result)
+        assert short["cutPairs"]==result["cutPairs"]==pair and result["cutCount"]==1
+        assert short["flags"]==result["flags"]==[] and [k["value"] for k in result["keys"]]==[-26,-18]
+        assert [i["frame"] for i in result["boundaryImpacts"]]==[19,20]
+        trace = result["observation"]["traces"][0]
+        assert trace["transitions"]==3 and [(c["left"],c["right"]) for c in trace["cuts"]]==[(19,20)]
+        after,next_frame = trace["samples"][3:]
+        assert after["frame"]==20 and after["cut"] and all(after[k] is None for k in
+            ("velocity","angularVelocity","acceleration","angularAcceleration"))
+        assert next_frame["velocity"] is not None and next_frame["acceleration"] is None
+        legacy = dict(actor=7,start=17,end=22,tracks=["camera"],detail=True)
+        old = cli("observe",project_file,save(case/"legacy.json",legacy))["traces"][0]["samples"][3]
+        assert old["cut"]==bool(declared) and old["velocity"]==(None if declared else [0,0,8])
+        ok(source+" camera cut, isolated derivatives, protected endpoints and independent observe")
+        for start,end in [(17,20),(20,22)]:
+            path = save(case/f"{start}.json",dict(query,start=start,end=end))
+            part = measure(project_file,"query-range",path,"--detail")
+            assert part["cutPairs"]==pair and part["observation"]["partialCuts"]==[19]
+            assert part["observation"]["traces"][0]["cuts"]==[] and part["flagCount"]==0
+        ok(source+" cut touching either boundary of a half-open window")
+
+
 initial = [edit(30,-14),edit(40,-16)]
 book,offsets = project("normal")
+cuts(book)
 folder = book.parent
 contract = policy(book)
 rules = save(folder/"policy.json",contract)

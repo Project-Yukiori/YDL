@@ -16,6 +16,7 @@ sealed class Repair
     readonly ReviewRange r;
     readonly Vector3 axis;
     readonly Bend[] targets;
+    readonly CutPair[] cutPairs;
     readonly int[] keep;
     readonly RepairGuards guards;
     readonly GuardEvidence baseline;
@@ -37,12 +38,14 @@ sealed class Repair
             "cannot certify IK constraints");
         FkSolve.RequireIndependent(scene,r.Actor);
         axis = Hinge.Axis(scene,r.Track,"Z");
-        scope = allowed with { Cuts=CameraSafety.Cuts(scene,allowed) };
+        var allCuts = FeedbackQuery.Cuts(scene,allowed);
+        scope = allowed with { Cuts=allCuts.Select(c=>c.Left).ToArray() };
+        cutPairs = allCuts.Where(c=>c.Touches(r)).ToArray();
         var readings = keys.Cast<PmmBoneKeyframe>().Select(k=>new KeyReading(k.Frame,Hinge.Angle(k.Rotation,axis))).ToArray();
         Require(!readings.Zip(readings.Skip(1)).Any(pair=>pair.Second.Frame>=r.Start && pair.First.Frame<r.End &&
             Math.Abs(pair.First.Value!.Value-pair.Second.Value!.Value)>=180),"ambiguous rotation interval");
         var bends = FeedbackQuery.Bends(readings,r);
-        var cuts = scope.Cuts!.Where(c=>c<r.End && c+1>=r.Start).SelectMany(c=>new[]{c,c+1});
+        var cuts = cutPairs.SelectMany(c=>new[]{c.Left,c.Right});
         keep = policy.Keep.Concat(cuts).Concat(bends.Where(b=>b.Accent).Select(b=>b.Frame)).Distinct().Order().ToArray();
         targets = policy.Targets.Select(f=>
         {
@@ -71,7 +74,7 @@ sealed class Repair
 
     public object Audit() => new
     {
-        audit,policy,targets,keep,frames=Frames,baseline,
+        audit,policy,targets,keep,cutPairs,frames=Frames,baseline,
         metric="RMS degrees from fixed time-linear neighbors at selected reversals only",
         original=Score(Errors(source)),
         unknown=new[]{"intent beyond protected beats","unprobed contacts and plants","between samples",
