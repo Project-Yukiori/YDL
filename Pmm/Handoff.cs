@@ -60,7 +60,9 @@ record TransferKeys(int Transfer,int Frame,int Giver,int OldBone,int NewBone,Edi
         Require(previous.ParentModelIndex==Giver && previous.ParentBoneIndex==OldBone,"wrong prior attachment");
         Require(k.Frame==Frame && k.ParentModelIndex==Giver && k.ParentBoneIndex==OldBone &&
             Giver!=scope.Actor && k.Visible,"requires final attached accessory key");
-        var (bytes,changes) = Plan.Apply(scene,scope,Edits);
+        var (bytes,changes) = Edits.Length==0
+            ? (scene.Bytes.ToArray(),new List<object>())
+            : Plan.Apply(scene,scope,Edits);
         int offset = checked((int)k.Offset+17);
         BitConverter.GetBytes(scope.Actor).CopyTo(bytes,offset);
         BitConverter.GetBytes(NewBone).CopyTo(bytes,offset+4);
@@ -90,9 +92,8 @@ static class Handoff
         string root = $"m{b.Actor}/b{d.Root}", wrist = $"m{b.Actor}/b{d.To.Wrist}";
         Require(scene.Models[b.Actor].Model.Bones[scene.Bound(root).PmxIndex].ParentIndex<0 &&
             root!=wrist && root!=b.Gaze && wrist!=b.Gaze && d.From.Grip!=d.To.Grip,"invalid root or grip");
-        var edits = new List<Edit> { new(root,f-2,"x",[d.Walk]),new(wrist,f,"x",[d.Reach]) };
-        Template Draft() => new(scene.FileName,book.Page,Plan.Apply(scene,local,edits.ToArray()).Data);
-        var stage = Draft();
+        var (stage,edits) = Plan.Translations(scene,local,[new(root,f-2,"x",[d.Walk]),new(wrist,f,"x",[d.Reach])]);
+        int translations = edits.Count;
         using (var p = stage.Playback(Observation.ForPlayback(stage.Doc),true))
         {
             var goal = TransferAudit.Look(b.Gaze!,d.Prop);
@@ -130,7 +131,8 @@ static class Handoff
                 else Ease(i,d.Meet,angle,Angle(d.Meet));
             }
         }
-        var prior = Draft();
+        var prior = edits.Count==translations ? stage :
+            new Template(scene.FileName,book.Page,Plan.Apply(scene,local,edits.ToArray()).Data);
         var transfer = new TransferKeys(d.Prop,f,a.Actor,d.From.Wrist,d.To.Wrist,edits.ToArray());
         var (candidate,changes) = transfer.Apply(scene,local with { End=scope.End });
         var evidence = TransferAudit.Check(prior,candidate,d,a,b);

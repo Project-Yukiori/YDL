@@ -114,7 +114,21 @@ static class Plan
         return BitConverter.GetBytes(v);
     }
 
-    public static (byte[] Data, List<object> Changes) Apply(Template t, Scope scope, Edit[] edits)
+    public static (byte[] Data, List<object> Changes) Apply(Template t, Scope scope, Edit[] edits) =>
+        Compile(t,scope,edits,null);
+
+    // A handoff specifies destination X values even when the actor is already there.
+    // Validate the full request, but persist only keys that require writing.
+    public static (Template Stage, List<Edit> Edits) Translations(Template scene, Scope scope, Edit[] goals)
+    {
+        var required = new List<Edit>();
+        Require(goals.All(e=>e.Action=="x"),"expected translation goals");
+        var data = Compile(scene,scope,goals,required).Data;
+        var stage = required.Count==0 ? scene : new Template(scene.FileName,scene.Doc.AnsiCodePage,data);
+        return (stage,required);
+    }
+
+    static (byte[] Data, List<object> Changes) Compile(Template t, Scope scope, Edit[] edits, List<Edit>? translations)
     {
         Require(edits.Length > 0, "empty plan");
         var result = t.Bytes.ToArray();
@@ -167,7 +181,10 @@ static class Plan
                     Require(v[0] is > -180 and < 180, "invalid angle");
                     offset += 44; bytes = Director.Bytes(v[0]); break;
                 case (PmmBoneKeyframe b, "x"):
-                    offset += 32; before = b.Translation.X; bytes = Scalar(v[0]); break;
+                    offset += 32; before = b.Translation.X; bytes = Scalar(v[0]);
+                    if (translations!=null && b.Translation.X==BitConverter.ToSingle(bytes)) continue;
+                    translations?.Add(e);
+                    break;
                 case (PmmBoneKeyframe b, "curveX"):
                     Require(v.All(n => n is >= 0 and <= 127 && n == Math.Truncate(n)) && v[0] <= v[2], "invalid curve");
                     offset += 16; before = b.Interpolation.Take(4).Select(n => (int)n).ToArray(); bytes = v.Select(n => (byte)n).ToArray(); break;

@@ -90,6 +90,24 @@ meet {24+shift}
     return (book,doc,script),offsets
 
 
+def ready(root=False,wrist=False,gaze=False):
+    def set_keys(data,keys):
+        if root:
+            struct.pack_into("<f",data,keys["m19/b0",18]+32,3)
+        if wrist:
+            struct.pack_into("<f",data,keys["m19/b3",20]+32,-1.795)
+        if gaze:
+            for f in range(15,24):
+                pos = keys["m19/b5",f]+44
+                data[pos:pos+16] = expected[pos:pos+16]
+    return set_keys
+
+
+at_root,_ = scene("root",modify=ready(root=True))
+root_plan = cli("handoff-preview",*at_root)
+assert not any(c["track"]=="m19/b0" for c in root_plan["changes"])
+ok("receiver already at arrival")
+
 args,offsets = scene("base")
 book,doc,script = args
 folder = book.parent
@@ -136,6 +154,23 @@ for f in range(15,24):
     expected[k:k+16]=struct.pack("<4f",x,y,z,w)
 assert export.read_bytes()==expected and raw==native.read_bytes()
 ok("byte oracle, handoff history and untouched source")
+
+for label,triple,skip in [
+    ("root",at_root,{"m19/b0"}),
+    ("wrist",scene("wrist-ready",modify=ready(wrist=True))[0],{"m19/b3"}),
+    ("both",scene("both",modify=ready(True,True))[0],{"m19/b0","m19/b3"}),
+    ("all",scene("all",modify=ready(True,True,True))[0],{"m19/b0","m19/b3","m19/b5"})]:
+    report = cli("handoff-preview",*triple)
+    assert report["changes"]==[c for c in preview["changes"] if c["track"] not in skip],report["changes"]
+    target = triple[0].parent/"applied.ydlp"
+    assert cli("handoff-apply",*triple,report["token"],target)==report
+    assert all(k["track"] not in skip for k in json.loads(target.read_bytes())["history"][-1]["edits"])
+    cli("export",target,target.with_suffix(".pmm"))
+    assert target.with_suffix(".pmm").read_bytes()==expected
+    undo_path = target.parent/"undone.ydlp"
+    cli("undo",target,report["nextRevision"],undo_path)
+    assert undo_path.read_bytes()==triple[0].read_bytes()
+    ok("ready "+label+" preview, history, native export and undo")
 
 fresh = folder/"fresh.ydlp"
 cli("import",export,932,folder/"scope.json",fresh)
@@ -188,6 +223,12 @@ reject(variant("far",text.replace("3 0.2","3 1.2")),"unreachable grip")
 reject(scene("unauthorized",authorized=False)[0],"accessory outside authorization")
 reject(scene("locked","m19/b3")[0],"manual lock")
 reject(scene("prop","accessory/8")[0],"accessory lock")
+reject(scene("ready-lock","m19/b3",modify=ready(True,True,True))[0],"manual lock")
+reject(scene("ready-prop","accessory/8",modify=ready(True,True,True))[0],"accessory lock")
+reject(scene("ready-denied",modify=ready(True,True,True),authorized=False)[0],"accessory outside authorization")
+loss = at_root[2].with_name("loss.ydl")
+loss.write_text(at_root[2].read_text(encoding="utf-8").replace("arrive 0 18 3","arrive 0 18 3.00000000001"),encoding="utf-8")
+reject((*at_root[:2],loss),"float32 loss")
 blocked = reject(scene("cut",panel=True)[0],"handoff framing")
 assert blocked["evidence"]["frame"]==20
 assert blocked["evidence"]["points"][0]["hits"][0]["id"]=="a9"
