@@ -77,8 +77,8 @@ static class FkAudit
     public static object Check(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
         Dictionary<int,ContactFrame> original, List<object> trials)
     {
-        using var a = before.Playback(before.Doc, bonesOnly:true);
-        using var b = after.Playback(after.Doc, bonesOnly:true);
+        using var a = before.Playback(Observation.ForPlayback(before.Doc), bonesOnly:true);
+        using var b = after.Playback(Observation.ForPlayback(after.Doc), bonesOnly:true);
         Require(a.DurationFrames == b.DurationFrames, "changed duration");
         var probe = FkSolve.Probe(after,r,r.Goal);
         var guards = (r.Protect ?? []).Select(p => (p, left:FkSolve.Probe(before,r,p), right:FkSolve.Probe(after,r,p))).ToArray();
@@ -148,7 +148,7 @@ static class FkAudit
         {
             motion, review, peakError, changedWorldBones = changed, unchangedGuards = outside,
             interpolation = "dense keys, both endpoints fixed; rotation bytes only",
-            unknown = new[] { "unprobed contact, torso overlap and foot slip", "visibility", "physics", "external player" }
+            unknown = new[] { "unprobed contact, torso overlap and foot slip", "visibility", "physics", "lighting", "external player" }
         };
     }
 }

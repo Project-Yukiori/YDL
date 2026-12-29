@@ -93,7 +93,8 @@ static class FkSolve
         var edits = new List<Edit>();
         var trials = new List<object>();
         var original = new Dictionary<int,ContactFrame>();
-        using (var playback = scene.Playback(scene.Doc, bonesOnly:true))
+        var doc = Observation.ForPlayback(scene.Doc);
+        using (var playback = scene.Playback(doc, bonesOnly:true))
         {
             Require(r.End-1 <= playback.DurationFrames, "solve exceeds playback");
             for (int f = r.Start+1; f < r.End-1; f++)
@@ -137,6 +138,8 @@ static class FkSolve
         string nextRevision = Hash(Encode(next));
         string token = Hash(Encode(new { revision, request = r, nextRevision }));
         var report = Encode(new { revision, token, nextRevision, request = r, changes, trials, audit,
+            substitutedSavedLight = doc != scene.Doc,
+            warning = doc == scene.Doc ? null : Observation.StartupLightWarning,
             pmIn = Hash(scene.Bytes), pmOut = Hash(data) });
         if (args[0] == "solve-apply")
         {

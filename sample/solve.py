@@ -185,7 +185,46 @@ def solve(label, book, scope, options):
     return preview,dest
 
 
+def startup_light(baseline):
+    # The fixture contains one 37-byte initial light key and no extra keys,
+    # then the saved color and direction. Only zero the latter for the replay.
+    light = records["light",0]["offset"]
+    assert struct.unpack_from("<i",original,light+37) == (0,)
+    saved = light+37+4+12
+    assert original[saved:saved+12] == original[light+24:light+36] != bytes(12)
+    data = bytearray(original)
+    data[saved:saved+12] = bytes(12)
+    source = rig/"zero.pmm"
+    source.write_bytes(data)
+    book,_ = project("zero",path=source)
+    plan = save("zero-request",dict(table,revision=cli("info",book)["revision"]))
+    preview = cli("solve-preview",book,plan)
+    assert preview["substitutedSavedLight"] and "initial light key" in preview["warning"]
+    assert not baseline["substitutedSavedLight"] and baseline["warning"] is None
+    assert preview["changes"] == baseline["changes"] and preview["audit"] == baseline["audit"]
+    dest = rig/"zero-solved.ydlp"
+    assert cli("solve-apply",book,plan,preview["token"],dest) == preview
+    exported = rig/"zero-edited.pmm"
+    cli("export",dest,exported)
+    expected = bytearray((rig/"desk.pmm").read_bytes())
+    expected[saved:saved+12] = bytes(12)
+    assert exported.read_bytes() == expected and source.read_bytes() == data
+    print("PASS zero saved light, unchanged FK and byte-exact lighting",flush=True)
+
+    data[light+24:light+36] = bytes(12)
+    dark = rig/"dark.pmm"
+    dark.write_bytes(data)
+    book,_ = project("dark",path=dark)
+    plan = save("dark-request",dict(table,revision=cli("info",book)["revision"]))
+    before = {p:p.read_bytes() for p in rig.iterdir()}
+    cli("solve-preview",book,plan,error="invalid initial light direction")
+    cli("solve-apply",book,plan,"invalid",rig/"blocked-light.ydlp",error="invalid initial light direction")
+    assert before == {p:p.read_bytes() for p in rig.iterdir()}
+    print("PASS invalid initial light refuses preview and apply",flush=True)
+
+
 desk,solved = solve("desk",a,scope_a,table)
+startup_light(desk)
 bend,_ = solve("elbow",a,scope_a,dict(table,start=11,end=14))
 assert [c["track"] for c in bend["changes"]] == ["m7/b2"]
 assert bend["trials"][0]["result"]["depth"] == 2

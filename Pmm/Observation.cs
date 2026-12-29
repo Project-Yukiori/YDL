@@ -49,9 +49,12 @@ static class Observation
         return p => new(Weight: morph.Evaluate(p.CurrentFrame)[0]);
     }
 
+    internal const string StartupLightWarning =
+        "Zero saved light direction replaced in memory by initial light key for playback startup only. Lighting unverified.";
+
     // Saved editor lighting is consumed once by the constructor, before the first Seek.
     // Supply a valid initial direction only for this unused view. Keep all light keys intact.
-    static PmmDocument ForPlayback(PmmDocument doc)
+    internal static PmmDocument ForPlayback(PmmDocument doc)
     {
         if (doc.Light.Direction != Vector3.Zero) return doc;
         float length2 = doc.Light.InitialKeyframe.Direction.LengthSquared();
@@ -139,8 +142,7 @@ static class Observation
             revision, request, profile, verified, locks = scope.Locks, states = States(actor, request),
             partialCuts = ids.Contains("camera") ? cuts.Where(f => f == request.Start - 1 || f == request.End - 1) : [],
             substitutedSavedLight = doc != scene.Doc,
-            warning = doc == scene.Doc ? null :
-                "Zero saved light direction replaced in memory by initial light key for playback startup only. Lighting unverified.",
+            warning = doc == scene.Doc ? null : StartupLightWarning,
             doc.Settings.PhysicsSimulationMode,
             time = new { fps = 30, window = "[start,end)", sampling = "integer Seek(start) then Advance; verifyFrames use independent Seek" },
             coordinates = "MMD left-handed Y up, PMX units; world xyz and quaternion xyzw, camera +Z forward; local relative to PMX parent",

@@ -22,6 +22,8 @@ $revision = Read-Host "输入 info 中的 revision"
 dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
 ```
 
+求解和回读均只检查骨骼与几何。若保存的灯光方向恰为零，播放器启动时在内存中临时使用首光键方向。报告的 substitutedSavedLight 与 warning 会说明替代来源。若首光键方向也无效，预览和应用均拒绝。原始光照数据保留，未验证光照效果。
+
 预览只读。确认时重算、核请求和版本，再按普通编辑历史记录一组旋转。token 绑定原修订、请求和新修订，撤销用新修订。导出的 PMM 无求解器依赖，可按原模板流程重导入。要继续手改，在普通 preview 和 apply 中按原轨道及帧指定 `hingeX`、`hingeY` 或 `hingeZ`，values 给一个绝对角度。普通编辑仍受原选区和局部键锁限制，不会自动重跑本次求解约束。
 
 ## 请求
