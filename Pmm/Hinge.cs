@@ -41,13 +41,29 @@ static class Hinge
         return new(axis*q.Z, q.W);
     }
 
+    // Match the writer's float32 axis * sin(half angle) exactly. Dividing
+    // the largest component back can round to a neighboring float, so try
+    // those scales too. Every candidate must reproduce all three components.
+    static bool EncodedOnAxis(Vector3 v, Vector3 axis)
+    {
+        var a = Vector3.Abs(axis);
+        int i = a.X >= a.Y && a.X >= a.Z ? 0 : a.Y >= a.Z ? 1 : 2;
+        float scale = v[i] / axis[i];
+        return axis * scale == v || axis * float.BitIncrement(scale) == v ||
+            axis * float.BitDecrement(scale) == v;
+    }
+
     public static double Angle(Quaternion q, Vector3 axis, JointLimit? limits = null)
     {
+        Require(EncodedOnAxis(new(q.X,q.Y,q.Z), axis), "requires normalized single-axis FK keys");
+        return SampleAngle(q, axis, limits);
+    }
+
+    // Only for local interpolation between validated native keys.
+    public static double SampleAngle(Quaternion q, Vector3 axis, JointLimit? limits)
+    {
         var v = new Vector3(q.X, q.Y, q.Z);
-        float swing = Vector3.Cross(v,axis).Length();
-        bool cardinal = axis == Vector3.UnitX || axis == Vector3.UnitY || axis == Vector3.UnitZ;
-        Require(q.W > 0 && Math.Abs(q.LengthSquared()-1) < 1e-6 &&
-            (cardinal ? Vector3.Cross(v,axis) == Vector3.Zero : swing <= 1e-6), "requires normalized single-axis FK keys");
+        Require(q.W > 0 && Math.Abs(q.LengthSquared()-1) < 1e-6, "requires normalized single-axis FK keys");
         double angle = Math.Atan2(Vector3.Dot(v,axis), q.W) * 360 / Math.PI;
         // PMM stores float32 components. Only the exact encoded endpoint may round
         // back across its inclusive limit. A neighboring quaternion gets no leeway.

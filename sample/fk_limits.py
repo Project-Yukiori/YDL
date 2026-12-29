@@ -46,18 +46,18 @@ def yaw(degrees):
     return (0,math.sin(t),0,math.cos(t))
 
 
-def variant(name, rotations, sparse=False):
+def variant(name, rotations, sparse=False, track_id="m7/b5", selection=scope, both_sides=False):
     data = bytearray(raw)
     for (track,f),q in rotations.items():
         struct.pack_into("<4f",data,offset[track,f]+44,*q)
     if sparse:
         for (track,f),pos in offset.items():
-            if track == "m7/b5" and f >= 3:
-                struct.pack_into("<i",data,pos+4,f+1)
+            if track == track_id and f >= 3:
+                struct.pack_into("<i",data,pos+4,f+1+int(both_sides and f>=6))
     path = out/(name+".pmm")
     path.write_bytes(data)
     book = path.with_suffix(".ydlp")
-    cli("import",path,932,scope,book)
+    cli("import",path,932,selection,book)
     return book
 
 
@@ -122,6 +122,82 @@ class HingeLimits(unittest.TestCase):
         for frame in (2,4,6):
             book = variant(f"swing{frame}",{("m7/b5",frame):(1e-9,0,0,1)})
             cli("solve-preview",book,plan(book,1),error="normalized single-axis")
+
+
+class WristAxes(unittest.TestCase):
+    wrist = "m7/b3"
+
+    def setUp(self):
+        self.selection = save("wrist",dict(actor=7,start=0,end=48,tracks=[self.wrist],locks=[]))
+        self.addCleanup((out/"actor.pmx").write_bytes,model())
+
+    def axes(self, x, z):
+        rig = model()
+        tag = "右手首".encode()
+        base = rig.index(tag)+len(tag)+4
+        self.assertEqual(struct.unpack_from("<H",rig,base+17),(26,))
+        (out/"actor.pmx").write_bytes(rig[:base+17]+struct.pack("<H",26|0x800)+
+            rig[base+19:base+31]+struct.pack("<6f",*x,*z)+rig[base+31:])
+
+    def scene(self, name, axis, direction, target, rotations, sparse=False):
+        root = (.2,-.3,.1,math.sqrt(.86))
+        data = {("m7/b2",f):root for f in (2,3,6,7)}
+        data.update({(self.wrist,f):q for f,q in rotations.items()})
+        book = variant(name,data,sparse,self.wrist,self.selection,both_sides=True)
+        goal = dict(source=self.wrist,point=[0,0,0],axis=direction,targetBone="m19/b3",
+                    targetPoint=target,tolerance=0)
+        joint = dict(track=self.wrist,pmxIndex=3,axis=axis,min=-45,max=45)
+        start = 3+int(sparse)
+        request = save(name+"-plan",dict(revision=cli("info",book)["revision"],actor=7,
+            start=start,end=start+3,mode="gaze",goal=goal,joints=[joint],iterations=12,
+            maxError=.0001,maxStep=45,maxAcceleration=90))
+        return book,request
+
+    def reject(self, book, request):
+        files = [book,book.with_suffix(".pmm"),request,out/"actor.pmx"]
+        before = [p.read_bytes() for p in files]
+        blocked = out/"blocked.ydlp"
+        cli("solve-preview",book,request,error="normalized single-axis")
+        cli("solve-apply",book,request,"invalid",blocked,error="normalized single-axis")
+        self.assertFalse(blocked.exists())
+        self.assertEqual(before,[p.read_bytes() for p in files])
+
+    def accept(self, book, request):
+        result = cli("solve-preview",book,request)
+        dest = out/(book.stem+"-edited.ydlp")
+        cli("solve-apply",book,request,result["token"],dest)
+        cli("export",dest,dest.with_suffix(".pmm"))
+        return result["audit"]["motion"][0]
+
+    def test_signed_axes(self):
+        for sign in (-1,1):
+            for axis,look,target,swing in (
+                ("Z",[2,0,0],[-1,1.000001,0],(0,1e-9,0,1)),
+                ("X",[0,2,0],[-2,1,1.000001],(0,1e-9,0,1)),
+                ("Y",[2,0,0],[-1,0,-1.000001],(1e-9,0,0,1))):
+                self.axes((sign if axis=="X" else 1,0,0),(0,0,1 if axis=="X" else sign))
+                name = f"local{axis}{sign}"
+                with self.subTest(name=name):
+                    motion = self.accept(*self.scene(name,axis,look,target,{}))
+                    self.assertEqual(motion["angles"],[0,45*sign,0])
+                for frame in (2,4,6):
+                    with self.subTest(name=name,frame=frame):
+                        self.reject(*self.scene(name+str(frame),axis,look,target,{frame:swing}))
+
+    def test_oblique_sparse(self):
+        self.axes((0,0,1),(3,4,0))
+        args = ("Z",[0,0,2],[-1.2,-.6,1])
+        def f32(v):
+            return struct.unpack("<f",struct.pack("<f",v))[0]
+        s = f32(math.sin(math.pi/18))
+        pure = (f32(.6)*s,f32(.8)*s,0,math.cos(math.pi/18))
+        motion = self.accept(*self.scene("diagonal",*args,{2:pure,4:pure,6:pure},True))
+        self.assertAlmostEqual(motion["stepsWithNeighbors"][0],-10,delta=.00001)
+        self.assertAlmostEqual(motion["stepsWithNeighbors"][-1],10,delta=.00001)
+        for frame in (2,4,6):
+            for i,bad in enumerate(((*pure[:2],1e-9,pure[3]),(pure[0]+2e-7,*pure[1:]))):
+                with self.subTest(frame=frame,i=i):
+                    self.reject(*self.scene(f"tilt{frame}-{i}",*args,{frame:bad},True))
 
 
 if __name__ == "__main__":

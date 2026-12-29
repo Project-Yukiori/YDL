@@ -19,10 +19,16 @@ static class FkAudit
             // local track as playback, without a world/parent inverse round trip.
             var key = track.SingleOrDefault(k => k.Frame == f);
             if (key != null) return Hinge.Angle(key.Rotation,joint.Axis,joint.Limit);
+            // Validate both source keys before interpolation can hide a small
+            // swing. The interpolated sample itself is never written to PMM.
+            var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
+            var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
+            if (left != null) Hinge.Angle(left.Rotation,joint.Axis);
+            if (right != null) Hinge.Angle(right.Rotation,joint.Axis);
             var name = after.Bound(joint.Limit.Track).PmxName;
             var local = clip.Value.Tracks.Single(t => t.BoneName == name);
             var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
-            return Hinge.Angle(pose.Rotation,joint.Axis,joint.Limit);
+            return Hinge.SampleAngle(pose.Rotation,joint.Axis,joint.Limit);
         }
         double[] Diff(double[] a) => a.Zip(a.Skip(1), (x,y) => y-x).ToArray();
         double Peak(double[] a) => a.Max(x => Math.Abs(x));
