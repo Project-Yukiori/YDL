@@ -21,17 +21,27 @@ static class FeedbackQuery
             new CutPair(f,f+1,declared.Contains(f) ? "declared" : "inferred")).ToArray();
     }
 
-    public static object Summary(Template t,Scope scope,string revision,bool detail)
+    // A presentation filter only. Never feed this scope to a repair or change the stored locks.
+    static Scope Visible(Scope scope) => scope with
+    {
+        Locks=scope.Locks.Where(g=>scope.Tracks.Contains(g.Track) && g.Start<scope.End && g.End>scope.Start)
+            .Select(g=>g with { Start=Math.Max(g.Start,scope.Start),End=Math.Min(g.End,scope.End) }).ToArray()
+    };
+
+    public static object Summary(Template t,Scope scope,string revision,bool detail,bool scoped=false)
     {
         var ids = scope.Tracks;
-        var cuts = Cuts(t,scope);
+        if (scoped) scope=Visible(scope);
+        var cuts = Cuts(t,scope).Where(c=>!scoped || c.Left<scope.End && c.Right>=scope.Start).ToArray();
         var cutPairs = cuts.Take(detail ? cuts.Length : SummaryLimit);
         return new { revision,scope.Actor,modelSha256=ModelProfile.ModelHash(t,scope.Actor),
             scope.Start,scope.End,trackCount=ids.Length,lockCount=scope.Locks.Length,cutCount=cuts.Length,
-            tracks=ids.Take(detail ? ids.Length : SummaryLimit).Select(track=> new
+            tracks=ids.Take(detail ? ids.Length : SummaryLimit).Select(track=>
             {
-                track,count=t.Tracks[track].Length,first=t.Tracks[track][0].Frame,last=t.Tracks[track][^1].Frame,
-                binding=track=="camera" ? null : t.Bound(track)
+                var keys=t.Tracks[track];
+                if (scoped) keys=keys.Where(k=>k.Frame>=scope.Start && k.Frame<scope.End).ToArray();
+                return new { track,count=keys.Length,first=keys.FirstOrDefault()?.Frame,last=keys.LastOrDefault()?.Frame,
+                    binding=track=="camera" ? null : t.Bound(track) };
             }),
             cuts=cutPairs.Select(c=>c.Left),cutPairs,locks=scope.Locks.Take(detail ? scope.Locks.Length : SummaryLimit),
             expand="--detail",fps=30 };
@@ -64,9 +74,10 @@ static class FeedbackQuery
         return found.ToArray();
     }
 
-    public static object Read(Template t,Scope scope,string revision,ReviewRange r,bool detail)
+    public static object Read(Template t,Scope scope,string revision,ReviewRange r,bool detail,bool scoped=false)
     {
         var track = Bind(t,scope,revision,r);
+        if (scoped) scope=Visible(scope);
         string channel = track[0] switch
         {
             PmmCameraKeyframe=>"distance", PmmMorphKeyframe=>"weight", _=>"hingeZ"
@@ -82,6 +93,7 @@ static class FeedbackQuery
                 try { return Hinge.Angle(b.Rotation,z); } catch (InvalidDataException) { }
             return null;
         }
+        if (scoped) track=track.Where(k=>k.Frame>=scope.Start && k.Frame<scope.End).ToArray();
         var keys = track.Select(k=>new KeyReading(k.Frame,Value(k))).ToArray();
         var inside = keys.Where(k=>k.Frame>=r.Start && k.Frame<r.End).ToArray();
         var cuts = Cuts(t,scope).Where(c=>c.Touches(r)).ToArray();

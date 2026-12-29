@@ -66,3 +66,5 @@ jobs:
         run: python -B sample/layers.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll layers-result
       - name: Exercise bounded corrections, safety stops and same-frame CPU reviews
         run: python -B sample/feedback.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result
+      - name: Check local MCP stdio, scoped feedback and explicitly approved copy
+        run: python -B sample/bridge.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result bridge-result
