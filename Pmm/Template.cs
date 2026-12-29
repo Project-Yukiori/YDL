@@ -139,6 +139,7 @@ sealed class Template
         background = Doc.Settings.ImageEnabled,
         video = Doc.Settings.VideoEnabledRaw,
         savedFrame = Doc.CurrentFrame,
+        timing = Clock.Inventory(this),
         Doc.Diagnostics,
         limits = new[]{"Only interior keys, local planar Z angle, X translation and its curve, morph timing and weight, camera distance.",
             "Retain the PMM template, all resources and this sidecar together.",

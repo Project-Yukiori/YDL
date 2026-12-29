@@ -4,6 +4,8 @@ Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑�
 
 同一程序集还提供 [VMD 交换命令](../VMD.md)。VMD 导入生成 YDLP1，使用根目录 Ydl 命令编辑。PMM 的 import 和 export 仍然只读原模板、直接回写新副本。
 
+[按速度或目标长度重定时](TIMING.md) 使用同一模板和历史。它统一调整各角色与场景事件的时间，普通手动方案仍只编辑已选角色及轨道。
+
 ## 从公开源码构建
 
 Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根目录执行，使用空闲的 upstream 和 pmm-result 路径。首次需要访问 GitHub 及 NuGet。

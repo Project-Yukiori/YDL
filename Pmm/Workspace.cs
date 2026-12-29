@@ -53,7 +53,7 @@ static class Workspace
         Publish(output, Encode(book));
     }
 
-    public static (Book Book, Template Current, string Revision) Open(string path)
+    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path)
     {
         var book = Load<Book>(path);
         Require(book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
@@ -65,9 +65,18 @@ static class Workspace
         Require(Hash(current.Bytes) == book.Original, "changed template");
         Require(current.Files.Count == book.Files.Count && book.Files.All(kv => current.Files.GetValueOrDefault(kv.Key) == kv.Value), "changed dependency");
         Plan.Validate(current, book.Scope);
-        foreach (var edits in book.History)
-            current = new Template(file, book.Page, Plan.Apply(current, book.Scope, edits).Data);
-        return (book, current, Hash(Encode(book)));
+        var scope = book.Scope;
+        foreach (var step in book.History)
+        {
+            if (step.Timing is { } timing)
+            {
+                var result = Retime.Apply(current, scope, timing);
+                current = result.Updated;
+                scope = result.Scope;
+            }
+            else current = new Template(file, book.Page, Plan.Apply(current, scope, step.Edits!).Data);
+        }
+        return (book, current, scope, Hash(Encode(book)));
     }
 
     public static void Compare(Template source, byte[] proposal, string output, string list)

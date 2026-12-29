@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model():
+def model(timing=False):
     vertices=[]
     materials=[]
     def paint(name,rgb):
@@ -55,10 +55,17 @@ def model():
         data+=pack("<bbBBB",0,-1,0,1,0)+text("")+integer(len(tri))
     bones=[("根",0,0,-1),("右腕",-1.205,13,0),("右ひじ",-1.205,11.5,1),
            ("右手首",-1.205,10.1,2),("右人指１",-1.01,9.8,3),("頭",0,13,0)]
-    data+=integer(len(bones))
+    data+=integer(len(bones)+int(timing))
     for name,x,y,parent in bones:
         data+=text(name)+text("")+pack("<3fbiH3f",x,y,0,parent,0,26,0,-1,0)
-    data+=integer(1)+text("笑い")+text("")+pack("<BBi",3,1,4)
+    if timing:
+        data+=text("WristIK")+text("")+pack("<3fbiH3f",-1.205,10.1,0,0,1,62,0,-1,0)
+        data+=pack("<bifibB",3,8,.25,1,2,0)
+    data+=integer(2 if timing else 1)+text("笑い")+text("")+pack("<BBi",3,1,4)
     for i in (0,3,5,6):
         data+=pack("<B3f",mouth+i,0,.32,0)
+    if timing:
+        data+=text("Blink")+text("")+pack("<BBi",2,1,32)
+        for i in range(mouth-32,mouth):
+            data+=pack("<B3f",i,0,-.19*sin((i-mouth)*tau/16),0)
     return data+integer(0)*3

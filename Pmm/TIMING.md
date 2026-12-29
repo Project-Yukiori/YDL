@@ -1,0 +1,77 @@
+# 调整 PMM 镜头节奏
+
+按 [构建说明](README.md#从公开源码构建) 生成 Ydl.Pmm。在仓库根目录执行以下命令，使用空闲的 timing-result 目录。[自制双人样例](../sample/timing.py) 还会生成一份逐帧烘焙的相机轨、一段固定同步脉冲、缩放前后工程和逐项预览。
+
+```powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+python -B sample/timing.py $dll timing-result
+$book = 'timing-result/take.ydlp'
+$plan = 'timing-result/slow.json'
+$p = dotnet $dll retime-preview $book $plan | ConvertFrom-Json
+$p.report.mapping
+$p.report.changes | Format-Table track,objectIndex,frame,targetFrame,impact
+$p.report.anchors
+$p.report.morphSamples | ConvertTo-Json -Depth 6
+```
+
+预览不会写入工程。检查 report 中的取整、硬切修正、锁、连带影响和损失。接受后使用同一份请求与令牌另存，再导出 PMM 副本。
+
+```powershell
+$after = 'timing-result/accepted.ydlp'
+dotnet $dll retime-apply $book $plan $p.token $after
+dotnet $dll diagnose $after
+dotnet $dll export $after timing-result/accepted.pmm
+dotnet $dll inspect timing-result/accepted.pmm 932
+dotnet $dll undo $after $p.token timing-result/reverted.ydlp
+```
+
+每次撤销回到前一个历史版本。继续编辑时按新帧和新选区定位，重新 preview。手写编辑仍使用旧版数组，重定时使用对象，二者可在同一份 YDL-PMM/1 历史中依次回放。旧版工具不能打开含新锁字段或重定时步骤的工程。保留原件、旧版本与全部依赖，不覆盖同名目标。
+
+## 时间映射
+
+```json
+{"start":420,"end":480,"speed":[1,4],"audioAnchors":[420,432,450,480,540]}
+```
+
+- [start,end) 是此次重定时的时间选区，作用于**所有角色及场景轨道**，包括普通手改选区外的角色。普通手改的 actor 和 tracks 约束继续生效，时间边界随动作换算。省略两个端点表示 [0,工程末帧+1)。工程末帧取各模型末帧和全轨关键帧的最大值，不按播放窗口裁剪。
+- speed 为正整数分数 [分子,分母]，例如 1.8 倍写 [9,5]。也可用 "length":240 指定正整数目标长度。两者只能选一项。速度模式按分母除以分子缩放，长度模式按新旧帧数之比缩放。每个帧号独立计算相对起点的有理偏移，最近取整，恰好半帧向后。目标长度同样取整。区间之前不动，从 end 起整体平移长度差。绝不按逐帧累加的小数计算。
+- report.mapping 给出原区间、目标区间、偏移与时长误差。changes 记录移动的键、原始对象编号、原帧、目标帧、可能受影响的半开区间和字节位置。error 的 numerator 除以 denominator 是相对理想位置的舍入误差，单位为帧。另加 cutAdjustment 才是硬切保真后的总偏差。画面修改没有增删键、烘焙或重新拟合曲线。
+- 同一原帧的不同轨道共享同一个目标帧。不同事件时间必须保持严格顺序，逐帧数据压缩后碰撞也会拒绝。遇到跨界、负数、整数溢出、空区间、失序链或不可保留的硬切时停止，不写半份工程。PMM 按稀疏 ObjectIndex 检查前后链接。写入时仅修改已核对的时间字段，重新解析并核对键身份、链接和标志位置。
+
+## 锁与硬切
+
+在 import 的选区文件中写入锁和已确认的硬切。先用 inspect 查看可选轨道。以下就是样例的约束。
+
+```json
+{
+  "actor": 7, "start": 0, "end": 601,
+  "tracks": ["m7/b1","m7/f0","m7/f1","camera"],
+  "locks": [
+    {"track":"camera","start":0,"end":421},
+    {"track":"m7/f1","start":438,"end":456,"pin":"relative"}
+  ],
+  "cuts": [449]
+}
+```
+
+- 默认 absolute，保留原绝对区间。旧、新相邻键之间的插值和首末保持都纳入冲突检查。即使锁内没有键，邻域变化也会拒绝整个请求。评估保守，未按内容相同自动解除锁。
+- relative 将锁边界和事件按同一规则映射，保留锁内事件成员、严格顺序与同帧关系。区间塌缩或外部键挤入时拒绝。它不要求固定帧间距，也不保证空间接触。后续普通手改遵守重开后的位置。
+- m7/state 同时保护显隐、IK、外部亲挂接和解除。保存的外部亲区间也按这条轨道的锁检查，绝对锁不允许区间边沿扫过，随动锁不允许边沿出入。骨骼轨的物理禁用位随原键保存。其余轨道包含 accessory/编号、light、gravity、shadow 和 camera。
+- cuts 中的 449 表示相机 449 和 450 两个已有状态。先映射右态，再将左态放到紧邻的前一帧，所有与左态同步的事件同样修正。只框到一态时拒绝并指出两帧，需重新明确选区。没有声明的连续帧按普通键映射，工具不会从密度猜测切镜。
+
+## 复核同一个事件
+
+样例在 [420,480) 放慢至四分之一速后得到 [420,660)，之后后移 180 帧。1.8 倍得到 [420,453)，之后前移 27 帧。对照 original.json、slower-preview.json 和 slower-inventory.json，按轨道和 objectIndex 对齐。
+
+| 事件 | 原帧 | 四分之一速 |
+|---|---|---|
+| 外部亲挂接、IK 关闭、附件出现、物理禁用 | 432 | 468 |
+| 眨眼起、峰、收 | 438、444、450 | 492、516、540 |
+| 相机两态及左态同步灯光 | 449、450 | 539、540 |
+| 外部亲解除、IK 恢复、附件隐藏 | 456 | 564 |
+| 播放范围与当前时间 | 432 至 540，当前 444 | 468 至 720，当前 516 |
+| 两个模型及工程末帧 | 600 | 780 |
+
+morphSamples 通过 Yukiori 的表情权重求值器，按同一条键比较前一帧、键值、后一帧及至下一个键的中点。样例笑容在第 421 帧首次出现正权重，保持段权重为 0.8。眨眼的首次正权重从 439 到 493，按新起点后的第一帧开始，不能把旧的首次正采样机械地乘四当成新的首次正采样。标量权重不能证明最终画面中的可见时刻。
+
+音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有事件。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何，前后滑步、接触、穿插和实际成片均未知。未知尾部、未启用的播放端点和非时间内容按原字节保留。

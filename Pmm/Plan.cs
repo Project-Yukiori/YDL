@@ -1,10 +1,32 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Yukiori.Formats;
 using static Template;
 
-record Guard(string Track, int Start, int End);
-record Scope(int Actor, int Start, int End, string[] Tracks, Guard[] Locks);
+record Guard(string Track, int Start, int End,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Pin = null);
+record Scope(int Actor, int Start, int End, string[] Tracks, Guard[] Locks,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Cuts = null);
 record Edit(string Track, int Frame, string Action, double[] Values);
-record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Edit[][] History);
+record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Step[] History);
+
+// Older sidecars use one edit array per step. Keep its wire representation and revision hash.
+[JsonConverter(typeof(StepConverter))]
+record Step(Edit[]? Edits, RetimeRequest? Timing);
+
+sealed class StepConverter : JsonConverter<Step>
+{
+    public override Step Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.StartArray
+            ? new(JsonSerializer.Deserialize<Edit[]>(ref reader, options)!, null)
+            : new(null, JsonSerializer.Deserialize<RetimeRequest>(ref reader, options)!);
+
+    public override void Write(Utf8JsonWriter writer, Step step, JsonSerializerOptions options)
+    {
+        if (step.Edits != null) JsonSerializer.Serialize(writer, step.Edits, options);
+        else JsonSerializer.Serialize(writer, step.Timing, options);
+    }
+}
 
 static class Plan
 {
@@ -15,8 +37,15 @@ static class Plan
         Require(scope.Tracks.Length > 0 && scope.Tracks.Distinct().Count() == scope.Tracks.Length, "track selection");
         foreach (var id in scope.Tracks)
             Require(t.Tracks.ContainsKey(id) && (id == "camera" || id.StartsWith($"m{scope.Actor}/", StringComparison.Ordinal)), "outside actor " + id);
+        var known = Clock.Tracks(t).Select(pair => pair.Key).ToHashSet();
         foreach (var g in scope.Locks)
-            Require(t.Tracks.ContainsKey(g.Track) && g.Start >= 0 && g.Start < g.End, "invalid manual lock");
+            Require(known.Contains(g.Track) && g.Start >= 0 && g.Start < g.End &&
+                g.Pin is null or "absolute" or "relative", "invalid manual lock " + g.Track);
+        var camera = t.Tracks["camera"].Select(k => k.Frame).ToHashSet();
+        var reserved = new HashSet<int>();
+        foreach (int a in scope.Cuts ?? [])
+            Require(a >= 0 && a < int.MaxValue && camera.Contains(a) && camera.Contains(a + 1)
+                && reserved.Add(a) && reserved.Add(a + 1), $"invalid hard cut camera {a}/{(long)a + 1}");
     }
 
     public static IEnumerable<object> Diagnose(Template t, Scope scope)
