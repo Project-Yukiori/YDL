@@ -19,6 +19,15 @@ try
         case ["timing-sample", _, "baked"]:
             Publish(args[1], TimingFixture.Create(args.Length == 3));
             break;
+        case ["continuity-sample", var destination]:
+            Publish(destination, ContinuityFixture.Create());
+            break;
+        case ["snapshot", _, _]:
+        case ["continuity", _, _, _, _, _]:
+        case ["shot-preview", _, _, _]:
+        case ["shot-apply", _, _, _, _, _]:
+            Continuity.Run(args);
+            break;
         case ["camera-sample", var destination]:
             Publish(destination, ContactFixture.Create(animatedCamera:true));
             break;
@@ -118,7 +127,7 @@ try
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
             Print(new Template(output, saved.Book.Page).Inspect());
             break;
-        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
 }

@@ -44,7 +44,7 @@ sealed class MotionTrace(string track, ObservationRequest request)
         else runs.Add(new(frame, frame));
     }
 
-    static Vector3 AngularStep(Matrix4x4 a, Matrix4x4 b)
+    internal static Vector3 AngularStep(Matrix4x4 a, Matrix4x4 b)
     {
         var q = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(b) *
             Quaternion.Inverse(Quaternion.CreateFromRotationMatrix(a)));

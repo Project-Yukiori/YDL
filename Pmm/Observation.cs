@@ -32,7 +32,7 @@ static class Observation
         };
     }
 
-    static Pose Camera(PmmProjectPlayback playback)
+    internal static Pose Camera(PmmProjectPlayback playback)
     {
         var view = playback.Camera;
         var lens = playback.CameraPose;
