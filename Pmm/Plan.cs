@@ -113,6 +113,32 @@ static class Plan
         return double.Parse(value.ToString("R", inv), inv);
     }
 
+    internal static string Channel(string action) =>
+        action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" ? "turnZ" : action;
+
+    internal static bool IsCurve(string action) => action is "curveX" or "easeDistance" or "easeX" or "easeY" or "easeZ";
+
+    internal static byte[] Curve(double[] v)
+    {
+        Require(v.Length==4 && v.All(n=>n is >=0 and <=127 && n==Math.Truncate(n)) && v[0]<=v[2],"invalid curve");
+        return v.Select(n=>(byte)n).ToArray();
+    }
+
+    // PMM 0002 camera keys have two parent indices before six incoming curves.
+    internal static (int Offset,double[] Values) CameraField(PmmCameraKeyframe c,string action)
+    {
+        int i = action switch { "easeX"=>0, "easeY"=>4, "easeZ"=>8, "easeDistance"=>16, _=>-1 };
+        if (i>=0) return (52+i,c.Interpolation.Skip(i).Take(4).Select(n=>(double)n).ToArray());
+        return action switch
+        {
+            "distance" => (16,[CanonicalScalar(c.Distance)]),
+            "lookX" => (20,[CanonicalScalar(c.LookAt.X)]),
+            "lookY" => (24,[CanonicalScalar(c.LookAt.Y)]),
+            "lookZ" => (28,[CanonicalScalar(c.LookAt.Z)]),
+            _ => throw new InvalidDataException("unsupported camera channel "+action)
+        };
+    }
+
     static byte[] Scalar(double d)
     {
         float v = (float)d;
@@ -158,7 +184,7 @@ static class Plan
         foreach (var e in edits)
         {
             Require(scope.Tracks.Contains(e.Track), "outside selection " + e.Track);
-            string channel = e.Action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" ? "turnZ" : e.Action;
+            string channel = Channel(e.Action);
             Require(seen.Add((e.Track, e.Frame, channel)), "duplicate edit");
             var keys = t.Tracks[e.Track];
             int i = Array.FindIndex(keys, k => k.Frame == e.Frame);
@@ -167,11 +193,12 @@ static class Plan
             Require(key.RecordIndex > 0 && !t.Doc.Models.Any(m => m.InitialBoneKeyframes.Any(k => k == key) || m.InitialMorphKeyframes.Any(k => k == key)), "initial key");
             int prev = keys[i - 1].Frame, next = keys[i + 1].Frame;
             int start = checked(Math.Min(prev, To(e.Track, prev)) + 1), end = Math.Max(next, To(e.Track, next));
-            Require(start >= scope.Start && end <= scope.End, "interpolation outside selection");
+            if (key is PmmCameraKeyframe && IsCurve(e.Action)) end = key.Frame;
+            Require(start >= scope.Start && end <= scope.End && key.Frame<scope.End, "interpolation outside selection");
             foreach (var g in scope.Locks)
-                Require(g.Track != e.Track || start >= g.End || end <= g.Start, "manual lock " + g.Track + " affected by frame " + e.Frame);
+                Require(g.Track != e.Track || start >= g.End || end <= g.Start && key.Frame<g.Start, "manual lock " + g.Track + " affected by frame " + e.Frame);
             var v = e.Values;
-            Require(v.Length == (e.Action == "curveX" ? 4 : 1), "invalid arity");
+            Require(v.Length == (IsCurve(e.Action) ? 4 : 1), "invalid arity");
             int offset = checked((int)key.Offset);
             byte[] bytes;
             object before;
@@ -192,16 +219,21 @@ static class Plan
                     translations?.Add(e);
                     break;
                 case (PmmBoneKeyframe b, "curveX"):
-                    Require(v.All(n => n is >= 0 and <= 127 && n == Math.Truncate(n)) && v[0] <= v[2], "invalid curve");
-                    offset += 16; before = b.Interpolation.Take(4).Select(n => (int)n).ToArray(); bytes = v.Select(n => (byte)n).ToArray(); break;
-                case (PmmMorphKeyframe m, "move"):
+                    offset += 16; before = b.Interpolation.Take(4).Select(n => (int)n).ToArray(); bytes = Curve(v); break;
+                case (PmmBoneKeyframe or PmmMorphKeyframe, "move"):
                     Require(v[0] == Math.Truncate(v[0]) && v[0] >= start && v[0] < end, "crossing or duplicate key");
-                    offset += 4; before = m.Frame; bytes = BitConverter.GetBytes((int)v[0]); break;
+                    offset += 4; before = key.Frame; bytes = BitConverter.GetBytes((int)v[0]); break;
                 case (PmmMorphKeyframe m, "weight"):
                     Require(v[0] is >= 0 and <= 1, "weight range");
                     offset += 16; before = m.Weight; bytes = Scalar(v[0]); break;
-                case (PmmCameraKeyframe c, "distance"):
-                    offset += 16; before = c.Distance; bytes = Scalar(v[0]); break;
+                case (PmmCameraKeyframe c, _):
+                    var field = CameraField(c,e.Action);
+                    offset += field.Offset;
+                    if (IsCurve(e.Action))
+                        Require(t.Bytes.AsSpan(offset,4).SequenceEqual(field.Values.Select(n=>(byte)n).ToArray()),"camera curve layout");
+                    before = IsCurve(e.Action) ? field.Values : field.Values[0];
+                    bytes = IsCurve(e.Action) ? Curve(v) : Scalar(v[0]);
+                    break;
                 default: throw new InvalidDataException("unsupported action or track type");
             }
             Require(!bytes.AsSpan().SequenceEqual(result.AsSpan(offset, bytes.Length)), "unchanged edit");

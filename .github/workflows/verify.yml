@@ -62,3 +62,5 @@ jobs:
         run: python -B sample/handoff.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll handoff-result
       - name: Check local motion provenance, cross-rig transfer and native surface contact
         run: python -B sample/retarget.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retarget-result
+      - name: Verify layered direction, native camera curves, cut guards and manual overrides
+        run: python -B sample/layers.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll layers-result

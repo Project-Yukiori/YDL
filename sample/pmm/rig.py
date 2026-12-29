@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model(timing=False,continuity=False,handoff=False,retarget=None):
+def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False):
     order=[0,5,1,2,3,4] if retarget else list(range(9))
     def height(bone,y):
         if not retarget or bone not in (2,3,4):
@@ -50,6 +50,9 @@ def model(timing=False,continuity=False,handoff=False,retarget=None):
         rect(-.85,0,.7,.45,-.08,6)
         rect(-.85,14.94,1.7,.5,-.24,7)
         rect(-1.05,9.6,2.1,.65,-.26,8)
+    if layers:
+        paint("hairpin",(.8,.3,.25))
+        rect(-.35,15.75,.7,.55,-.2,5)
     paint("ink",(.17,.11,.15))
     for x in (-.52,.52):
         disk(x,14.65,.11,.21,-.14,5)

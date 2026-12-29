@@ -28,7 +28,7 @@ static class CameraSafety
         }
     }
 
-    public static object Read(Template scene, Scope scope, string revision, CameraQuery r)
+    public static object Read(Template scene, Scope scope, string revision, CameraQuery r, Action<ViewSample[]>? inspect = null)
     {
         Require(r.Start>=0 && r.End>r.Start && r.Margin>=0 && r.Margin<.5,"invalid window or margin");
         Require(scene.Models.ContainsKey(r.Actor) && r.Points.Length>0 &&
@@ -104,6 +104,7 @@ static class CameraSafety
         }
         var actual = current.ToArray();
         var pathSamples = current.Concat(midpoints).OrderBy(v=>v.Frame).ToArray();
+        inspect?.Invoke(pathSamples);
         var all = pathSamples.Concat(candidates.SelectMany(c=>c)).ToArray();
         var rays = all.SelectMany(v=>v.Points).ToArray();
         return new
