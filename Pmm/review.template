@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PMM · 同帧对照</title>
+<style>
+body{font:16px/1.55 "Microsoft YaHei",sans-serif;background:#f4f5f1;color:#123238;margin:0 auto;padding:0 4%;max-width:1600px}
+header{position:sticky;top:0;background:#f4f5f1;padding:16px 0 9px;border-bottom:1px solid #baccca}
+nav{display:flex;gap:8px;overflow-x:auto}
+nav a{color:#08494b;background:#d9ebe8;font-weight:bold;text-decoration:none;padding:3px 11px;border-radius:5px}
+nav a:hover{background:#16545a;color:#fff}
+div{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+article{scroll-margin-top:155px}h2{font-size:18px;margin:18px 0 6px}img{width:100%;border-radius:7px}
+strong{font-size:18px;margin-top:12px}footer{margin:26px 0}
+</style>
+<h1>PMM · 同帧对照</h1>
+<p>请复核转折和停顿、表情时机、手部接触及切镜。全局相机变化会同时影响两侧所有角色的画面位置。</p>
+<header><nav>FRAME_LINKS</nav><div><strong>原动画</strong><strong>待审方案</strong></div></header>
+FRAME_CARDS
+<footer>本地 CPU 离屏预览 · 不含物理模拟、附件和媒体。<a href="compare.json">逐帧摘要</a> · <a href="world.json">世界坐标采样</a></footer></html>

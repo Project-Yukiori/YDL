@@ -1,0 +1,145 @@
+using Yukiori.Formats;
+using static Template;
+
+record Guard(string Track, int Start, int End);
+record Scope(int Actor, int Start, int End, string[] Tracks, Guard[] Locks);
+record Edit(string Track, int Frame, string Action, double[] Values);
+record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Edit[][] History);
+
+static class Plan
+{
+    public static void Validate(Template t, Scope scope)
+    {
+        Require(t.Models.ContainsKey(scope.Actor), "unknown actor");
+        Require(scope.Start >= 0 && scope.Start < scope.End, "invalid range");
+        Require(scope.Tracks.Length > 0 && scope.Tracks.Distinct().Count() == scope.Tracks.Length, "track selection");
+        foreach (var id in scope.Tracks)
+            Require(t.Tracks.ContainsKey(id) && (id == "camera" || id.StartsWith($"m{scope.Actor}/", StringComparison.Ordinal)), "outside actor " + id);
+        foreach (var g in scope.Locks)
+            Require(t.Tracks.ContainsKey(g.Track) && g.Start >= 0 && g.Start < g.End, "invalid manual lock");
+    }
+
+    public static IEnumerable<object> Diagnose(Template t, Scope scope)
+    {
+        foreach (var id in scope.Tracks)
+        {
+            var keys = t.Tracks[id];
+            for (int i = 1; i < keys.Length - 1; i++)
+            {
+                var key = keys[i];
+                if (key.Frame < scope.Start || key.Frame >= scope.End) continue;
+                float Value(PmmKeyframe k) => k switch
+                {
+                    PmmBoneKeyframe b => b.Translation.X,
+                    PmmCameraKeyframe c => c.Distance,
+                    PmmMorphKeyframe m => m.Weight,
+                    _ => throw new NotSupportedException()
+                };
+                var prev = keys[i - 1]; var next = keys[i + 1];
+                double left = (Value(key) - Value(prev)) / (key.Frame - prev.Frame);
+                double right = (Value(next) - Value(key)) / (next.Frame - key.Frame);
+                double linear = Value(prev) + (Value(next) - Value(prev)) * (double)(key.Frame - prev.Frame) / (next.Frame - prev.Frame);
+                yield return new
+                {
+                    track = id,
+                    key.Frame,
+                    value = Value(key),
+                    leftSlope = left,
+                    rightSlope = right,
+                    reversal = left * right < 0,
+                    residual = Value(key) - linear,
+                    linearReference = linear,
+                    incoming = key is PmmBoneKeyframe b ? b.Interpolation.Take(4).ToArray().Select(x => (int)x) : null,
+                    impact = new[] { prev.Frame + 1, next.Frame }
+                };
+            }
+        }
+    }
+
+    // Use the shortest round-trip decimal of the stored PMM value in JSON proposals.
+    public static double CanonicalScalar(float value)
+    {
+        Require(float.IsFinite(value), "float32 loss");
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        return double.Parse(value.ToString("R", inv), inv);
+    }
+
+    static byte[] Scalar(double d)
+    {
+        float v = (float)d;
+        Require(CanonicalScalar(v) == d, "float32 loss");
+        return BitConverter.GetBytes(v);
+    }
+
+    public static (byte[] Data, List<object> Changes) Apply(Template t, Scope scope, Edit[] edits)
+    {
+        Require(edits.Length > 0, "empty plan");
+        var result = t.Bytes.ToArray();
+        var report = new List<object>();
+        var seen = new HashSet<(string, int, string)>();
+        // A group delay is simultaneous. Audit both neighbourhoods, without transient collisions.
+        var destinations = new Dictionary<(string, int), int>();
+        foreach (var e in edits.Where(e => e.Action == "move"))
+        {
+            Require(e.Values.Length == 1 && e.Values[0] == Math.Truncate(e.Values[0]), "integer frame");
+            Require(destinations.TryAdd((e.Track, e.Frame), checked((int)e.Values[0])), "duplicate move");
+        }
+        int To(string id, int frame) => destinations.GetValueOrDefault((id, frame), frame);
+        foreach (string id in destinations.Keys.Select(k => k.Item1).Distinct())
+        {
+            Require(scope.Tracks.Contains(id), "outside selection");
+            var track = t.Tracks[id];
+            for (int k = 1; k < track.Length; k++)
+                Require(To(id, track[k - 1].Frame) < To(id, track[k].Frame), "crossing or duplicate key");
+        }
+        foreach (var e in edits)
+        {
+            Require(scope.Tracks.Contains(e.Track), "outside selection " + e.Track);
+            Require(seen.Add((e.Track, e.Frame, e.Action)), "duplicate edit");
+            var keys = t.Tracks[e.Track];
+            int i = Array.FindIndex(keys, k => k.Frame == e.Frame);
+            Require(i > 0 && i + 1 < keys.Length, "requires existing interior key");
+            var key = keys[i];
+            Require(key.RecordIndex > 0 && !t.Doc.Models.Any(m => m.InitialBoneKeyframes.Any(k => k == key) || m.InitialMorphKeyframes.Any(k => k == key)), "initial key");
+            int prev = keys[i - 1].Frame, next = keys[i + 1].Frame;
+            int start = checked(Math.Min(prev, To(e.Track, prev)) + 1), end = Math.Max(next, To(e.Track, next));
+            Require(start >= scope.Start && end <= scope.End, "interpolation outside selection");
+            foreach (var g in scope.Locks)
+                Require(g.Track != e.Track || start >= g.End || end <= g.Start, "manual lock " + g.Track);
+            var v = e.Values;
+            Require(v.Length == (e.Action == "curveX" ? 4 : 1), "invalid arity");
+            int offset = checked((int)key.Offset);
+            byte[] bytes;
+            object before;
+            // Additional PMM 0002 records have a 16-byte linked-key header.
+            switch (key, e.Action)
+            {
+                case (PmmBoneKeyframe b, "turnZ"):
+                    before = Director.Angle(b);
+                    Require(v[0] is > -180 and < 180, "invalid angle");
+                    offset += 44; bytes = Director.Bytes(v[0]); break;
+                case (PmmBoneKeyframe b, "x"):
+                    offset += 32; before = b.Translation.X; bytes = Scalar(v[0]); break;
+                case (PmmBoneKeyframe b, "curveX"):
+                    Require(v.All(n => n is >= 0 and <= 127 && n == Math.Truncate(n)) && v[0] <= v[2], "invalid curve");
+                    offset += 16; before = b.Interpolation.Take(4).Select(n => (int)n).ToArray(); bytes = v.Select(n => (byte)n).ToArray(); break;
+                case (PmmMorphKeyframe m, "move"):
+                    Require(v[0] == Math.Truncate(v[0]) && v[0] >= start && v[0] < end, "crossing or duplicate key");
+                    offset += 4; before = m.Frame; bytes = BitConverter.GetBytes((int)v[0]); break;
+                case (PmmMorphKeyframe m, "weight"):
+                    Require(v[0] is >= 0 and <= 1, "weight range");
+                    offset += 16; before = m.Weight; bytes = Scalar(v[0]); break;
+                case (PmmCameraKeyframe c, "distance"):
+                    offset += 16; before = c.Distance; bytes = Scalar(v[0]); break;
+                default: throw new InvalidDataException("unsupported action or track type");
+            }
+            Require(!bytes.AsSpan().SequenceEqual(result.AsSpan(offset, bytes.Length)), "unchanged edit");
+            bytes.CopyTo(result, offset);
+            report.Add(new { e.Track, e.Frame, e.Action, key.ObjectIndex, before, after = v, impact = new[] { start, end }, offset });
+        }
+        var updated = Parse(result, t.Doc.AnsiCodePage);
+        foreach (var m in updated.Models)
+            Yukiori.Application.PmmMotionAdapter.ResolveTracks(m.InitialMorphKeyframes, m.MorphKeyframes, m.MorphNames.Count, "morph");
+        return (result, report);
+    }
+}

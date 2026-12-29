@@ -3,3 +3,7 @@
 /result/
 *.ydlp
 __pycache__/
+/Pmm/bin/
+/Pmm/obj/
+/pmm-result/
+/upstream/

@@ -1,0 +1,9 @@
+{
+ "actor":7, "start":21, "end":75,
+ "tracks":["m7/b1","m7/f0","camera"],
+ "locks":[
+    {"track":"m7/b4","start":0,"end":76},
+    {"track":"camera","start":0,"end":21},
+    {"track":"m7/b1","start":50,"end":76}
+ ]
+}

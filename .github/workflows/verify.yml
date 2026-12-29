@@ -22,3 +22,19 @@ jobs:
         run: dotnet build Ydl.csproj -c Release --disable-build-servers --configfile NuGet.Config
       - name: Check the authored shot, exact round trip and rejection cases
         run: python -B sample/check.py bin/Release/net10.0/Ydl.dll result
+      - uses: actions/checkout@v4
+        with:
+          repository: Project-Yukiori/Yukiori
+          ref: 086996059c6784acc15ce3f3b404fac3ac403a06
+          path: upstream
+          persist-credentials: false
+          sparse-checkout: |
+            src/Yukiori.Core
+            src/Yukiori.Application
+            src/Yukiori.Animation
+            src/Yukiori.Physics
+            src/Yukiori.Formats
+      - name: Build the PMM command
+        run: ./Pmm/build.ps1 -YukioriRoot upstream
+      - name: Check the two-actor PMM edit and compare every frame
+        run: python -B sample/pmm/verify.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pmm-result

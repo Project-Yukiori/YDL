@@ -1,0 +1,73 @@
+using Yukiori.Formats;
+using System.Text.Json;
+using static Template;
+using static Workspace;
+
+try
+{
+    switch (args)
+    {
+        case ["sample", var output]:
+            Publish(output, Fixture.Create());
+            break;
+        case ["inspect", var input, var page]:
+            Print(new Template(input, int.Parse(page)).Inspect());
+            break;
+        case ["import", var input, var page, var policy, var output]:
+            Require(Path.GetExtension(input).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
+            var source = new Template(input, int.Parse(page));
+            var scope = Load<Scope>(policy);
+            Plan.Validate(source, scope);
+            Save(input, output, new(Format, Path.GetFileName(input), source.Doc.AnsiCodePage, Hash(source.Bytes), source.Files, scope, []));
+            Print(source.Inspect());
+            break;
+        case ["advise", var project, var intent, var destination]:
+            var take = Open(project);
+            var advice = Director.Advise(take.Current, take.Book.Scope, Load<Intent>(intent));
+            Publish(destination, Encode(advice.Proposal));
+            Print(advice);
+            break;
+        case ["diagnose", var project]:
+            var session = Open(project);
+            Print(new { session.Revision, session.Book.Scope, tracks = Plan.Diagnose(session.Current, session.Book.Scope), info = session.Current.Inspect() });
+            break;
+        case ["preview", _, _]:
+        case ["apply", _, _, _, _]:
+        case ["compare", _, _, _, _, _]:
+            var loaded = Open(args[1]);
+            var edits = Load<Edit[]>(args[2]);
+            var (data, changes) = Plan.Apply(loaded.Current, loaded.Book.Scope, edits);
+            var next = loaded.Book with { History = [.. loaded.Book.History, edits] };
+            string token = Hash(Encode(next));
+            if (args[0] != "preview")
+            {
+                Require(token == args[3], "stale preview");
+                if (args[0] == "apply") Save(args[1], args[4], next);
+                else Compare(loaded.Current, data, args[4], args[5]);
+            }
+            Print(new { loaded.Revision, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
+            break;
+        case ["undo", var project, var revision, var output]:
+            var checkedBook = Open(project);
+            Require(checkedBook.Revision == revision && checkedBook.Book.History.Length > 0, "undo mismatch");
+            Save(project, output, checkedBook.Book with { History = checkedBook.Book.History[..^1] });
+            break;
+        case ["export", var project, var output]:
+            var saved = Open(project);
+            SameFolder(project, output, ".pmm");
+            var bytes = PmmWriter.ToBytes(saved.Current.Doc);
+            Require(bytes.AsSpan().SequenceEqual(saved.Current.Bytes), "writer changed template");
+            Parse(bytes, saved.Book.Page);
+            Publish(output, bytes);
+            Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
+            Print(new Template(output, saved.Book.Page).Inspect());
+            break;
+        default: throw new ArgumentException("inspect pmm page | import pmm page scope.json new.ydlp | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+    }
+    return 0;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(JsonSerializer.Serialize(new { error = ex.Message }));
+    return 1;
+}

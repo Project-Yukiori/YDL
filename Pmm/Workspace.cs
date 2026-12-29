@@ -1,0 +1,118 @@
+using System.Text.Json;
+using Yukiori.Application;
+using static Template;
+
+static class Workspace
+{
+    public const string Format = "YDL-PMM/1";
+    static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Strict)
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+    public static T Load<T>(string path)
+    {
+        AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));
+        return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json)!;
+    }
+    public static byte[] Encode(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
+    public static void Print(object value) => Console.OpenStandardOutput().Write(Encode(value));
+
+    public static void Publish(string output, byte[] data)
+    {
+        string path = Path.GetFullPath(output);
+        AssetPathSafety.RejectReparsePoints(path);
+        Require(!Path.Exists(path), "destination exists");
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (file) { file.Write(data); file.Flush(true); }
+            File.Move(temp, path);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+    public static void SameFolder(string source, string output, string ext)
+    {
+        Require(Path.GetDirectoryName(Path.GetFullPath(source)) == Path.GetDirectoryName(Path.GetFullPath(output))
+            && Path.GetExtension(output).Equals(ext, StringComparison.OrdinalIgnoreCase), "save in template directory with " + ext);
+    }
+    public static void Save(string source, string output, Book book)
+    {
+        SameFolder(source, output, ".ydlp");
+        Publish(output, Encode(book));
+    }
+
+    public static (Book Book, Template Current, string Revision) Open(string path)
+    {
+        var book = Load<Book>(path);
+        Require(book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
+            && book.TemplateName.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase), "invalid template reference");
+        var file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, book.TemplateName);
+        var current = new Template(file, book.Page);
+        Require(Hash(current.Bytes) == book.Original, "changed template");
+        Require(current.Files.Count == book.Files.Count && book.Files.All(kv => current.Files.GetValueOrDefault(kv.Key) == kv.Value), "changed dependency");
+        Plan.Validate(current, book.Scope);
+        foreach (var edits in book.History)
+            current = new Template(file, book.Page, Plan.Apply(current, book.Scope, edits).Data);
+        return (book, current, Hash(Encode(book)));
+    }
+
+    public static void Compare(Template source, byte[] proposal, string output, string list)
+    {
+        int[] frames = list.Split(',').Select(int.Parse).ToArray();
+        Require(frames.All(f => f >= 0) && frames.Distinct().Count() == frames.Length, "invalid frame selection");
+        AssetPathSafety.RejectReparsePoints(Path.GetFullPath(output));
+        Require(!Path.Exists(output), "destination exists");
+        using var a = source.Playback(source.Doc);
+        using var b = source.Playback(Parse(proposal, source.Doc.AnsiCodePage));
+        var faces = a.Plan.Models.Select(m =>
+        {
+            var other = b.Plan.Models.Single(actor => actor.Source.Index == m.Source.Index);
+            var names = m.Model.Morphs.Select((m, i) => (m.Name, i)).ToDictionary(v => v.Name, v => v.i);
+            return (actor: m.Source.Index, left: new MmdMorphMotionAdapter(names, m.Motion),
+                right: new MmdMorphMotionAdapter(names, other.Motion));
+        }).ToArray();
+        Directory.CreateDirectory(output);
+        var rows = new List<object>();
+        var traces = new List<object>();
+        foreach (int f in frames)
+        {
+            a.Seek(f); b.Seek(f);
+            var left = Raster.Draw(a.Frame.Surface, a.Camera, Path.Combine(output, $"a{f}.png"), 2);
+            var right = Raster.Draw(b.Frame.Surface, b.Camera, Path.Combine(output, $"b{f}.png"), 2);
+            int changed = 0;
+            for (int i = 0; i < left.Length; i += 4)
+                if (!left.AsSpan(i, 3).SequenceEqual(right.AsSpan(i, 3))) changed++;
+            var worldChanges = new List<string>();
+            foreach (var actor in source.Doc.Models)
+                foreach (int bone in Enumerable.Range(0, actor.BoneNames.Count))
+                {
+                    var first = a.GetBoneWorldTransform(actor.Index, bone);
+                    var second = b.GetBoneWorldTransform(actor.Index, bone);
+
+                    if (first != second) worldChanges.Add($"m{actor.Index}/b{bone}");
+                    traces.Add(new
+                    {
+                        f,
+                        track = $"m{actor.Index}/b{bone}",
+                        positionA = new[] { first.M41, first.M42, first.M43 },
+                        positionB = new[] { second.M41, second.M42, second.M43 },
+                        zA = Math.Atan2(first.M12, first.M11) * 180 / Math.PI,
+                        zB = Math.Atan2(second.M12, second.M11) * 180 / Math.PI,
+                        equal = first == second
+                    });
+                }
+            var morphs = faces.Select(pair => new { pair.actor, left = pair.left.Evaluate(f), right = pair.right.Evaluate(f) }).ToArray();
+            rows.Add(new { f, changed, worldChanges, morphs, a = a.CameraPose.Distance, b = b.CameraPose.Distance });
+        }
+        Publish(Path.Combine(output, "compare.json"), Encode(rows));
+        Publish(Path.Combine(output, "world.json"), Encode(traces));
+        var page = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "review.template"));
+        var cards = frames.Select(f => $"""<article id="f{f}"><h2>{f} F</h2><div><a href="a{f}.png"><img src="a{f}.png" alt="before"></a><a href="b{f}.png"><img src="b{f}.png" alt="after"></a></div></article>""");
+        var links = frames.Select(f => $"""<a href="#f{f}">{f}</a>""");
+        Publish(Path.Combine(output, "index.html"), System.Text.Encoding.UTF8.GetBytes(
+            page.Replace("FRAME_LINKS", string.Join(" ", links)).Replace("FRAME_CARDS", string.Join("", cards))));
+    }
+}
