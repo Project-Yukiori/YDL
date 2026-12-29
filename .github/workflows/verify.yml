@@ -56,3 +56,5 @@ jobs:
         run: python -B sample/fk_limits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll limits-result
       - name: Check stage geometry, keypoint visibility and orbit samples
         run: python -B sample/camera.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll camera-result
+      - name: Check shot summaries, seams and local recompilation
+        run: python -B sample/continuity.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll continuity-result

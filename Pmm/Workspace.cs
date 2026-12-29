@@ -25,6 +25,7 @@ static class Workspace
         using var reader = new StreamReader(file);
         return JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json)!;
     }
+    public static T Decode<T>(JsonElement element) => element.Deserialize<T>(Json)!;
     public static byte[] Encode(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
     public static void Print(object value) => Console.OpenStandardOutput().Write(Encode(value));
 

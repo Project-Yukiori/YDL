@@ -10,6 +10,8 @@ Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑�
 
 [摄影机与舞台](CAMERA.md) 从同一工程只读查询构图、遮挡、穿墙和候选环绕角度。
 
+[跨镜头快照与连续性](CONTINUITY.md) 按场次记录首尾实测状态、未完成动作和锁，核接缝并重编局部表演。
+
 ## 从公开源码构建
 
 Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根目录执行，使用空闲的 upstream 和 pmm-result 路径。首次需要访问 GitHub 及 NuGet。
