@@ -1,0 +1,24 @@
+name: Independent build and editing checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build without package feeds
+        run: dotnet build Ydl.csproj -c Release --disable-build-servers --configfile NuGet.Config
+      - name: Check the authored shot, exact round trip and rejection cases
+        run: python -B sample/check.py bin/Release/net10.0/Ydl.dll result

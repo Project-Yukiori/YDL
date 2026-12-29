@@ -1,0 +1,4 @@
+shift smile +15
+set smile @45 0.85
+rotate head @45 x 6
+distance cut @75 -9
