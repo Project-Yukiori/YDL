@@ -1,0 +1,141 @@
+using System.Numerics;
+using Yukiori.Application;
+using Yukiori.Application.MotionEditing;
+using Yukiori.Formats;
+using static Template;
+
+static class FkAudit
+{
+    static object Motion(Template after, FkSolve.Joint joint, SolveRequest r, PmmProjectPlayback playback)
+    {
+        var keys = after.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>()
+            .Where(k => k.Frame >= r.Start && k.Frame < r.End).OrderBy(k => k.Frame).ToArray();
+        double[] angles = keys.Select(k => Hinge.Angle(k.Rotation,joint.Axis)).ToArray();
+        var original = keys.Select(k => joint.Angle(k.Frame)).ToArray();
+        // Include the adjacent unchanged steps in both boundary accelerations.
+        double Neighbor(int f)
+        {
+            playback.Seek(f);
+            var local = joint.Read(playback).Local ?? throw new InvalidDataException("missing boundary pose");
+            return Hinge.Angle(Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(local)), joint.Axis);
+        }
+        double[] Diff(double[] a) => a.Zip(a.Skip(1), (x,y) => y-x).ToArray();
+        double Peak(double[] a) => a.Max(x => Math.Abs(x));
+        var velocity = Diff(angles);
+        var beforeSteps = Diff(original);
+        var whole = velocity;
+        if (r.Start > 0)
+        {
+            double entry = angles[0]-Neighbor(r.Start-1);
+            whole = [entry, ..whole];
+            beforeSteps = [entry, ..beforeSteps];
+        }
+        if (r.End <= playback.DurationFrames)
+        {
+            double exit = Neighbor(r.End)-angles[^1];
+            whole = [..whole, exit];
+            beforeSteps = [..beforeSteps, exit];
+        }
+        double step = Peak(velocity), acceleration = Peak(Diff(whole));
+        if (angles.Any(a => a < joint.Limit.Min || a > joint.Limit.Max) || step >= 180 ||
+            step > r.MaxStep || acceleration > r.MaxAcceleration)
+            throw new SolveFailure("FK range or continuity budget", new { joint.Limit, step, acceleration, angles });
+        return new
+        {
+            joint.Limit.Track, basis = ModelProfile.V(joint.Axis), original, angles,
+            stepBefore = Peak(Diff(original)), step, accelerationBefore = Peak(Diff(beforeSteps)), acceleration,
+            stepsWithNeighbors = whole, accelerationSeries = Diff(whole)
+        };
+    }
+
+    static object Watch(ContactFrame a, ContactFrame b, ContactRequest request)
+    {
+        var old = request.Vertex == null ? a.AnchorHit : a.VertexHit;
+        var current = request.Vertex == null ? b.AnchorHit : b.VertexHit;
+        var p = request.Vertex == null ? a.Anchor : a.Vertex;
+        var q = request.Vertex == null ? b.Anchor : b.Vertex;
+        Require(old != null && current != null && p != null && q != null, "missing protected geometry");
+        double drift = (q!.Value-p!.Value).Length();
+        if (drift > request.Tolerance || old!.NearSurface && !current!.NearSurface ||
+            current!.Penetrating == true && (old.Penetrating != true || current.Distance > old.Distance) ||
+            old.Penetrating != null && current.Penetrating == null)
+            throw new SolveFailure("protected point regression", new { a.Frame, request, drift, old, current });
+        return new { request.Source, request.Vertex, drift, before = old, after = current };
+    }
+
+    public static object Check(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
+        Dictionary<int,ContactFrame> original, List<object> trials)
+    {
+        using var a = before.Playback(before.Doc, bonesOnly:true);
+        using var b = after.Playback(after.Doc, bonesOnly:true);
+        Require(a.DurationFrames == b.DurationFrames, "changed duration");
+        var probe = FkSolve.Probe(after,r,r.Goal);
+        var guards = (r.Protect ?? []).Select(p => (p, left:FkSolve.Probe(before,r,p), right:FkSolve.Probe(after,r,p))).ToArray();
+        var review = new List<object>();
+        var changed = new SortedSet<string>();
+        var outside = new List<double>();
+        var descendants = joints.Select(j => j.Limit.PmxIndex).ToHashSet();
+        var model = before.Models[r.Actor].Model;
+        bool InChain(int i)
+        {
+            while (i >= 0)
+            {
+                if (descendants.Contains(i)) return true;
+                i = model.Bones[i].ParentIndex;
+            }
+            return false;
+        }
+        var tracks = before.Doc.Models.SelectMany(m => Enumerable.Range(0,m.BoneNames.Count).Select(i =>
+        {
+            string id = $"m{m.Index}/b{i}";
+            return (actor:m.Index, bone:i, id, allowed:m.Index == r.Actor && InChain(before.Bound(id).PmxIndex));
+        })).ToArray();
+        var samples = Enumerable.Range(r.Start,r.End-r.Start).Select(f => (double)f).ToList();
+        if (r.Start > 0) samples.Insert(0,r.Start-.5);
+        if (r.End <= a.DurationFrames) samples.Add(r.End-.5);
+        double peakError = 0;
+        foreach (double t in samples)
+        {
+            a.Seek(t);
+            b.Seek(t);
+            bool guard = t <= r.Start || t >= r.End-1;
+            foreach (var (actor,bone,id,allowed) in tracks)
+            {
+                if (a.GetBoneWorldTransform(actor,bone) == b.GetBoneWorldTransform(actor,bone)) continue;
+                Require(!guard && allowed, "unexpected world change " + id);
+                changed.Add(id);
+            }
+            Require(a.Camera.Equals(b.Camera), "affected camera");
+            foreach (var prop in before.Doc.Accessories)
+            {
+                var pose = PmmTrackSampling.AccessoryAt(before.Doc, prop.Index,t);
+                if (pose.ParentModelIndex == r.Actor && pose.Visible)
+                    Require(a.GetBoneWorldTransform(r.Actor,pose.ParentBoneIndex) ==
+                        b.GetBoneWorldTransform(r.Actor,pose.ParentBoneIndex), "affected attached accessory");
+            }
+            if (guard) { outside.Add(t); continue; }
+            var old = original[(int)t];
+            var current = probe.Sample(b);
+            Require(current.Target == old.Target, "moving target changed by candidate");
+            double error = FkSolve.Residual(r,current);
+            peakError = Math.Max(peakError,error);
+            bool missedVertex = r.Goal.Vertex != null && (current.VertexHit?.NearSurface != true ||
+                current.Vertex == null || (current.Vertex.Value - current.Target).Length() > r.Goal.Tolerance);
+            if (error > r.MaxError || r.Mode == "contact" && (current.AnchorHit?.NearSurface != true || missedVertex))
+                throw new SolveFailure("target not reached", new
+                {
+                    frame = t, bestMeasured = Math.Min(FkSolve.Residual(r,old),error), error,
+                    current.AnchorHit, current.VertexHit, limits = r.Joints, trials
+                });
+            var protectedPoints = guards.Select(g => Watch(g.left.Sample(a),g.right.Sample(b),g.p)).ToArray();
+            review.Add(new { frame = t, error, before = old, after = current, protectedPoints });
+        }
+        var motion = joints.Select(j => Motion(after,j,r,a)).ToArray();
+        return new
+        {
+            motion, review, peakError, changedWorldBones = changed, unchangedGuards = outside,
+            interpolation = "dense keys, both endpoints fixed; rotation bytes only",
+            unknown = new[] { "unprobed contact, torso overlap and foot slip", "visibility", "physics", "external player" }
+        };
+    }
+}

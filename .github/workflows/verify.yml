@@ -50,3 +50,5 @@ jobs:
         run: python -B sample/rhythm.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll rhythm-result
       - name: Check dynamic PMX vertices, .x surfaces, contact and gaze
         run: python -B sample/contact.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll contact-result
+      - name: Verify bounded FK corrections, world readback and reversible native keys
+        run: python -B sample/solve.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-result
