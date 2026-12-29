@@ -4,7 +4,7 @@ using static Fixture;
 
 static class ContactFixture
 {
-    public static byte[] Create() => Scene([Twin(7), Twin(19)], false, [
+    public static byte[] Create(bool animatedCamera = false) => Scene([Twin(7), Twin(19)], animatedCamera, [
         new()
         {
             Index = 2, Name = S("Table"), Path = S("table.x"), Scale = .1f,
