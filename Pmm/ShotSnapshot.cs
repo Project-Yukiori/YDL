@@ -34,7 +34,7 @@ record ShotSnapshot(Shot Request, Scope Scope, object Identity, ShotFrame Head, 
         });
     }
 
-    sealed class SupportTrace(Plant p)
+    internal sealed class SupportTrace(Plant p)
     {
         Vector3 initial, previous;
         int? first;

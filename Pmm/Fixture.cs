@@ -6,7 +6,7 @@ static class Fixture
     internal static PmmString S(string value) => new(0, value, []);
     internal static byte[] Curves(int count) => Enumerable.Range(0, count).SelectMany(_ => new byte[] { 20, 20, 107, 107 }).ToArray();
 
-    internal static PmmModel Actor(byte index, float x)
+    internal static PmmModel Actor(byte index, float x, bool support = false)
     {
         string[] names = ["根", "右腕", "右ひじ", "右手首", "右人指１", "頭"];
         var initial = new List<PmmBoneKeyframe>();
@@ -34,6 +34,11 @@ static class Fixture
         Track(1, 10, (20, -8), (25, -10), (30, index == 7 ? -21 : -11), (35, -12), (40, index == 7 ? -24 : -13),
             (45, -14), (50, -16), (51, -16), (52, -16), (53, -16), (54, -16), (55, -16), (56, -16), (57, -16), (58, -16), (59, -32), (65, -32), (75, -25));
         Track(2, 0); Track(3, 0); Track(4, 40, (20, 8), (32, 26), (42, -10), (58, 8), (75, 0)); Track(5, 0);
+        if (support)
+        {
+            names = [..names,"Foot"];
+            Track(6,70,(29,0),(30,0));
+        }
         int[] frames = [20, 24, 34, 44, 70];
         return new()
         {
@@ -66,8 +71,8 @@ static class Fixture
         };
     }
 
-    public static byte[] Create(PmmModel? solo = null) =>
-        Scene(solo == null ? [Actor(7, -2.7f), Actor(19, 2.7f)] : [solo], solo == null,
+    public static byte[] Create(PmmModel? solo = null, bool support = false) =>
+        Scene(solo == null ? [Actor(7, -2.7f,support), Actor(19, 2.7f,support)] : [solo], solo == null,
             [new(){Name=S("marker"),Path=S("marker.x"),Scale=1,
                 ParentModelIndex=-1,ParentBoneIndex=-1,InitialKeyframe=new(){Scale=1,ParentModelIndex=-1,ParentBoneIndex=-1}}]);
 

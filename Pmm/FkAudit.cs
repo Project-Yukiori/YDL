@@ -59,7 +59,7 @@ static class FkAudit
         };
     }
 
-    static object Watch(ContactFrame a, ContactFrame b, ContactRequest request)
+    internal static object Watch(ContactFrame a, ContactFrame b, ContactRequest request)
     {
         var old = request.Vertex == null ? a.AnchorHit : a.VertexHit;
         var current = request.Vertex == null ? b.AnchorHit : b.VertexHit;

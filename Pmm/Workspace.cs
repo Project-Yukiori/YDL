@@ -81,14 +81,15 @@ static class Workspace
         return (book, current, scope, Hash(Encode(book)));
     }
 
-    public static void Compare(Template source, byte[] proposal, string output, string list)
+    public static void Compare(Template source, byte[] proposal, string output, string list, Stage? stage=null)
     {
         int[] frames = list.Split(',').Select(int.Parse).ToArray();
         Require(frames.All(f => f >= 0) && frames.Distinct().Count() == frames.Length, "invalid frame selection");
         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(output));
         Require(!Path.Exists(output), "destination exists");
-        using var a = source.Playback(source.Doc);
-        using var b = source.Playback(Parse(proposal, source.Doc.AnsiCodePage));
+        Require(!source.Doc.Settings.ImageEnabled && source.Doc.Settings.VideoEnabledRaw==0,"background media not rendered");
+        using var a = source.Playback(source.Doc,stage!=null);
+        using var b = source.Playback(Parse(proposal, source.Doc.AnsiCodePage),stage!=null);
         var faces = a.Plan.Models.Select(m =>
         {
             var other = b.Plan.Models.Single(actor => actor.Source.Index == m.Source.Index);
@@ -102,8 +103,8 @@ static class Workspace
         foreach (int f in frames)
         {
             a.Seek(f); b.Seek(f);
-            var left = Raster.Draw(a.Frame.Surface, a.Camera, Path.Combine(output, $"a{f}.png"), 2);
-            var right = Raster.Draw(b.Frame.Surface, b.Camera, Path.Combine(output, $"b{f}.png"), 2);
+            var left = Raster.Draw((stage?.Compose(a)??a.Frame).Surface, a.Camera, Path.Combine(output, $"a{f}.png"), 2);
+            var right = Raster.Draw((stage?.Compose(b)??b.Frame).Surface, b.Camera, Path.Combine(output, $"b{f}.png"), 2);
             int changed = 0;
             for (int i = 0; i < left.Length; i += 4)
                 if (!left.AsSpan(i, 3).SequenceEqual(right.AsSpan(i, 3))) changed++;

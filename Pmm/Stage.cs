@@ -118,6 +118,28 @@ sealed class Stage(Template scene)
         }
     }
 
+    PmmAccessoryFrame SampleProp(PmmProjectPlayback play,int id,Prop source) =>
+        PmmAccessoryScene.Sample(scene.Doc,id,source.Frame,play.CurrentFrame,
+            (model,bone)=>play.GetBoneWorldTransform(model,bone));
+
+    // CPU review can only compose fully opaque, ordinary visible accessories.
+    public OriginalFrameScene Compose(PmmProjectPlayback play)
+    {
+        var frames = new List<OriginalFrameScene> { play.Frame };
+        foreach (var item in scene.Doc.Accessories)
+        {
+            if (!PmmTrackSampling.AccessoryAt(scene.Doc,item.Index,play.CurrentFrame).Visible) continue;
+            var prop = Read(item.Index) ?? throw new InvalidDataException("numeric only for missing accessory geometry");
+            var sample = SampleProp(play,item.Index,prop);
+            Require(prop.Uncertain.Count==0 && !sample.AddBlendEnabled && sample.Opacity==1 &&
+                sample.Frame.Surface.Snapshot.Materials.All(m=>m.Diffuse.W==1 && m.DiffuseTexture<0),
+                "numeric only for unsupported accessory materials");
+            frames.Add(sample.Frame);
+        }
+        return frames.Count==1 ? play.Frame : ProjectSceneAssembler.Combine(frames.ToArray(),
+            play.Frame.Surface.Profile.LightAmbient,play.Frame.Surface.Snapshot.LightDirection);
+    }
+
     public StageFrame Sample(PmmProjectPlayback play)
     {
         var frame = new StageFrame([],new(),[]);
@@ -132,8 +154,7 @@ sealed class Stage(Template scene)
             int id = accessory.Index;
             if (!PmmTrackSampling.AccessoryAt(scene.Doc,id,play.CurrentFrame).Visible) continue;
             if (Read(id) is not { } source) { frame.Missing.Add($"a{id} geometry"); continue; }
-            var sampled = PmmAccessoryScene.Sample(scene.Doc,id,source.Frame,play.CurrentFrame,
-                (model,bone) => play.GetBoneWorldTransform(model,bone));
+            var sampled = SampleProp(play,id,source);
             Append(frame,sampled.Frame,$"a{id}",0,sampled.Frame.Surface.Snapshot.Indices.Length,
                 source.Uncertain,sampled.AddBlendEnabled);
         }
