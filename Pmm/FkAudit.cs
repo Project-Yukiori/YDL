@@ -75,7 +75,7 @@ static class FkAudit
     }
 
     public static object Check(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
-        Dictionary<int,ContactFrame> original, List<object> trials)
+        Dictionary<int,ContactFrame> original, List<object> trials, int? contactFrame = null)
     {
         using var a = before.Playback(Observation.ForPlayback(before.Doc), bonesOnly:true);
         using var b = after.Playback(Observation.ForPlayback(after.Doc), bonesOnly:true);
@@ -125,6 +125,7 @@ static class FkAudit
                         b.GetBoneWorldTransform(r.Actor,pose.ParentBoneIndex), "affected attached accessory");
             }
             if (guard) { outside.Add(t); continue; }
+            if (contactFrame.HasValue && t!=contactFrame.Value) continue;
             var old = original[(int)t];
             var current = probe.Sample(b);
             Require(current.Target == old.Target, "moving target changed by candidate");

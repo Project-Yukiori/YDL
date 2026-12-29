@@ -15,6 +15,9 @@ static class ModelProfile
 {
     public static float[] V(Vector3 value) => [value.X, value.Y, value.Z];
 
+    public static string ModelHash(Template t,int actor) =>
+        t.Files[Path.GetRelativePath(Path.GetDirectoryName(t.FileName)!,t.Models[actor].Path)];
+
     static object? Bounds(IEnumerable<Vector3> points)
     {
         var min = new Vector3(float.PositiveInfinity);
@@ -31,8 +34,8 @@ static class ModelProfile
 
     public static object Measure(Template scene, PmmModel actor, ObservationRequest request)
     {
-        var (model, path) = scene.Models[actor.Index];
-        var digest = scene.Files[Path.GetRelativePath(Path.GetDirectoryName(scene.FileName)!, path)];
+        var model = scene.Models[actor.Index].Model;
+        var digest = ModelHash(scene,actor.Index);
         var regions = request.Regions ?? [];
         var labels = new HashSet<string>();
         foreach (var r in regions)
