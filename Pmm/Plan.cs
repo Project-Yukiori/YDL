@@ -56,11 +56,18 @@ static class Plan
         }
     }
 
+    // Use the shortest round-trip decimal of the stored PMM value in JSON proposals.
+    public static double CanonicalScalar(float value)
+    {
+        Require(float.IsFinite(value), "float32 loss");
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        return double.Parse(value.ToString("R", inv), inv);
+    }
+
     static byte[] Scalar(double d)
     {
         float v = (float)d;
-        var inv = System.Globalization.CultureInfo.InvariantCulture;
-        Require(float.IsFinite(v) && double.Parse(v.ToString("R", inv), inv) == d, "float32 loss");
+        Require(CanonicalScalar(v) == d, "float32 loss");
         return BitConverter.GetBytes(v);
     }
 

@@ -73,7 +73,8 @@ static class Director
         foreach (int frame in intent.SmileKeys)
             edits.Add(new(intent.Smile, frame, "move", [checked(frame + intent.DelayFrames)]));
         var camera = (PmmCameraKeyframe)t.Tracks["camera"].Single(k => k.Frame == intent.PushFrame);
-        edits.Add(new("camera", camera.Frame, "distance", [camera.Distance + intent.DistanceDelta]));
+        var distance = Plan.CanonicalScalar((float)(camera.Distance + intent.DistanceDelta));
+        edits.Add(new("camera", camera.Frame, "distance", [distance]));
         Plan.Apply(t, scope, edits.ToArray());
         return new("YDL-ARM/1", scope.Actor, "PMM local Z degrees, 30 fps; camera distance in model units",
             "Check planned accents, finger world movement, framing of both actors and smile timing before approval.",

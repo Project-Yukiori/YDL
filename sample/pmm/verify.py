@@ -154,6 +154,34 @@ alternative=read(proposal)
 alternative[0]["values"]=[-10]
 errors["updated"]=cli("apply",book,save("different",alternative),token,blocked,error="stale preview")
 assert not blocked.exists() and template.read_bytes()==original
+# PMM stores distances as float32. Advice must also survive its own JSON round trip.
+fractional=out/"fractional.pmm"
+fractional_book=out/"fractional.ydlp"
+fractional_plan=out/"fractional.json"
+fractional_new=out/"fractional-new.ydlp"
+offset=original.index(struct.pack("<4if",8,52,5,14,-17))+16
+source=bytearray(original)
+struct.pack_into("<f",source,offset,-17.1)
+fractional.write_bytes(source)
+cli("import",fractional,932,scope,fractional_book)
+suggestion=cli("advise",fractional_book,here/"intent.json",fractional_plan)
+assert suggestion["proposal"]==read(fractional_plan)
+assert suggestion["proposal"][-1]==dict(track="camera",frame=52,action="distance",values=[-16.1])
+fractional_preview=cli("preview",fractional_book,fractional_plan)
+cli("apply",fractional_book,fractional_plan,fractional_preview["token"],fractional_new)
+cli("export",fractional_new,out/"fractional-new.pmm")
+fractional_expected=patch_oracle(original)
+struct.pack_into("<f",fractional_expected,offset,-16.1)
+assert (out/"fractional-new.pmm").read_bytes()==fractional_expected
+assert fractional.read_bytes()==source
+print("fractional camera advice and export PASS",flush=True)
+
+lossy=[dict(track="camera",frame=52,action="distance",values=[-16.100000381469727])]
+errors["lossy"]=cli("preview",fractional_book,save("lossy",lossy),error="float32 loss")
+overflow=dict(read(here/"intent.json"),distanceDelta=1e100)
+overflow_plan=out/"overflow-plan.json"
+errors["overflow"]=cli("advise",fractional_book,save("overflow",overflow),overflow_plan,error="float32 loss")
+assert not overflow_plan.exists()
 print(len(errors),"negative cases PASS",flush=True)
 assert cli("compare",book,proposal,token,images,",".join(map(str,range(76))))==preview
 rows=read(images/"compare.json")
