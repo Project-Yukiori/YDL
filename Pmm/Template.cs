@@ -143,7 +143,7 @@ sealed class Template
         savedFrame = Doc.CurrentFrame,
         timing = Clock.Inventory(this),
         Doc.Diagnostics,
-        limits = new[]{"Only interior keys, local planar Z angle, X translation and its curve, morph timing and weight, camera distance.",
+        limits = new[]{"Ordinary edits require interior keys. Use splice for insertion, deletion or resampling of scoped bone and morph records.",
             "Retain the PMM template, all resources and this sidecar together.",
             "No editing or rendering accessory geometry, media, effects or physical simulation.",
             "Saved poses, IK flags, physics flags, light, gravity, shadow and unknown data preserved without editing."}

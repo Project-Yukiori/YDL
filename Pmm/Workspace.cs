@@ -69,9 +69,16 @@ static class Workspace
         Require(current.Files.Count == book.Files.Count && book.Files.All(kv => current.Files.GetValueOrDefault(kv.Key) == kv.Value), "changed dependency");
         Plan.Validate(current, book.Scope);
         var scope = book.Scope;
-        foreach (var step in book.History)
+        for (int i=0;i<book.History.Length;i++)
         {
-            if (step.Transfer is {} keys) current = keys.Apply(current,scope).Scene;
+            var step=book.History[i];
+            if (step.Keys is {} splice)
+            {
+                var prior=book with { History=book.History[..i] };
+                current=Splice.Apply(current,scope,Hash(Encode(prior)),splice.Splice).Scene;
+                Require(Hash(current.Bytes)==splice.Output,"splice replay differs");
+            }
+            else if (step.Transfer is {} keys) current = keys.Apply(current,scope).Scene;
             else if (step.Timing is { } timing)
             {
                 var result = Retime.Apply(current, scope, timing);

@@ -68,3 +68,5 @@ jobs:
         run: python -B sample/feedback.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result
       - name: Check local MCP stdio, scoped feedback and explicitly approved copy
         run: python -B sample/bridge.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result bridge-result
+      - name: Check native PMM sparse insert, delete, resampling and replay
+        run: python -B sample/keys.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll keys-result
