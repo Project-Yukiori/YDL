@@ -46,3 +46,5 @@ jobs:
         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
       - name: Verify PMM motion observations and model profiles
         run: python -B sample/observe.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll observe-result
+      - name: Check unequal legs, gait, support drift and pull rhythm across retiming
+        run: python -B sample/rhythm.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll rhythm-result
