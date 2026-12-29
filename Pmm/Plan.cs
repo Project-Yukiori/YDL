@@ -124,7 +124,8 @@ static class Plan
         foreach (var e in edits)
         {
             Require(scope.Tracks.Contains(e.Track), "outside selection " + e.Track);
-            Require(seen.Add((e.Track, e.Frame, e.Action)), "duplicate edit");
+            string channel = e.Action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" ? "turnZ" : e.Action;
+            Require(seen.Add((e.Track, e.Frame, channel)), "duplicate edit");
             var keys = t.Tracks[e.Track];
             int i = Array.FindIndex(keys, k => k.Frame == e.Frame);
             Require(i > 0 && i + 1 < keys.Length, "requires existing interior key");
@@ -143,6 +144,10 @@ static class Plan
             // Additional PMM 0002 records have a 16-byte linked-key header.
             switch (key, e.Action)
             {
+                case (PmmBoneKeyframe b, "hingeX" or "hingeY" or "hingeZ"):
+                    var hinge = Hinge.Axis(t, e.Track, e.Action[^1].ToString());
+                    before = Hinge.Angle(b.Rotation, hinge);
+                    offset += 44; bytes = Director.Bytes(Hinge.Rotation(hinge, v[0])); break;
                 case (PmmBoneKeyframe b, "turnZ"):
                     before = Director.Angle(b);
                     Require(v[0] is > -180 and < 180, "invalid angle");

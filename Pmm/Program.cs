@@ -62,6 +62,10 @@ try
             var session = Open(project);
             Print(new { session.Revision, session.Scope, tracks = Plan.Diagnose(session.Current, session.Scope), info = session.Current.Inspect() });
             break;
+        case ["solve-preview", _, _]:
+        case ["solve-apply", _, _, _, _]:
+            FkSolve.Run(args);
+            break;
         case ["retime-preview", _, _]:
         case ["retime-apply", _, _, _, _]:
             var timing = Open(args[1]);
@@ -107,9 +111,14 @@ try
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
             Print(new Template(output, saved.Book.Page).Inspect());
             break;
-        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
+}
+catch (SolveFailure ex)
+{
+    Console.Error.WriteLine(System.Text.Encoding.UTF8.GetString(Encode(new { error = ex.Message, ex.Evidence })));
+    return 1;
 }
 catch (BindingFailure ex)
 {

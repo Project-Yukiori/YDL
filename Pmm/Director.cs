@@ -12,9 +12,9 @@ static class Director
         double half = degrees * Math.PI / 360;
         return new(0, 0, (float)Math.Sin(half), (float)Math.Cos(half));
     }
-    public static byte[] Bytes(double degrees)
+    public static byte[] Bytes(double degrees) => Bytes(Rotation(degrees));
+    public static byte[] Bytes(Quaternion q)
     {
-        var q = Rotation(degrees);
         return [.. BitConverter.GetBytes(q.X), .. BitConverter.GetBytes(q.Y), .. BitConverter.GetBytes(q.Z), .. BitConverter.GetBytes(q.W)];
     }
     public static double Angle(PmmBoneKeyframe key)
