@@ -4,14 +4,6 @@ using J = System.Text.Json.JsonElement;
 
 static partial class Scene
 {
-    static float Single(J n, string id)
-    {
-        float value = n.GetSingle();
-        Require(float.IsFinite(value) && double.Parse(value.ToString("R",System.Globalization.CultureInfo.InvariantCulture),
-            System.Globalization.CultureInfo.InvariantCulture) == n.GetDouble(), id + ": float32 precision loss");
-        return value;
-    }
-
     public static (byte[] Bytes, byte[] Report) Edit(byte[] source,string script)
     {
         using var file = Package.Input(script);

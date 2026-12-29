@@ -7,6 +7,14 @@ try
 {
     switch (args)
     {
+        case ["import-vmd", _, _]:
+        case ["import-vmd", _, _, _]:
+            Exchange.ImportFile(args[1], args[2], args.Length == 4 ? args[3] : null);
+            break;
+        case ["export-vmd", _, _]:
+        case ["export-vmd", _, _, "--motion-only"]:
+            Exchange.ExportFile(args[1], args[2], args.Length == 4);
+            break;
         case ["sample", var output]:
             Publish(output, Fixture.Create());
             break;
@@ -71,7 +79,7 @@ try
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
             Print(new Template(output, saved.Book.Page).Inspect());
             break;
-        default: throw new ArgumentException("inspect pmm page | import pmm page scope.json new.ydlp | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | inspect pmm page | import pmm page scope.json new.ydlp | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
 }
