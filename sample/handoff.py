@@ -31,7 +31,7 @@ def ok(label):
     print("PASS",label,flush=True)
 
 
-def scene(name,locked=None,panel=False,modify=None,authorized=True,shift=0):
+def scene(name,locked=None,panel=False,modify=None,authorized=True,shift=0,eye_lock=None):
     folder = out/name
     folder.mkdir()
     (folder/"actor.pmx").write_bytes(model(handoff=True))
@@ -66,6 +66,8 @@ Mesh Panel {{4; -4;10.6;{z};, 4;10.6;{z};, 4;10.75;{z};, -4;10.75;{z};;
         modify(data,offsets)
         raw.write_bytes(data)
     locks = [dict(track="m19/b4",start=0,end=76)]
+    if eye_lock is not None:
+        locks.append(dict(track="m19/b5",start=eye_lock,end=eye_lock+1,pin="absolute"))
     if locked:
         locks.append(dict(track=locked,start=20,end=21))
     scope = dict(actor=19,start=0,end=76,tracks=["m19/b0","m19/b3","m19/b5"],accessories=[8] if authorized else [],cuts=[19+shift],locks=locks)
@@ -262,3 +264,95 @@ assert later["evidence"]["meet"]["frame"]==25 and later["evidence"]["release"]==
 assert later["evidence"]["handoff"]==e["handoff"]
 assert cli("handoff-apply",*moved,later["token"],moved[0].parent/"next.ydlp")==later
 ok("whole sequence shifted by one frame")
+
+
+# A shorter departure exposes the distinction between a solved double and
+# its float32 PMM round trip. Build both the old and new curves from scratch.
+def short(name,modify=None,lock=None):
+    def prepare(data,keys):
+        # Keep the actors' previously authored locator rotations intact.
+        for actor,frame,degrees in [(7,17,5),(19,15,-5)]:
+            k = keys[f"m{actor}/b6",frame]+44
+            data[k:k+16] = z_rotation(degrees)
+        if modify:
+            modify(data,keys)
+    triple,pos = scene(name,shift=4,modify=prepare,eye_lock=lock)
+    ydl = triple[2]
+    lines = ydl.read_text(encoding="utf-8").replace("meet 28","meet 26")
+    ydl.write_text(lines.replace("3 -0.2","3 -0.15").replace("3 0.2","3 0.25"),encoding="utf-8")
+    return triple,pos
+
+
+def native_handoff(triple,name):
+    plan = cli("handoff-preview",*triple)
+    target = triple[0].parent/(name+".ydlp")
+    assert cli("handoff-apply",*triple,plan["token"],target)==plan
+    cli("export",target,target.with_suffix(".pmm"))
+    original = target.with_name(name+"-undo.ydlp")
+    cli("undo",target,plan["nextRevision"],original)
+    assert original.read_bytes()==triple[0].read_bytes()
+    return plan,json.loads(target.read_bytes())["history"][-1]["edits"],target.with_suffix(".pmm").read_bytes()
+
+
+def quat(frame):
+    return pos["m19/b5",frame-4]+44
+
+
+def z_rotation(degrees):
+    half = degrees*math.pi/360
+    return struct.pack("<4f",0,0,math.sin(half),math.cos(half))
+
+
+def departure(data,peak):
+    for frame in (24,25):
+        t = (frame-23)/3
+        k = quat(frame)
+        data[k:k+16] = z_rotation(peak+(0-peak)*t*t*(3-2*t))
+
+
+initial,pos = short("compact")
+resolved,_,canonical = native_handoff(initial,"resolved")
+parent = pos["accessory/8",20]+17
+legacy = bytearray(canonical)
+previous = 45.237736531459554
+assert legacy[quat(23):quat(23)+16]==z_rotation(previous)
+departure(legacy,previous)
+z,w = struct.unpack_from("<ff",canonical,quat(23)+8)
+current = bytearray(legacy)
+departure(current,math.atan2(z,w)*360/math.pi)
+assert canonical==current and legacy[quat(24)+8]==203 and current[quat(24)+8]==204
+ok("short departure uses the stored PMM angle")
+
+
+def preposed(data):
+    def populate(raw,keys):
+        assert keys==pos
+        raw[:] = data
+        struct.pack_into("<i",raw,parent,7)
+    return populate
+
+
+for lock in (None,24,25):
+    triple,_ = short("old-"+str(lock),preposed(legacy),lock)
+    for manual in (False,True):
+        if manual:
+            script = triple[2].with_name("explicit.ydl")
+            script.write_text(triple[2].read_text(encoding="utf-8")+f"override-gaze 23 {previous}\n",encoding="utf-8")
+            triple = (*triple[:2],script)
+        plan,edits,data = native_handoff(triple,"explicit" if manual else "auto")
+        assert len(plan["changes"])==1 and plan["changes"][0]["action"]=="parent"
+        assert edits==[] and data==legacy
+        assert plan["evidence"]==resolved["evidence"]
+        ok(f"old short ramp, lock={lock}, manual={manual}, only parent changes")
+
+
+again,_ = short("canonical",preposed(canonical),24)
+plan,edits,data = native_handoff(again,"again")
+assert edits==[] and data==canonical and plan["evidence"]==resolved["evidence"]
+ok("canonical ramp replays without gaze edits")
+damaged = bytearray(legacy)
+damaged[quat(24)+8] -= 1
+reject(short("damaged",preposed(damaged),24)[0],"manual lock m19/b5")
+override = again[2].with_name("changed.ydl")
+override.write_text(again[2].read_text(encoding="utf-8")+"override-gaze 23 45.2378\n",encoding="utf-8")
+reject((*again[:2],override),"manual lock m19/b5")

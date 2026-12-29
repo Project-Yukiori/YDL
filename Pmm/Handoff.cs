@@ -103,32 +103,16 @@ static class Handoff
             var limit = new JointLimit(b.Gaze!,stage.Bound(b.Gaze!).PmxIndex,"Z",-90,90);
             var request = new SolveRequest(revision,b.Actor,f-2,f,"gaze",goal,[limit],8,.001,180,360);
             var track = stage.Tracks[b.Gaze!].Cast<PmmBoneKeyframe>().ToDictionary(k=>k.Frame);
-            double Angle(int i) => Hinge.Angle(track[i].Rotation,axis);
-            void Set(int i,double angle)
-            {
-                Require(angle>=limit.Min && angle<=limit.Max,"gaze outside limits");
-                if (Hinge.Rotation(axis,angle)!=track[i].Rotation) edits.Add(new(b.Gaze!,i,"hingeZ",[angle]));
-            }
-            void Ease(int start,int end,double first,double last)
-            {
-                for (int i=start+1;i<end;i++)
-                {
-                    _ = Angle(i);
-                    double t = (double)(i-start)/(end-start);
-                    Set(i,first+(last-first)*t*t*(3-2*t));
-                }
-            }
+            var ramp = new GazeRamp(axis,limit,track);
             for (int i=f-2;i<f;i++)
             {
                 p.Seek(i);
                 var w = read(p).World!.Value;
-                double original = Angle(i);
+                double original = ramp.Angle(i);
                 var result = FkSearch.Find(probe.Sample(p),
                     [new(w.Translation,Vector3.Normalize(Vector3.TransformNormal(axis,w)),original,limit)],request);
                 double angle = d.Overrides.GetValueOrDefault(i,result.Angles[0]);
-                Set(i,angle);
-                if (i==f-2) Ease(f-6,i,Angle(f-6),angle);
-                else Ease(i,d.Meet,angle,Angle(d.Meet));
+                ramp.Plan(edits,i,i==f-2 ? f-6 : d.Meet,angle);
             }
         }
         var prior = edits.Count==translations ? stage :
