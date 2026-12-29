@@ -266,3 +266,56 @@ assert (out/"cues.wav").read_bytes() == audio
 with wave.open(str(out/"cues.wav"), "rb") as cues:
     fixed = [i//100 for i, x in enumerate(cues.readframes(cues.getnframes())) if x == 255]
 assert [a["target"] - f for a, f in zip(report["anchors"], fixed, strict=True)] == [0, 36, 90, 180, 180]
+
+# Compressed cut 449/450 becomes 427/428. Frame 448 maps to 428 and 447 to 427.
+# Inject markers independently of key times to catch both inversions and collisions.
+narrow = save("narrow", dict(start=420, end=480, speed=[250, 67]))
+offsets = {m["track"]: m["offset"] for m in inventory["markers"]}
+
+
+def marked(label, frames_by_track, disable_playback=False):
+    data = bytearray(original)
+    for name, frame in frames_by_track.items():
+        struct.pack_into("<i", data, offsets[name], frame)
+    if disable_playback:
+        flags = offsets["play/begin"] - 2
+        assert data[flags:flags+2] == b"\x01\x01"
+        data[flags:flags+2] = b"\0\0"
+    path = out/(label+".pmm")
+    path.write_bytes(data)
+    book = variant(label, dict(base, cuts=[449]), path)
+    return path, book
+
+
+for n, (name, frame) in enumerate([
+    ("m7/op/3/begin", 448), ("m7/op/3/end", 448), ("m7/op/3/begin", 447),
+    ("play/begin", 448), ("play/end", 448), ("cursor", 448), ("cursorText", 448),
+    ("m7/last", 448),
+]):
+    path, book = marked("inversion-"+str(n), {name: frame})
+    untouched = path.read_bytes(), book.read_bytes()
+    reason = f"event collision or reversal {name}@{frame} and camera@449"
+    cli("retime-preview", book, narrow, error=reason)
+    cli("retime-apply", book, narrow, "unapproved", blocked, error=reason)
+    assert (path.read_bytes(), book.read_bytes()) == untouched
+
+same = {"m19/op/3/end": 449, "play/begin": 449, "cursor": 449, "cursorText": 450}
+path, book = marked("aligned", same)
+aligned = cli("inspect", path, 932)["timing"]
+_, _, checked = retime(book, narrow, "aligned-copy", path.read_bytes(), aligned, 420, 480, Fraction(67, 250))
+mapped = {m["track"]:m["frame"] for m in checked["markers"]}
+assert frames(checked, "camera")[2:4] == [427, 428]
+assert frames(checked, "light")[2] == 427
+assert [mapped[name] for name in same] == [427, 427, 427, 428]
+print("PASS coincident marker and key groups follow both cut states", flush=True)
+
+path, book = marked("disabled", {"play/begin": 447, "play/end": 448}, disable_playback=True)
+inactive = cli("inspect", path, 932)["timing"]
+_, _, checked = retime(book, narrow, "disabled-copy", path.read_bytes(), inactive, 420, 480, Fraction(67, 250))
+assert [(m["track"], m["frame"]) for m in checked["markers"] if not m["active"]] == [
+    ("play/begin", 447), ("play/end", 448)]
+print("PASS inactive playback markers preserved", flush=True)
+
+path, book = marked("editor", {"cursor": 435})
+anchor = save("cursor-anchor", dict(start=420, end=480, length=240, audioAnchors=[435]))
+cli("retime-preview", book, anchor, error="missing action at audio anchor 435")

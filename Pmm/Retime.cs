@@ -49,15 +49,25 @@ static class Retime
             }
         }
 
-        ValidateOrder(order, map);
+        // Audio anchors must refer to a key, not just an editor cursor or a range endpoint.
+        var anchors = (request.AudioAnchors ?? []).Select(frame =>
+        {
+            Require(order.ContainsKey(frame), $"missing action at audio anchor {frame}");
+            int target = map.At(frame);
+            return new { frame, target, error = map.Error(frame), fixedAudioFrame = frame, driftFrames = target - frame };
+        }).ToArray();
         var markers = new List<object>();
         foreach (var marker in Clock.Markers(source.Doc))
         {
             if (!marker.Active) continue;
             int target = Map(map, marker.Track, marker.Frame);
+            // All active time fields share the same map, including adjustments to hard cuts.
+            // A source frame is one synchronization group, regardless of how many fields use it.
+            order.TryAdd(marker.Frame, marker.Track);
             Patch(data, marker.Offset, marker.Frame, target, marker.Track);
             markers.Add(new { marker.Track, marker.Frame, targetFrame = target, marker.Offset, error = map.Error(marker.Frame) });
         }
+        ValidateOrder(order, map);
         Require(!data.AsSpan().SequenceEqual(source.Bytes), "no timing changes");
         var check = new Template(source.FileName, source.Doc.AnsiCodePage, data);
         Plan.Validate(check, mappedScope);
@@ -75,12 +85,6 @@ static class Retime
                 $"marker mismatch {a.Track}@{a.Frame}");
         int newLast = Clock.Last(check.Doc, after);
         Require(newLast == map.At(last), "project last frame mismatch");
-        var anchors = (request.AudioAnchors ?? []).Select(frame =>
-        {
-            Require(order.ContainsKey(frame), $"missing action at audio anchor {frame}");
-            int target = map.At(frame);
-            return new { frame, target, error = map.Error(frame), fixedAudioFrame = frame, driftFrames = target - frame };
-        }).ToArray();
         return new(check, mappedScope, new
         {
             mapping = map.Summary, last, newLast, changes, markers, anchors,
