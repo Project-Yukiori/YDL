@@ -8,6 +8,8 @@ Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑�
 
 [观测动作与模型](OBSERVE.md) 按帧窗核对指锁、外部亲跟动和成对切镜，从顶点变形区分同名表情。
 
+[摄影机与舞台](CAMERA.md) 从同一工程只读查询构图、遮挡、穿墙和候选环绕角度。
+
 ## 从公开源码构建
 
 Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根目录执行，使用空闲的 upstream 和 pmm-result 路径。首次需要访问 GitHub 及 NuGet。

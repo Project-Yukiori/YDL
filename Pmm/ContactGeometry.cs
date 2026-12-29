@@ -27,26 +27,32 @@ sealed class ContactGeometry
         }
         else
         {
-            var accessory = scene.Doc.Accessories.SingleOrDefault(a => a.Index == prop)
-                ?? throw new InvalidDataException("unknown target accessory");
-            var directory = Path.GetDirectoryName(scene.FileName)!;
-            var path = ModelTexturePath.Resolve(directory, accessory.Path.Value)
-                ?? throw new InvalidDataException("unknown accessory path");
-            AssetPathSafety.RejectReparsePoints(path);
-            Require(Path.GetExtension(path).Equals(".x", StringComparison.OrdinalIgnoreCase), "expected .x target");
-            using var stream = File.OpenRead(path);
-            Require(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)) ==
-                scene.Files[Path.GetRelativePath(directory, path)], "changed accessory");
-            stream.Position = 0;
-            mesh = XTextReader.Read(stream, new() { AnsiCodePage = scene.Doc.AnsiCodePage });
-            Require(!mesh.Diagnostics.Any(d => d.StartsWith("Ignored", StringComparison.Ordinal)), "incomplete .x target");
+            mesh = ReadAccessory(scene, prop!.Value, out _);
             original = mesh.Vertices.Select(v => ContactPoint.From(v.Position)).ToArray();
         }
     }
 
+    internal static XTextDocument ReadAccessory(Template scene, int prop, out string path)
+    {
+        var accessory = scene.Doc.Accessories.SingleOrDefault(a => a.Index == prop)
+            ?? throw new InvalidDataException("unknown target accessory");
+        var directory = Path.GetDirectoryName(scene.FileName)!;
+        path = ModelTexturePath.Resolve(directory, accessory.Path.Value)
+            ?? throw new InvalidDataException("unknown accessory path");
+        AssetPathSafety.RejectReparsePoints(path);
+        Require(Path.GetExtension(path).Equals(".x", StringComparison.OrdinalIgnoreCase), "expected .x target");
+        using var stream = File.OpenRead(path);
+        Require(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)) ==
+            scene.Files[Path.GetRelativePath(directory, path)], "changed accessory");
+        stream.Position = 0;
+        var mesh = XTextReader.Read(stream, new() { AnsiCodePage = scene.Doc.AnsiCodePage });
+        Require(!mesh.Diagnostics.Any(d => d.StartsWith("Ignored", StringComparison.Ordinal)), "incomplete .x target");
+        return mesh;
+    }
+
     // The published surface concatenates visible model vertices and triangles in draw order.
     // Recompute offsets after visibility changes, never falling back to a rest mesh.
-    static (int Vertex, int Index, PmxModel Model)? Slice(PmmProjectPlayback p, int actor)
+    internal static (int Vertex, int Index, PmxModel Model)? Slice(PmmProjectPlayback p, int actor)
     {
         int v = 0, i = 0;
         (int, int, PmxModel)? result = null;
