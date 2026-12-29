@@ -1,0 +1,64 @@
+from math import sin,cos,tau
+from struct import pack
+from pathlib import Path
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from head_rig import integer,text,bitmap
+
+
+def model():
+    vertices=[]
+    materials=[]
+    def paint(name,rgb):
+        materials.append((name,rgb,[]))
+    def polygon(points,z,bone=0):
+        start=len(vertices)
+        for x,y in points:
+            vertices.append(pack("<8fBBf",x,y,z,0,0,-1,0,0,0,bone,1))
+        for n in range(1,len(points)-1):
+            materials[-1][2].extend((start,start+n+1,start+n))
+    def rect(x,y,w,h,z,bone=0):
+        polygon([(x,y),(x+w,y),(x+w,y+h),(x,y+h)],z,bone)
+    def disk(x,y,rx,ry,z,bone=0):
+        polygon([(x+rx*cos(i*tau/16),y+ry*sin(i*tau/16)) for i in range(16)],z,bone)
+    paint("trousers",(.13,.2,.34))
+    for x in [-.9,.1]:
+        rect(x,8,.8,2,.1)
+    paint("shirt",(.06,.56,.58))
+    polygon([(-.94,9.7),(.94,9.7),(1.15,13.1),(-1.15,13.1)],0)
+    rect(.9,11.5,.66,1.6,.06)
+    paint("sleeve",(.91,.33,.13))
+    rect(-1.54,11.45,.67,1.57,-.16,1)
+    disk(-1.205,13,.335,.335,-.16,1)
+    paint("skin",(1,.76,.54))
+    disk(0,14.42,1.43,1.48,-.11,5)
+    rect(1.04,10.27,.44,1.24,0)
+    rect(-1.43,10.1,.45,1.46,-.18,2)
+    disk(-1.205,9.94,.34,.4,-.19,3)
+    rect(-1.5,9.25,.14,.6,-.21,3)
+    rect(-1.31,9.21,.14,.61,-.21,3)
+    paint("finger",(1,.54,.28))
+    rect(-1.1,8.97,.18,.83,-.22,4)
+    paint("ink",(.17,.11,.15))
+    for x in (-.52,.52):
+        disk(x,14.65,.11,.21,-.14,5)
+    mouth=len(vertices)
+    rect(-.67,13.87,.67,.085,-.14,5)
+    rect(0,13.87,.67,.085,-.14,5)
+    assert len(vertices)<256
+    data=pack("<4sf9B",b"PMX ",2.,8,1,0,1,1,1,1,1,1)
+    data+=text("Twin")+text("")*3+integer(len(vertices))+b"".join(vertices)
+    faces=bytes(i for _,_,tri in materials for i in tri)
+    data+=integer(len(faces))+faces+integer(1)+text("white.bmp")+integer(len(materials))
+    for name,rgb,tri in materials:
+        data+=text(name)+text("")+pack("<11fB5f",*rgb,1,0,0,0,1,*[c*.4 for c in rgb],1,0,0,0,0,0)
+        data+=pack("<bbBBB",0,-1,0,1,0)+text("")+integer(len(tri))
+    bones=[("根",0,0,-1),("右腕",-1.205,13,0),("右ひじ",-1.205,11.5,1),
+           ("右手首",-1.205,10.1,2),("右人指１",-1.01,9.8,3),("頭",0,13,0)]
+    data+=integer(len(bones))
+    for name,x,y,parent in bones:
+        data+=text(name)+text("")+pack("<3fbiH3f",x,y,0,parent,0,26,0,-1,0)
+    data+=integer(1)+text("笑い")+text("")+pack("<BBi",3,1,4)
+    for i in (0,3,5,6):
+        data+=pack("<B3f",mouth+i,0,.32,0)
+    return data+integer(0)*3

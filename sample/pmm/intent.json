@@ -1,0 +1,5 @@
+{
+ "arm":"m7/b1","start":20,"end":50,"outlierDegrees":6,
+ "smile":"m7/f0","smileKeys":[24,34,44],"delayFrames":15,
+ "pushFrame":52,"distanceDelta":1
+}
