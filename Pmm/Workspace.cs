@@ -14,7 +14,16 @@ static class Workspace
     public static T Load<T>(string path)
     {
         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));
-        return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json)!;
+        using var file = File.OpenRead(path);
+        if (typeof(T) == typeof(Book) && file.Length >= 5)
+        {
+            Span<byte> magic = stackalloc byte[5];
+            file.ReadExactly(magic);
+            Require(!magic.SequenceEqual("YDLP1"u8), "YDLP1 embedded package. Use Ydl info or Ydl show");
+            file.Position = 0;
+        }
+        using var reader = new StreamReader(file);
+        return JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json)!;
     }
     public static byte[] Encode(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
     public static void Print(object value) => Console.OpenStandardOutput().Write(Encode(value));
@@ -50,6 +59,8 @@ static class Workspace
         Require(book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
             && book.TemplateName.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase), "invalid template reference");
         var file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, book.TemplateName);
+        AssetPathSafety.RejectReparsePoints(file);
+        Require(File.Exists(file), "missing template " + book.TemplateName + ". Move the original PMM and dependencies with this YDL-PMM/1 file");
         var current = new Template(file, book.Page);
         Require(Hash(current.Bytes) == book.Original, "changed template");
         Require(current.Files.Count == book.Files.Count && book.Files.All(kv => current.Files.GetValueOrDefault(kv.Key) == kv.Value), "changed dependency");

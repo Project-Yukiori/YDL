@@ -4,6 +4,21 @@
 
 [已有 PMM 工程调优](Pmm/README.md) 使用独立的 Ydl.Pmm 命令与公开的 Yukiori 固定版本。可先在自制双角色样例上查看同帧动画对照、逐键提案和原工程副本回读。
 
+## 搬迁与重开
+
+两种工程都使用 .ydlp 扩展名。打开前先用对应入口的 info 核对类型、版本摘要和资源。误用入口时命令返回错误及另一入口提示，不自动转换格式。
+
+| 格式 | 从仓库根目录执行 | 搬迁范围 |
+|---|---|---|
+| YDLP1 内嵌包 | `dotnet bin/Release/net10.0/Ydl.dll info result/after.ydlp` | 单包包含资源，重开可用新的 .ydl 脚本继续编辑。若需撤销，另带前版及原脚本 |
+| YDL-PMM/1 外部引用 | `dotnet Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll info pmm-result/take.ydlp` | 保留工程、原始 PMM 和清单所列全部依赖的相对位置。已应用的操作随工程保存 |
+
+两入口都先验证完整性。外部引用缺模板、贴图或文件摘要改变时拒绝使用，不搜索其他目录。原始 PMM 的资源清单可用 [inspect](Pmm/README.md) 读取。两个入口都构建后，可运行下列 [跨入口检查](sample/reopen.py)，使用空闲的输出目录。
+
+```powershell
+python -B sample/reopen.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll reopen-result
+```
+
 ## 内嵌包构建和复验
 
 安装 .NET 10 SDK（global.json 指定 10.0.102，允许同功能带的更新补丁）和 Python 3.10+。在项目根目录运行，输出目录 result 必须未占用。

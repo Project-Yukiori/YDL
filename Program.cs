@@ -21,10 +21,18 @@ try
                 "undo history mismatch");
             old.Save(output);
             break;
+        case ["info",var input]:
+            var package = LoadShot(input);
+            Console.WriteLine(JsonSerializer.Serialize(new {
+                format = "YDLP1", mode = "embedded", revision = Revision(package),
+                usage = "Ydl show or preview. Move this package alone. Keep scripts and prior versions for undo.",
+                resources = package.Manifest.Resources
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+            break;
         case ["show",var path]:
             Console.OpenStandardOutput().Write(LoadShot(path).Source);
             break;
-        default: throw new ArgumentException("preview input script | apply input script revision nextRevision output | undo current previous script revision output | show input");
+        default: throw new ArgumentException("preview input script | apply input script revision nextRevision output | undo current previous script revision output | info input | show input");
     }
     return 0;
 }

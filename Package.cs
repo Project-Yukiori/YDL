@@ -123,7 +123,7 @@ record Package(byte[] Source, Header Manifest, Dictionary<string,byte[]> Blobs)
     {
         using var input = Input(path);
         using var reader = new BinaryReader(input);
-        Require(reader.ReadBytes(5).AsSpan().SequenceEqual("YDLP1"u8), "unsupported package");
+        Require(reader.ReadBytes(5).AsSpan().SequenceEqual("YDLP1"u8), "expected YDLP1 embedded package. For YDL-PMM/1 use Ydl.Pmm info with the original PMM and dependencies");
         int length = reader.ReadInt32();
         string hash = Encoding.ASCII.GetString(reader.ReadBytes(64));
         byte[] metadata = Read(input,length,MetadataLimit);

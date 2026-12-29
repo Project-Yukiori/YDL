@@ -105,7 +105,7 @@ static class Plan
             int start = checked(Math.Min(prev, To(e.Track, prev)) + 1), end = Math.Max(next, To(e.Track, next));
             Require(start >= scope.Start && end <= scope.End, "interpolation outside selection");
             foreach (var g in scope.Locks)
-                Require(g.Track != e.Track || start >= g.End || end <= g.Start, "manual lock " + g.Track);
+                Require(g.Track != e.Track || start >= g.End || end <= g.Start, "manual lock " + g.Track + " affected by frame " + e.Frame);
             var v = e.Values;
             Require(v.Length == (e.Action == "curveX" ? 4 : 1), "invalid arity");
             int offset = checked((int)key.Offset);
@@ -135,7 +135,7 @@ static class Plan
             }
             Require(!bytes.AsSpan().SequenceEqual(result.AsSpan(offset, bytes.Length)), "unchanged edit");
             bytes.CopyTo(result, offset);
-            report.Add(new { e.Track, e.Frame, e.Action, key.ObjectIndex, before, after = v, impact = new[] { start, end }, offset });
+            report.Add(new { e.Track, e.Frame, targetFrame = To(e.Track, e.Frame), e.Action, key.ObjectIndex, before, after = v, impact = new[] { start, end }, offset });
         }
         var updated = Parse(result, t.Doc.AnsiCodePage);
         foreach (var m in updated.Models)

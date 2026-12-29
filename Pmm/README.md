@@ -37,6 +37,7 @@ $take = 'pmm-result/manual.ydlp'
 $plan = 'pmm-result/review.json'
 dotnet $dll inspect $src 932
 dotnet $dll import $src 932 sample/pmm/scope.json $take
+dotnet $dll info $take
 dotnet $dll diagnose $take
 dotnet $dll advise $take sample/pmm/intent.json $plan
 $p = dotnet $dll preview $take $plan | ConvertFrom-Json
@@ -56,6 +57,20 @@ dotnet $dll export $after pmm-result/copy.pmm
 dotnet $dll inspect pmm-result/copy.pmm 932
 dotnet $dll undo $after $p.token pmm-result/reverted.ydlp
 ```
+
+## 搬迁、名称与键身份
+
+[跨入口搬迁复验](../README.md#搬迁与重开) 会移走自制工程原目录，再从新位置重开。info 校验历史和依赖，输出外部引用格式、原模板摘要、当前版本与依赖清单。手写 JSON 和 advise 方案使用相同的 preview 和 apply。完整检查结果应显示建议与手写的同一组编辑产生相同的工程字节。
+
+inspect 中的 actor index 是 PMM 角色号。每个轨道保留原名 name 和确切的 PMX 零基序号 pmxIndex、模型名表文本 pmxName。名称逐字匹配，尾空格不删除。对原始名称字节同时检查 CP932 和 CP936 的严格解码结果。若同名、不同解码都能匹配、两个 PMM 轨道指向同一项或无法匹配，拒绝导入。错误中的 binding 给出角色号、源轨道、原名、原始字节、各编码读法与候选 PMX 编号。previous 非空表示已占用该项的轨道。先核对素材和轨道表，不能直接用第一个候选替换。
+
+用 original 模板摘要、track 和 objectIndex 追踪同一条记录。revision 指定本次编辑的起点。changes 里的 frame 是该版本的原帧，targetFrame 是整批生效后的帧。第 34 帧笑容峰值在角色 7 的 m7/f0 轨道，记录号 52。要在延后笑容的同批改峰值，向完整提案追加以下对象。
+
+```json
+{"track":"m7/f0","frame":34,"action":"weight","values":[0.75]}
+```
+
+应用后重开，新提案改用第 49 帧，仍是记录 52。另一角色也使用记录号 52，轨道为 m19/f0。查看 reopen-result/review.json 的两条原帧 34 记录，影响范围均为 [25,59)，因此第 57 帧的手动锁也能阻止修改。撤销每次回到前一版，旧预览令牌不能用在其他方案或版本上。
 
 ## 范围
 
