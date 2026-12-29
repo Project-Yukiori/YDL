@@ -6,7 +6,13 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model(timing=False,continuity=False,handoff=False):
+def model(timing=False,continuity=False,handoff=False,retarget=None):
+    order=[0,5,1,2,3,4] if retarget else list(range(9))
+    def height(bone,y):
+        if not retarget or bone not in (2,3,4):
+            return y
+        wrist=9.54+.672*cos(tau/12)
+        return wrist+(y-10.1)*1.2
     vertices=[]
     materials=[]
     def paint(name,rgb):
@@ -14,7 +20,7 @@ def model(timing=False,continuity=False,handoff=False):
     def polygon(points,z,bone=0):
         start=len(vertices)
         for x,y in points:
-            vertices.append(pack("<8fBBf",x,y,z,0,0,-1,0,0,0,bone,1))
+            vertices.append(pack("<8fBBf",x,height(bone,y),z,0,0,-1,0,0,0,order.index(bone),1))
         for n in range(1,len(points)-1):
             materials[-1][2].extend((start,start+n+1,start+n))
     def rect(x,y,w,h,z,bone=0):
@@ -65,8 +71,19 @@ def model(timing=False,continuity=False,handoff=False):
     if handoff:
         bones.append(("Locator",0,0,-1))
     data+=integer(len(bones)+int(timing))
-    for name,x,y,parent in bones:
-        data+=text(name)+text("")+pack("<3fbiH3f",x,y,0,parent,0,26,0,-1,0)
+    for i in order[:len(bones)]:
+        name,x,y,parent=bones[i]
+        local=retarget and i in (2,3)
+        if retarget=="duplicate" and i==4:
+            name=bones[3][0]
+        if retarget=="zero" and i==3:
+            y=11.5
+        if retarget=="tilted" and i==3:
+            x+=.1
+        data+=text(name)+text("")+pack("<3fbiH3f",x,height(i,y),0,order.index(parent) if parent>=0 else -1,0,
+                                       26+2048 if local else 26,0,-1,0)
+        if local:
+            data+=pack("<6f",1,0,0,*((0,1,0) if retarget=="axis" else (0,0,-1)))
     if timing:
         data+=text("WristIK")+text("")+pack("<3fbiH3f",-1.205,10.1,0,0,1,62,0,-1,0)
         data+=pack("<bifibB",3,8,.25,1,2,0)

@@ -13,7 +13,7 @@ record Book(string Format, string TemplateName, int Page, string Original, Dicti
 
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
 [JsonConverter(typeof(StepConverter))]
-record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null);
+record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null);
 
 sealed class StepConverter : JsonConverter<Step>
 {
@@ -23,6 +23,11 @@ sealed class StepConverter : JsonConverter<Step>
         {
             using var doc = JsonDocument.ParseValue(ref reader);
             var root = doc.RootElement;
+            if (root.TryGetProperty("clip",out _))
+            {
+                var reuse = root.Deserialize<Reuse>(options)!;
+                return new(reuse.Edits,null,null,reuse);
+            }
             return root.TryGetProperty("transfer",out _)
                 ? new(null,null,root.Deserialize<TransferKeys>(options)!)
                 : new(null,root.Deserialize<RetimeRequest>(options)!);
@@ -34,7 +39,8 @@ sealed class StepConverter : JsonConverter<Step>
 
     public override void Write(Utf8JsonWriter writer, Step step, JsonSerializerOptions options)
     {
-        if (step.Transfer != null) JsonSerializer.Serialize(writer,step.Transfer,options);
+        if (step.Clip != null) JsonSerializer.Serialize(writer,step.Clip,options);
+        else if (step.Transfer != null) JsonSerializer.Serialize(writer,step.Transfer,options);
         else if (step.Edits != null) JsonSerializer.Serialize(writer, step.Edits, options);
         else JsonSerializer.Serialize(writer, step.Timing, options);
     }

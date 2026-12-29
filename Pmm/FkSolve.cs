@@ -26,7 +26,7 @@ static class FkSolve
         }
     }
 
-    static Joint[] Bind(Template scene, Scope scope, SolveRequest r)
+    internal static Joint[] Bind(Template scene, Scope scope, SolveRequest r)
     {
         Require(scope.Actor == r.Actor && r.Start >= scope.Start && r.End <= scope.End &&
             r.End-r.Start >= 3 && r.Start >= 0 && r.End > r.Start, "invalid solve window or actor");
