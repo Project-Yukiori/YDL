@@ -6,11 +6,11 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False):
+def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False,support=None):
     order=[0,5,1,2,3,4] if retarget else list(range(9))
     def height(bone,y):
         if not retarget or bone not in (2,3,4):
-            return y
+            return y*1.05 if support=="tall" else y
         wrist=9.54+.672*cos(tau/12)
         return wrist+(y-10.1)*1.2
     vertices=[]
@@ -50,6 +50,9 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
         rect(-.85,0,.7,.45,-.08,6)
         rect(-.85,14.94,1.7,.5,-.24,7)
         rect(-1.05,9.6,2.1,.65,-.26,8)
+    if support:
+        paint("shoe",(.19,.14,.22))
+        rect(-.8,0,.6,.4,-.1,6)
     if layers:
         paint("hairpin",(.8,.3,.25))
         rect(-.35,15.75,.7,.55,-.2,5)
@@ -71,6 +74,8 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
            ("右手首",-1.205,10.1,2),("右人指１",-1.01,9.8,3),("頭",0,13,0)]
     if continuity:
         bones.extend([("Foot",-.5,0,0),("Hair",0,15,5),("Skirt",0,10,0)])
+    if support:
+        bones.append(("Foot",-.5,0,1 if support=="slip" else 0))
     if handoff:
         bones.append(("Locator",0,0,-1))
     data+=integer(len(bones)+int(timing))

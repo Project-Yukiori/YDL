@@ -26,6 +26,17 @@ static class FkSolve
         }
     }
 
+    internal static void RequireIndependent(Template scene,int actor)
+    {
+        Require(scene.Doc.Models.All(m => m.OutsideParentSubjectBoneIndices.Count == 0) &&
+            scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported outside parents or physics");
+        var model = scene.Models[actor].Model;
+        const PmxBoneFlags unsupported = PmxBoneFlags.Ik | PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate |
+            PmxBoneFlags.DeformOuterParent | PmxBoneFlags.DeformAfterPhysics;
+        Require(model.Bones.All(b => (b.Flags & unsupported) == 0) &&
+            model.Morphs.All(m => m.Type != PmxMorphType.Bone), "requires independent FK rig");
+    }
+
     internal static Joint[] Bind(Template scene, Scope scope, SolveRequest r)
     {
         Require(scope.Actor == r.Actor && r.Start >= scope.Start && r.End <= scope.End &&
@@ -38,13 +49,8 @@ static class FkSolve
             Require(r.Joints.Length == 1 && r.Goal.Point.All(v => v == 0) && r.Goal.Vertex == null &&
                 r.MaxError < 180, "gaze requires a single pivot at its origin");
         else Require(r.MaxError <= r.Goal.Tolerance, "contact error exceeds contact band");
-        Require(scene.Doc.Models.All(m => m.OutsideParentSubjectBoneIndices.Count == 0) &&
-            scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported outside parents or physics");
+        RequireIndependent(scene,r.Actor);
         var model = scene.Models[r.Actor].Model;
-        const PmxBoneFlags unsupported = PmxBoneFlags.Ik | PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate |
-            PmxBoneFlags.DeformOuterParent | PmxBoneFlags.DeformAfterPhysics;
-        Require(model.Bones.All(b => (b.Flags & unsupported) == 0) &&
-            model.Morphs.All(m => m.Type != PmxMorphType.Bone), "requires independent FK rig");
         var joints = new List<Joint>();
         foreach (var limit in r.Joints)
         {

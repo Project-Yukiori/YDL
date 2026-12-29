@@ -11,6 +11,13 @@ record CameraQuery(int Actor, int Start, int End, Landmark[] Points,
 
 static class CameraSafety
 {
+    public static int[] Cuts(Template t,Scope scope)
+    {
+        var camera = t.Tracks["camera"];
+        return camera.Zip(camera.Skip(1)).Where(p=>p.Second.Frame-p.First.Frame==1)
+            .Select(p=>p.First.Frame).Union(scope.Cuts??[]).Order().ToArray();
+    }
+
     static IEnumerable<object> Ranges(ViewSample[] values, int[] cuts, int? point = null)
     {
         string State(ViewSample v) => point is int i ?

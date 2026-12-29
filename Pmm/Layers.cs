@@ -99,9 +99,7 @@ static class Layers
         var (book,scene,scope,revision) = Open(args[1]);
         var script = LayerScript.Read(args[2]);
         Require(script.Revision==revision,"stale layer revision");
-        var camera = scene.Tracks["camera"];
-        var cuts = camera.Zip(camera.Skip(1)).Where(p=>p.Second.Frame-p.First.Frame==1)
-            .Select(p=>p.First.Frame).Union(scope.Cuts??[]).Order().ToArray();
+        var cuts = CameraSafety.Cuts(scene,scope);
         var edits = Compile(scene,scope,script,cuts);
         var (bytes,changes) = Plan.Apply(scene,scope,edits);
         var candidate = new Template(scene.FileName,book.Page,bytes);
