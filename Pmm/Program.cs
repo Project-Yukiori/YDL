@@ -27,6 +27,15 @@ try
             Publish(destination, Encode(advice.Proposal));
             Print(advice);
             break;
+        case ["info", var project]:
+            var opened = Open(project);
+            Print(new
+            {
+                opened.Book.Format, mode = "external", opened.Revision,
+                usage = "Ydl.Pmm diagnose or preview. Move the sidecar, original PMM and all dependencies together, preserving relative paths.",
+                opened.Book.TemplateName, opened.Book.Original, dependencies = opened.Book.Files, opened.Book.Scope
+            });
+            break;
         case ["diagnose", var project]:
             var session = Open(project);
             Print(new { session.Revision, session.Book.Scope, tracks = Plan.Diagnose(session.Current, session.Book.Scope), info = session.Current.Inspect() });
@@ -45,7 +54,7 @@ try
                 if (args[0] == "apply") Save(args[1], args[4], next);
                 else Compare(loaded.Current, data, args[4], args[5]);
             }
-            Print(new { loaded.Revision, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
+            Print(new { loaded.Revision, loaded.Book.Original, loaded.Book.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
             break;
         case ["undo", var project, var revision, var output]:
             var checkedBook = Open(project);
@@ -62,9 +71,14 @@ try
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
             Print(new Template(output, saved.Book.Page).Inspect());
             break;
-        default: throw new ArgumentException("inspect pmm page | import pmm page scope.json new.ydlp | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("inspect pmm page | import pmm page scope.json new.ydlp | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
+}
+catch (BindingFailure ex)
+{
+    Console.Error.WriteLine(JsonSerializer.Serialize(new { error = ex.Message, binding = ex.Detail }));
+    return 1;
 }
 catch (Exception ex)
 {

@@ -4,6 +4,11 @@ using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Formats;
 
+sealed class BindingFailure(string reason, object detail) : Exception(reason)
+{
+    public object Detail { get; } = detail;
+}
+
 sealed class Template
 {
     public string FileName { get; }
@@ -55,8 +60,8 @@ sealed class Template
             var model = PmxReader.Read(stream);
             foreach (string token in PmxOriginalStyleAdapter.RequestedTextures(model))
                 TrackFile(Path.GetDirectoryName(asset)!, token);
-            var binding = PmmMotionAdapter.InspectBinding(m, model);
-            Require(binding.MatchedBones == binding.TotalBones && binding.MatchedMorphs == binding.TotalMorphs, "unmatched PMX track");
+            Bind(m.Index, "b", m.BoneNames, model.Bones.Select(b => b.Name));
+            Bind(m.Index, "f", m.MorphNames, model.Morphs.Select(f => f.Name));
             Models.Add(m.Index, (model, asset));
             foreach (var group in PmmMotionAdapter.ResolveTracks(m.InitialBoneKeyframes, m.BoneKeyframes, m.BoneNames.Count, "bone").GroupBy(x => x.Track))
                 Add($"m{m.Index}/b{group.Key}", group.Select(x => x.Key));
@@ -67,6 +72,39 @@ sealed class Template
         foreach (var accessory in Doc.Accessories) TrackFile(folder, accessory.Path.Value);
         foreach (var media in new[] { Doc.Settings.AudioPath, Doc.Settings.VideoPath, Doc.Settings.ImagePath })
             if (media.Value.Length != 0) TrackFile(folder, media.Value);
+    }
+
+    readonly Dictionary<string, object> bindings = new();
+
+    // Use the same raw-byte interpretations as playback, retaining every PMX index for review.
+    void Bind(int actor, string kind, IReadOnlyList<PmmString> names, IEnumerable<string> targets)
+    {
+        var byName = targets.Select((name, index) => new { name, index })
+            .ToLookup(item => item.name, StringComparer.Ordinal);
+        var claimed = new Dictionary<int, string>();
+        for (int i = 0; i < names.Count; i++)
+        {
+            var raw = names[i];
+            var id = $"m{actor}/{kind}{i}";
+            var meanings = PmmNameResolver.DecodeCandidates(raw);
+            var matches = meanings.Select(c => c.Value).Distinct(StringComparer.Ordinal)
+                .SelectMany(name => byName[name]).OrderBy(m => m.index).ToArray();
+            string? previous = null;
+            if (matches.Length == 1) claimed.TryGetValue(matches[0].index, out previous);
+            if (matches.Length != 1 || previous != null)
+            {
+                var detail = new
+                {
+                    actor, id, name = raw.Value, rawHex = Convert.ToHexString(raw.RawBytes.ToArray()),
+                    readings = meanings.Select(c => new { page = c.AnsiCodePage, name = c.Value }),
+                    candidates = matches, previous
+                };
+                throw new BindingFailure(matches.Length == 0 ? "unmatched PMX track" : "ambiguous PMX binding", detail);
+            }
+            var match = matches[0];
+            claimed.Add(match.index, id);
+            bindings.Add(id, new { id, name = raw.Value, pmxIndex = match.index, pmxName = match.name });
+        }
     }
 
     void Add(string id, IEnumerable<PmmKeyframe> keys)
@@ -86,8 +124,8 @@ sealed class Template
         {
             m.Index,
             name = m.Name.Value,
-            bones = m.BoneNames.Select((n, i) => new { id = $"m{m.Index}/b{i}", name = n.Value }),
-            morphs = m.MorphNames.Select((n, i) => new { id = $"m{m.Index}/f{i}", name = n.Value }),
+            bones = m.BoneNames.Select((n, i) => bindings[$"m{m.Index}/b{i}"]),
+            morphs = m.MorphNames.Select((n, i) => bindings[$"m{m.Index}/f{i}"]),
             ikKeys = m.ModelKeyframes.Count + 1,
             physicsOff = m.BoneKeyframes.Count(k => k.PhysicsDisabled)
         }),
