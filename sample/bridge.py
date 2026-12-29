@@ -229,6 +229,29 @@ with grant() as tools:
     send(json.dumps(dict(malformed,id="bad-id")).encode().replace(b"bad-id",b"\xff"))
     assert receive()["error"]["code"]==-32700 and not dest.exists()
     passed("invalid request envelope, unpaired surrogate and invalid UTF-8 cannot publish")
+
+    # The authored angle fits, but float32 quaternion round-trip exceeds the native budget.
+    key = next(t for t in audit["targets"] if t["frame"]==40)
+    edge = key["value"]+audit["policy"]["maxDeltaDegrees"]-1e-9
+    native = dict(patch,rounds=[[dict(patch["rounds"][0][1],values=[edge])]])
+    repeated = patch["rounds"][0][0]
+    refused = [
+        (read(source/"low-gain.json"),"insufficient improvement","patch.rounds[0]"),
+        (read(source/"wrong-track.json"),"unapproved track or channel","patch.rounds[0][0]"),
+        (read(source/"out-of-plan.json"),"unapproved target","patch.rounds[0][0]"),
+        (read(source/"delta.json"),"angle budget","patch.rounds[0][0]"),
+        (native,"native angle budget","patch.rounds[0]"),
+        (dict(patch,rounds=[[]]),"empty round","patch.rounds[0]"),
+        (dict(patch,rounds=[[repeated,repeated]]),"duplicate edit","patch.rounds[0]"),
+        (read(source/"stagnant.json"),"no local improvement","patch.rounds[1]"),
+    ]
+    for candidate,reason,where in refused:
+        for method,args in [("preview",dict(patch=candidate)),("confirm",dict(approval,patch=candidate))]:
+            error = tool(method,args,fail=True)
+            assert error==dict(message=reason,where=where),(reason,error)
+            assert not dest.exists() and book.read_bytes()==original
+    passed("precise patch rejection reasons for preview and confirmation, no evidence or file disclosure")
+
     tool("confirm",dict(approval,path="elsewhere"),fail=True)
     tool("confirm",dict(approval,token="old"),fail=True)
     tool("confirm",dict(approval,patch=read(source/"first.json")),fail=True)
@@ -246,6 +269,12 @@ with grant() as tools:
     asset.write_bytes(bitmap+b"x")
     assert tool("confirm",approval,fail=True)["where"]=="project"
     asset.write_bytes(bitmap)
+    private = out/"private-asset.bmp"
+    asset.rename(private)
+    try:
+        assert tool("confirm",approval,fail=True)==dict(where="project",message="request rejected")
+    finally:
+        private.rename(asset)
     assert not dest.exists()
     passed("reopen and recheck policy, project and dependencies before confirmation")
     confirmed = tool("confirm",approval)
@@ -259,6 +288,19 @@ with grant():
     assert dest.read_bytes()==(source/"confirmed.ydlp").read_bytes()
     passed("fresh process cannot overwrite existing destination")
 
+lower = token.lower()
+assert lower!=token
+for name,launch,request_token in [("lower-launch",lower,token),("lower-request",token,lower)]:
+    target = out/(name+".ydlp")
+    with grant(target,launch):
+        for bad in ["0"*64,lower+" ",lower[:-1],"g"+lower[1:]]:
+            reason = "stale approval" if bad=="0"*64 else "invalid approval"
+            assert tool("confirm",dict(approval,token=bad),fail=True)==dict(where="approval",message=reason)
+            assert not target.exists()
+        assert tool("confirm",dict(approval,token=request_token))==confirmed
+        assert target.read_bytes()==dest.read_bytes() and book.read_bytes()==original
+    passed(name+" accepts equivalent hex and rejects changed or malformed approval")
+
 with session(dest) as tools:
     revision = tool("summary")["revision"]
     assert revision==draft["report"]["nextRevision"]
@@ -271,7 +313,8 @@ cli("undo",dest,revision,out/"undone.ydlp")
 assert (out/"undone.ydlp").read_bytes()==original
 passed("reopen, reject old revision, export native PMM and exact one-step undo")
 
-for args in [(book,"--draft"),(book,rules,"--approve",token,out.parent/"wrong.ydlp"),
+for args in [(book,"--draft"),(book,rules,"--approve","g"+lower[1:],out/"bad.ydlp"),
+             (book,rules,"--approve",token,out.parent/"wrong.ydlp"),
              (book,rules,"--approve",token,out/"wrong.pmm"),(out/"private.ydlp",)]:
     p = subprocess.run(["dotnet",dll,"mcp",*map(str,args)],input=b"",capture_output=True)
     assert p.returncode==2 and not p.stdout and p.stderr.startswith(b"YDL MCP unavailable.")

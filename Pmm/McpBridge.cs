@@ -34,6 +34,12 @@ sealed class McpBridge
         return path;
     }
 
+    static string ApprovalToken(string value)
+    {
+        Require(value.Length==64 && value.All(char.IsAsciiHexDigit),"invalid approval");
+        return value.ToUpperInvariant();
+    }
+
     public McpBridge(string[] args)
     {
         Require(args is [_] or [_,_] or [_,_,"--draft"] or [_,_,"--approve",_,_],"invalid launch");
@@ -48,8 +54,7 @@ sealed class McpBridge
         if (args.Length==2) return;
         Add<Draft>("preview","Evaluate patch rounds in memory. No file is created.");
         if (args.Length==3) return;
-        approved=args[3];
-        Require(approved.Length==64 && approved.All(char.IsAsciiHexDigit),"invalid approval");
+        approved=ApprovalToken(args[3]);
         destination=Local(args[4]);
         SameFolder(project,destination,".ydlp");
         Add<Approval>("confirm","Recheck the exact externally authorized patch and token. Save once to the preselected new file.",false);
@@ -94,7 +99,7 @@ sealed class McpBridge
         if (confirm!=null)
         {
             locate("approval");
-            Require(!saved && approved==outcome.Token && confirm.Token==approved,"stale approval");
+            Require(!saved && approved==outcome.Token && ApprovalToken(confirm.Token)==approved,"stale approval");
             locate("project");
             Require(Open(project).Revision==revision,"stale project");
             locate("policy");
@@ -121,14 +126,23 @@ sealed class McpBridge
         }
         catch (Exception ex)
         {
-            // Never echo exception text, a user-supplied path or a rejected tool argument.
+            // Exact public reasons only. Never forward dynamic messages or evidence.
             string message=ex.Message switch
             {
-                "stale approval" or "stale policy" or "stale project" or "stale audit" or "manual lock" or
-                "angle budget" or "edit budget" or "round budget" or "protected beat or cut" or
-                "no local improvement" or "unsafe framing or camera" or "support slide regression" or
-                "contact regression" or "destination exists" or "outside authorized track or window" or
-                "stale revision or actor binding" or "review pair exceeds selection" => ex.Message,
+                "invalid approval" or "stale approval" or "stale policy" or "stale project" or "stale audit" or
+                "destination exists" or "outside authorized track or window" or "query exceeds timeline" or
+                "stale revision or actor binding" or "review pair exceeds selection" or
+                "invalid repair channel or budgets" or "invalid targets or protected frames" or
+                "cannot certify IK constraints" or "requires independent FK rig" or
+                "unsupported outside parents or physics" or "requires normalized single-axis FK keys" or
+                "ambiguous rotation interval" or "impact outside repair window" or "manual lock" or
+                "unapproved target" or "unapproved track or channel" or "protected beat or cut" or
+                "angle budget" or "native angle budget" or "edit budget" or "round budget" or
+                "empty round" or "duplicate edit" or "unchanged edit" or "invalid hinge angle" or
+                "no local improvement" or "insufficient improvement" or "replay differs from draft" or
+                "invalid contact guard" or "unverified baseline contact" or "contact regression" or
+                "invalid support guard" or "unverified baseline support" or "support slide regression" or
+                "missing protected geometry" or "protected point regression" or "unsafe framing or camera" => ex.Message,
                 _ when ex is JsonException => "invalid arguments",
                 _ => "request rejected"
             };

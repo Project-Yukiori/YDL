@@ -47,7 +47,7 @@ $token = $review.data.token
 $next = "$d/accepted.ydlp"
 ~~~
 
-预览令牌是候选指纹，单靠知道指纹无法赋权。仅在创作者接受整个候选后，才以该令牌和自选目标另启授权进程。不要让工具调用者控制启动参数或赋予它通用命令执行权限。
+预览令牌是候选指纹，单靠知道指纹无法赋权。MCP 的 --approve 参数和 confirm 的 token 都要求 64 位 ASCII 十六进制，大小写等价，不接受空格、前缀或截短。预览仍返回大写值。其他摘要和独立 CLI 的校验规则不变。仅在创作者接受整个候选后，才以该令牌和自选目标另启授权进程。不要让工具调用者控制启动参数或赋予它通用命令执行权限。
 
 客户端用同一补丁和令牌调用 confirm。服务端重开工程，核对模板、依赖、历史和策略，重算全部轮次，令牌必须同时匹配启动授权和请求。只允许在原目录新建 .ydlp，不覆盖旧文件。每次调用仍以启动底稿为准。确认后关闭输入，另开新文件继续编辑。
 
@@ -79,6 +79,22 @@ dotnet $p undo $next $review.data.report.nextRevision "$d/reverted.ydlp"
 | confirm | 与 preview 相同的 patch，另加字符串 token |
 
 支持 2025-11-25、2025-06-18、2025-03-26、2024-11-05。未识别版本时返回 2025-11-25，客户端不支持时应断开。成功结果在 content 的 text 中给出 JSON，与对应 CLI 的 data 相同。前两个版本另有 structuredContent。无效方法、格式、未授权工具等返回 JSON-RPC error。工具执行被拒返回 isError=true 和 where、message，省略路径和原始异常。启动失败退出 2，正常 EOF 退出 0。仅支持串行请求及 ping。
+
+### 定位返修被拒的原因
+
+先看 where。patch.rounds[0][1] 表示首轮第二项，patch.rounds[0] 表示整轮检查。preview 和 confirm 返回相同的修正诊断。
+
+| message | 如何处理 |
+| --- | --- |
+| unapproved target | 选用 audit 列出的目标键 |
+| unapproved track or channel | 核对授权骨轨、hingeZ 和单个角度值 |
+| angle budget | 输入角度与底稿的差值超过限额，减小改动 |
+| native angle budget | 原生四元数回读后越界，给编码误差留出余量 |
+| no local improvement | 有改动的键没有向参考角靠近 |
+| insufficient improvement | 单键改善但整轮分数降幅未达 minGain |
+| invalid approval / stale approval | 检查令牌格式，复核底稿、策略、候选与启动授权 |
+
+只返回预先列明的固定原因。参数解析错误用 invalid arguments，其他未公开原因用 request rejected，不转发含文件名的原始错误、证据或输入内容。
 
 ## 选区和边界
 
