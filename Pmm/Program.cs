@@ -15,6 +15,10 @@ try
         case ["export-vmd", _, _, "--motion-only"]:
             Exchange.ExportFile(args[1], args[2], args.Length == 4);
             break;
+        case ["timing-sample", _]:
+        case ["timing-sample", _, "baked"]:
+            Publish(args[1], TimingFixture.Create(args.Length == 3));
+            break;
         case ["sample", var output]:
             Publish(output, Fixture.Create());
             break;
@@ -31,7 +35,7 @@ try
             break;
         case ["advise", var project, var intent, var destination]:
             var take = Open(project);
-            var advice = Director.Advise(take.Current, take.Book.Scope, Load<Intent>(intent));
+            var advice = Director.Advise(take.Current, take.Scope, Load<Intent>(intent));
             Publish(destination, Encode(advice.Proposal));
             Print(advice);
             break;
@@ -41,20 +45,34 @@ try
             {
                 opened.Book.Format, mode = "external", opened.Revision,
                 usage = "Ydl.Pmm diagnose or preview. Move the sidecar, original PMM and all dependencies together, preserving relative paths.",
-                opened.Book.TemplateName, opened.Book.Original, dependencies = opened.Book.Files, opened.Book.Scope
+                opened.Book.TemplateName, opened.Book.Original, dependencies = opened.Book.Files, opened.Scope
             });
             break;
         case ["diagnose", var project]:
             var session = Open(project);
-            Print(new { session.Revision, session.Book.Scope, tracks = Plan.Diagnose(session.Current, session.Book.Scope), info = session.Current.Inspect() });
+            Print(new { session.Revision, session.Scope, tracks = Plan.Diagnose(session.Current, session.Scope), info = session.Current.Inspect() });
+            break;
+        case ["retime-preview", _, _]:
+        case ["retime-apply", _, _, _, _]:
+            var timing = Open(args[1]);
+            var request = Load<RetimeRequest>(args[2]);
+            var result = Retime.Apply(timing.Current, timing.Scope, request);
+            var updated = timing.Book with { History = [.. timing.Book.History, new Step(null, request)] };
+            string approval = Hash(Encode(updated));
+            if (args[0] == "retime-apply")
+            {
+                Require(approval == args[3], "stale preview");
+                Save(args[1], args[4], updated);
+            }
+            Print(new { timing.Revision, token = approval, pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes), result.Scope, result.Report });
             break;
         case ["preview", _, _]:
         case ["apply", _, _, _, _]:
         case ["compare", _, _, _, _, _]:
             var loaded = Open(args[1]);
             var edits = Load<Edit[]>(args[2]);
-            var (data, changes) = Plan.Apply(loaded.Current, loaded.Book.Scope, edits);
-            var next = loaded.Book with { History = [.. loaded.Book.History, edits] };
+            var (data, changes) = Plan.Apply(loaded.Current, loaded.Scope, edits);
+            var next = loaded.Book with { History = [.. loaded.Book.History, new Step(edits, null)] };
             string token = Hash(Encode(next));
             if (args[0] != "preview")
             {
@@ -62,7 +80,7 @@ try
                 if (args[0] == "apply") Save(args[1], args[4], next);
                 else Compare(loaded.Current, data, args[4], args[5]);
             }
-            Print(new { loaded.Revision, loaded.Book.Original, loaded.Book.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
+            Print(new { loaded.Revision, loaded.Book.Original, loaded.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
             break;
         case ["undo", var project, var revision, var output]:
             var checkedBook = Open(project);
@@ -79,7 +97,7 @@ try
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
             Print(new Template(output, saved.Book.Page).Inspect());
             break;
-        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | inspect pmm page | import pmm page scope.json new.ydlp | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
 }

@@ -42,3 +42,5 @@ jobs:
         run: python -B sample/reopen.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll reopen-result
       - name: Verify VMD model and scene interchange against independent bytes
         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
+      - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
+        run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result

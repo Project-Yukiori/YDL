@@ -3,10 +3,10 @@ using Yukiori.Formats;
 
 static class Fixture
 {
-    static PmmString S(string value) => new(0, value, []);
-    static byte[] Curves(int count) => Enumerable.Range(0, count).SelectMany(_ => new byte[] { 20, 20, 107, 107 }).ToArray();
+    internal static PmmString S(string value) => new(0, value, []);
+    internal static byte[] Curves(int count) => Enumerable.Range(0, count).SelectMany(_ => new byte[] { 20, 20, 107, 107 }).ToArray();
 
-    static PmmModel Actor(byte index, float x)
+    internal static PmmModel Actor(byte index, float x)
     {
         string[] names = ["根", "右腕", "右ひじ", "右手首", "右人指１", "頭"];
         var initial = new List<PmmBoneKeyframe>();
