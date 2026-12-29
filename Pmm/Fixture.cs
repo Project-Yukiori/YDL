@@ -66,7 +66,7 @@ static class Fixture
         };
     }
 
-    public static byte[] Create()
+    public static byte[] Create(PmmModel? solo = null)
     {
         PmmCameraKeyframe Camera(int id, int frame, int previous, int next, float distance) => new()
         {
@@ -91,11 +91,11 @@ static class Fixture
             CameraFov = 35,
             PanelStates = new byte[7],
             SelectedModelIndex = 7,
-            Models = [Actor(7, -2.7f), Actor(19, 2.7f)],
+            Models = solo == null ? [Actor(7, -2.7f), Actor(19, 2.7f)] : [solo],
             Camera = new()
             {
-                InitialKeyframe = Camera(0, 0, 0, 2, -26),
-                Keyframes = [Camera(2, 19, 0, 5, -26), Camera(5, 20, 2, 8, -18), Camera(8, 52, 5, 14, -17), Camera(14, 75, 8, 0, -16)],
+                InitialKeyframe = Camera(0, 0, 0, solo == null ? 2 : 0, -26),
+                Keyframes = solo != null ? [] : [Camera(2, 19, 0, 5, -26), Camera(5, 20, 2, 8, -18), Camera(8, 52, 5, 14, -17), Camera(14, 75, 8, 0, -16)],
                 LookAt = new(0, 12.4f, 0),
                 Position = new(0, 0, -24),
                 Perspective = true

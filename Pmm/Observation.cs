@@ -5,7 +5,9 @@ using static Template;
 
 record ObservationRequest(int Actor, string[] Tracks, int Start, int End, bool Detail = false,
     string? RelativeTo = null, double? RapidDegreesPerFrame = null, int[]? VerifyFrames = null,
-    Region[]? Regions = null, Correction[]? Corrections = null);
+    Region[]? Regions = null, Correction[]? Corrections = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    RhythmRequest? Rhythm = null);
 
 static class Observation
 {
@@ -103,6 +105,7 @@ static class Observation
         using var playback = scene.Playback(doc, bonesOnly: true);
         Require(request.End - 1 <= playback.DurationFrames, "window exceeds playback");
         var reference = request.RelativeTo == null ? null : Bone(scene, request.RelativeTo);
+        var rhythm = request.Rhythm == null ? null : new Rhythm(scene, request, request.Rhythm);
         var readers = ids.Select(id => Reader(scene, id)).ToArray();
         var traces = ids.Select(id => new MotionTrace(id, request)).ToArray();
         var cuts = (scope.Cuts ?? []).ToHashSet();
@@ -114,6 +117,7 @@ static class Observation
             else playback.Advance(f, 1.0 / 30);
             var origin = reference?.Invoke(playback);
             var poses = readers.Select(read => read(playback)).ToArray();
+            rhythm?.Add(poses);
             if (verify.Contains(f))
             {
                 using var fresh = scene.Playback(doc, bonesOnly: true);
@@ -124,7 +128,7 @@ static class Observation
             for (int i = 0; i < ids.Length; i++)
                 traces[i].Add(f, poses[i], origin?.World?.Translation, ids[i] == "camera" && cuts.Contains(f - 1));
         }
-        return new
+        var report = new
         {
             revision, request, profile, verified, locks = scope.Locks, states = States(actor, request),
             partialCuts = ids.Contains("camera") ? cuts.Where(f => f == request.Start - 1 || f == request.End - 1) : [],
@@ -139,5 +143,6 @@ static class Observation
             unknown = new[] { "contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" },
             traces = traces.Select(t => t.Report()).ToArray()
         };
+        return rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() };
     }
 }
