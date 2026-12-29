@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model(timing=False,continuity=False):
+def model(timing=False,continuity=False,handoff=False):
     vertices=[]
     materials=[]
     def paint(name,rgb):
@@ -62,6 +62,8 @@ def model(timing=False,continuity=False):
            ("右手首",-1.205,10.1,2),("右人指１",-1.01,9.8,3),("頭",0,13,0)]
     if continuity:
         bones.extend([("Foot",-.5,0,0),("Hair",0,15,5),("Skirt",0,10,0)])
+    if handoff:
+        bones.append(("Locator",0,0,-1))
     data+=integer(len(bones)+int(timing))
     for name,x,y,parent in bones:
         data+=text(name)+text("")+pack("<3fbiH3f",x,y,0,parent,0,26,0,-1,0)

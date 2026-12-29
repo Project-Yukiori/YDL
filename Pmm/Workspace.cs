@@ -69,7 +69,8 @@ static class Workspace
         var scope = book.Scope;
         foreach (var step in book.History)
         {
-            if (step.Timing is { } timing)
+            if (step.Transfer is {} keys) current = keys.Apply(current,scope).Scene;
+            else if (step.Timing is { } timing)
             {
                 var result = Retime.Apply(current, scope, timing);
                 current = result.Updated;
