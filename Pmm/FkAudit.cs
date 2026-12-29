@@ -1,4 +1,4 @@
-using System.Numerics;
+using Yukiori.Animation;
 using Yukiori.Application;
 using Yukiori.Application.MotionEditing;
 using Yukiori.Formats;
@@ -6,18 +6,23 @@ using static Template;
 
 static class FkAudit
 {
-    static object Motion(Template after, FkSolve.Joint joint, SolveRequest r, PmmProjectPlayback playback)
+    static object Motion(Template after, FkSolve.Joint joint, SolveRequest r, uint duration, Lazy<MotionClip> clip)
     {
-        var keys = after.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>()
-            .Where(k => k.Frame >= r.Start && k.Frame < r.End).OrderBy(k => k.Frame).ToArray();
-        double[] angles = keys.Select(k => Hinge.Angle(k.Rotation,joint.Axis)).ToArray();
+        var track = after.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>();
+        var keys = track.Where(k => k.Frame >= r.Start && k.Frame < r.End).ToArray();
+        double[] angles = keys.Select(k => Hinge.Angle(k.Rotation,joint.Axis,joint.Limit)).ToArray();
         var original = keys.Select(k => joint.Angle(k.Frame)).ToArray();
         // Include the adjacent unchanged steps in both boundary accelerations.
         double Neighbor(int f)
         {
-            playback.Seek(f);
-            var local = joint.Read(playback).Local ?? throw new InvalidDataException("missing boundary pose");
-            return Hinge.Angle(Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(local)), joint.Axis);
+            // Keep the stored quaternion when keyed. Otherwise evaluate the same
+            // local track as playback, without a world/parent inverse round trip.
+            var key = track.SingleOrDefault(k => k.Frame == f);
+            if (key != null) return Hinge.Angle(key.Rotation,joint.Axis,joint.Limit);
+            var name = after.Bound(joint.Limit.Track).PmxName;
+            var local = clip.Value.Tracks.Single(t => t.BoneName == name);
+            var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
+            return Hinge.Angle(pose.Rotation,joint.Axis,joint.Limit);
         }
         double[] Diff(double[] a) => a.Zip(a.Skip(1), (x,y) => y-x).ToArray();
         double Peak(double[] a) => a.Max(x => Math.Abs(x));
@@ -30,7 +35,7 @@ static class FkAudit
             whole = [entry, ..whole];
             beforeSteps = [entry, ..beforeSteps];
         }
-        if (r.End <= playback.DurationFrames)
+        if (r.End <= duration)
         {
             double exit = Neighbor(r.End)-angles[^1];
             whole = [..whole, exit];
@@ -130,7 +135,9 @@ static class FkAudit
             var protectedPoints = guards.Select(g => Watch(g.left.Sample(a),g.right.Sample(b),g.p)).ToArray();
             review.Add(new { frame = t, error, before = old, after = current, protectedPoints });
         }
-        var motion = joints.Select(j => Motion(after,j,r,a)).ToArray();
+        var clip = new Lazy<MotionClip>(() => MmdBoneMotionAdapter.Convert(
+            b.Plan.Models.Single(m => m.Source.Index == r.Actor).Motion));
+        var motion = joints.Select(j => Motion(after,j,r,b.DurationFrames,clip)).ToArray();
         return new
         {
             motion, review, peakError, changedWorldBones = changed, unchangedGuards = outside,

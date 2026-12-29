@@ -18,7 +18,7 @@ static class FkSolve
     internal record Joint(JointLimit Limit, Vector3 Axis, Func<PmmProjectPlayback, Pose> Read,
         Dictionary<int, PmmBoneKeyframe> Keys)
     {
-        public double Angle(int f) => Hinge.Angle(Keys[f].Rotation, Axis);
+        public double Angle(int f) => Hinge.Angle(Keys[f].Rotation, Axis, Limit);
         public FkSearch.Pivot Pivot(PmmProjectPlayback playback, int f)
         {
             var world = Read(playback).World!.Value;

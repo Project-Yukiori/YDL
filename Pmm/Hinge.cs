@@ -41,13 +41,21 @@ static class Hinge
         return new(axis*q.Z, q.W);
     }
 
-    public static double Angle(Quaternion q, Vector3 axis)
+    public static double Angle(Quaternion q, Vector3 axis, JointLimit? limits = null)
     {
         var v = new Vector3(q.X, q.Y, q.Z);
         float swing = Vector3.Cross(v,axis).Length();
         bool cardinal = axis == Vector3.UnitX || axis == Vector3.UnitY || axis == Vector3.UnitZ;
         Require(q.W > 0 && Math.Abs(q.LengthSquared()-1) < 1e-6 &&
             (cardinal ? Vector3.Cross(v,axis) == Vector3.Zero : swing <= 1e-6), "requires normalized single-axis FK keys");
-        return Math.Atan2(Vector3.Dot(v,axis), q.W) * 360 / Math.PI;
+        double angle = Math.Atan2(Vector3.Dot(v,axis), q.W) * 360 / Math.PI;
+        // PMM stores float32 components. Only the exact encoded endpoint may round
+        // back across its inclusive limit. A neighboring quaternion gets no leeway.
+        if (limits != null)
+        {
+            if (angle < limits.Min && q == Rotation(axis,limits.Min)) return limits.Min;
+            if (angle > limits.Max && q == Rotation(axis,limits.Max)) return limits.Max;
+        }
+        return angle;
     }
 }
