@@ -6,6 +6,8 @@ Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑�
 
 [按速度或目标长度重定时](TIMING.md) 使用同一模板和历史。它统一调整各角色与场景事件的时间，普通手动方案仍只编辑已选角色及轨道。
 
+[观测动作与模型](OBSERVE.md) 按帧窗核对指锁、外部亲跟动和成对切镜，从顶点变形区分同名表情。
+
 ## 从公开源码构建
 
 Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根目录执行，使用空闲的 upstream 和 pmm-result 路径。首次需要访问 GitHub 及 NuGet。
