@@ -58,3 +58,5 @@ jobs:
         run: python -B sample/camera.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll camera-result
       - name: Check shot summaries, seams and local recompilation
         run: python -B sample/continuity.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll continuity-result
+      - name: Verify native prop transfer, gaze, OP release and framing
+        run: python -B sample/handoff.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll handoff-result

@@ -8,7 +8,7 @@ record Seam(string From, string To, string Mode, string Reason,
 
 static class Continuity
 {
-    static ShotSnapshot Verify(string path, Template scene, Scope scope, string revision)
+    internal static ShotSnapshot Verify(string path, Template scene, Scope scope, string revision)
     {
         var file = Load<JsonElement>(path);
         var query = Decode<Shot>(file.GetProperty("snapshot").GetProperty("request"));

@@ -6,24 +6,36 @@ using static Template;
 record Guard(string Track, int Start, int End,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Pin = null);
 record Scope(int Actor, int Start, int End, string[] Tracks, Guard[] Locks,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Cuts = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Cuts = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Accessories = null);
 record Edit(string Track, int Frame, string Action, double[] Values);
 record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Step[] History);
 
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
 [JsonConverter(typeof(StepConverter))]
-record Step(Edit[]? Edits, RetimeRequest? Timing);
+record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null);
 
 sealed class StepConverter : JsonConverter<Step>
 {
-    public override Step Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
-        reader.TokenType == JsonTokenType.StartArray
+    public override Step Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.StartObject)
+        {
+            using var doc = JsonDocument.ParseValue(ref reader);
+            var root = doc.RootElement;
+            return root.TryGetProperty("transfer",out _)
+                ? new(null,null,root.Deserialize<TransferKeys>(options)!)
+                : new(null,root.Deserialize<RetimeRequest>(options)!);
+        }
+        return reader.TokenType == JsonTokenType.StartArray
             ? new(JsonSerializer.Deserialize<Edit[]>(ref reader, options)!, null)
-            : new(null, JsonSerializer.Deserialize<RetimeRequest>(ref reader, options)!);
+            : throw new JsonException("unknown step");
+    }
 
     public override void Write(Utf8JsonWriter writer, Step step, JsonSerializerOptions options)
     {
-        if (step.Edits != null) JsonSerializer.Serialize(writer, step.Edits, options);
+        if (step.Transfer != null) JsonSerializer.Serialize(writer,step.Transfer,options);
+        else if (step.Edits != null) JsonSerializer.Serialize(writer, step.Edits, options);
         else JsonSerializer.Serialize(writer, step.Timing, options);
     }
 }
@@ -37,6 +49,8 @@ static class Plan
         Require(scope.Tracks.Length > 0 && scope.Tracks.Distinct().Count() == scope.Tracks.Length, "track selection");
         foreach (var id in scope.Tracks)
             Require(t.Tracks.ContainsKey(id) && (id == "camera" || id.StartsWith($"m{scope.Actor}/", StringComparison.Ordinal)), "outside actor " + id);
+        foreach (int id in scope.Accessories ?? [])
+            Require(t.Doc.Accessories.Any(a=>a.Index==id),"unknown accessory authorization");
         var known = Clock.Tracks(t).Select(pair => pair.Key).ToHashSet();
         foreach (var g in scope.Locks)
             Require(known.Contains(g.Track) && g.Start >= 0 && g.Start < g.End &&
@@ -100,7 +114,21 @@ static class Plan
         return BitConverter.GetBytes(v);
     }
 
-    public static (byte[] Data, List<object> Changes) Apply(Template t, Scope scope, Edit[] edits)
+    public static (byte[] Data, List<object> Changes) Apply(Template t, Scope scope, Edit[] edits) =>
+        Compile(t,scope,edits,null);
+
+    // A handoff specifies destination X values even when the actor is already there.
+    // Validate the full request, but persist only keys that require writing.
+    public static (Template Stage, List<Edit> Edits) Translations(Template scene, Scope scope, Edit[] goals)
+    {
+        var required = new List<Edit>();
+        Require(goals.All(e=>e.Action=="x"),"expected translation goals");
+        var data = Compile(scene,scope,goals,required).Data;
+        var stage = required.Count==0 ? scene : new Template(scene.FileName,scene.Doc.AnsiCodePage,data);
+        return (stage,required);
+    }
+
+    static (byte[] Data, List<object> Changes) Compile(Template t, Scope scope, Edit[] edits, List<Edit>? translations)
     {
         Require(edits.Length > 0, "empty plan");
         var result = t.Bytes.ToArray();
@@ -153,7 +181,10 @@ static class Plan
                     Require(v[0] is > -180 and < 180, "invalid angle");
                     offset += 44; bytes = Director.Bytes(v[0]); break;
                 case (PmmBoneKeyframe b, "x"):
-                    offset += 32; before = b.Translation.X; bytes = Scalar(v[0]); break;
+                    offset += 32; before = b.Translation.X; bytes = Scalar(v[0]);
+                    if (translations!=null && b.Translation.X==BitConverter.ToSingle(bytes)) continue;
+                    translations?.Add(e);
+                    break;
                 case (PmmBoneKeyframe b, "curveX"):
                     Require(v.All(n => n is >= 0 and <= 127 && n == Math.Truncate(n)) && v[0] <= v[2], "invalid curve");
                     offset += 16; before = b.Interpolation.Take(4).Select(n => (int)n).ToArray(); bytes = v.Select(n => (byte)n).ToArray(); break;
