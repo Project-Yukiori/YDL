@@ -2,6 +2,8 @@
 
 Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和素材的相对位置。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
+同一程序集还提供 [VMD 交换命令](../VMD.md)。VMD 导入生成 YDLP1，使用根目录 Ydl 命令编辑。PMM 的 import 和 export 仍然只读原模板、直接回写新副本。
+
 ## 从公开源码构建
 
 Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根目录执行，使用空闲的 upstream 和 pmm-result 路径。首次需要访问 GitHub 及 NuGet。

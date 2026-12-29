@@ -8,6 +8,14 @@ static partial class Scene
         if (!ok) throw new InvalidDataException(message);
     }
 
+    static float Single(J n, string id)
+    {
+        float value = n.GetSingle();
+        Require(float.IsFinite(value) && double.Parse(value.ToString("R",System.Globalization.CultureInfo.InvariantCulture),
+            System.Globalization.CultureInfo.InvariantCulture) == n.GetDouble(), id + ": float32 precision loss");
+        return value;
+    }
+
     static void Shape(this J item, string fields)
     {
         var expected = fields.Split(' ').ToHashSet();

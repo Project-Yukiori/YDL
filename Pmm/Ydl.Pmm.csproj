@@ -10,6 +10,7 @@
     <Src Condition="'$(YukioriRoot)' != ''">$(YukioriRoot)/src</Src>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Scene.cs;../Package.cs" />
     <None Update="review.template" CopyToOutputDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <Compile Condition="Exists('$(Src)/Yukiori.Formats/PmmReader.cs')" Include="$(Src)/Yukiori.Core/**/*.cs;$(Src)/Yukiori.Animation/**/*.cs;$(Src)/Yukiori.Formats/**/*.cs;$(Src)/Yukiori.Application/**/*.cs;$(Src)/Yukiori.Physics/**/*.cs" Exclude="$(Src)/**/obj/**;$(Src)/**/bin/**"/>
