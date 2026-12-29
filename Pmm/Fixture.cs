@@ -66,7 +66,12 @@ static class Fixture
         };
     }
 
-    public static byte[] Create(PmmModel? solo = null)
+    public static byte[] Create(PmmModel? solo = null) =>
+        Scene(solo == null ? [Actor(7, -2.7f), Actor(19, 2.7f)] : [solo], solo == null,
+            [new(){Name=S("marker"),Path=S("marker.x"),Scale=1,
+                ParentModelIndex=-1,ParentBoneIndex=-1,InitialKeyframe=new(){Scale=1,ParentModelIndex=-1,ParentBoneIndex=-1}}]);
+
+    internal static byte[] Scene(PmmModel[] actors, bool animated, PmmAccessory[] props)
     {
         PmmCameraKeyframe Camera(int id, int frame, int previous, int next, float distance) => new()
         {
@@ -91,19 +96,18 @@ static class Fixture
             CameraFov = 35,
             PanelStates = new byte[7],
             SelectedModelIndex = 7,
-            Models = solo == null ? [Actor(7, -2.7f), Actor(19, 2.7f)] : [solo],
+            Models = actors,
             Camera = new()
             {
-                InitialKeyframe = Camera(0, 0, 0, solo == null ? 2 : 0, -26),
-                Keyframes = solo != null ? [] : [Camera(2, 19, 0, 5, -26), Camera(5, 20, 2, 8, -18), Camera(8, 52, 5, 14, -17), Camera(14, 75, 8, 0, -16)],
+                InitialKeyframe = Camera(0, 0, 0, animated ? 2 : 0, -26),
+                Keyframes = !animated ? [] : [Camera(2, 19, 0, 5, -26), Camera(5, 20, 2, 8, -18), Camera(8, 52, 5, 14, -17), Camera(14, 75, 8, 0, -16)],
                 LookAt = new(0, 12.4f, 0),
                 Position = new(0, 0, -24),
                 Perspective = true
             },
             Light = new() { InitialKeyframe = new() { Color = new(.6f), Direction = new(.5f, -1, 1) }, Color = new(.6f), Direction = new(.5f, -1, 1) },
-            AccessoryNames = [S("marker")],
-            Accessories = [new(){Name=S("marker"),Path=S("marker.x"),Scale=1,
-                ParentModelIndex=-1,ParentBoneIndex=-1,InitialKeyframe=new(){Scale=1,ParentModelIndex=-1,ParentBoneIndex=-1}}],
+            AccessoryNames = props.Select(p => p.Name).ToArray(),
+            Accessories = props,
             Gravity = new() { Acceleration = 9.8f, Direction = -Vector3.UnitY, InitialKeyframe = new() { Acceleration = 9.8f, Direction = -Vector3.UnitY } },
             SelfShadow = new() { Enabled = true, Distance = .01f, InitialKeyframe = new() { Mode = 1, Distance = .01f } },
             Settings = new()
