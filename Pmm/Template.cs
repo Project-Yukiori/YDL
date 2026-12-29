@@ -74,7 +74,9 @@ sealed class Template
             if (media.Value.Length != 0) TrackFile(folder, media.Value);
     }
 
-    readonly Dictionary<string, object> bindings = new();
+    public record Binding(string Id, string Name, int PmxIndex, string PmxName);
+    readonly Dictionary<string, Binding> bindings = new();
+    public Binding Bound(string track) => bindings[track];
 
     // Use the same raw-byte interpretations as playback, retaining every PMX index for review.
     void Bind(int actor, string kind, IReadOnlyList<PmmString> names, IEnumerable<string> targets)
@@ -103,7 +105,7 @@ sealed class Template
             }
             var match = matches[0];
             claimed.Add(match.index, id);
-            bindings.Add(id, new { id, name = raw.Value, pmxIndex = match.index, pmxName = match.name });
+            bindings.Add(id, new(id, raw.Value, match.index, match.name));
         }
     }
 
@@ -147,11 +149,11 @@ sealed class Template
             "Saved poses, IK flags, physics flags, light, gravity, shadow and unknown data preserved without editing."}
     };
 
-    public PmmProjectPlayback Playback(PmmDocument doc)
+    public PmmProjectPlayback Playback(PmmDocument doc, bool bonesOnly = false)
     {
-        Require(!doc.Settings.ImageEnabled && doc.Settings.VideoEnabledRaw == 0, "background media not rendered");
+        Require(bonesOnly || !doc.Settings.ImageEnabled && doc.Settings.VideoEnabledRaw == 0, "background media not rendered");
         Require(doc.Settings.PhysicsSimulationMode == 0, "preview does not simulate physics");
-        Require(!doc.Accessories.Any(a => a.Visible || a.InitialKeyframe.Visible || a.Keyframes.Any(k => k.Visible)), "visible accessory not rendered");
+        Require(bonesOnly || !doc.Accessories.Any(a => a.Visible || a.InitialKeyframe.Visible || a.Keyframes.Any(k => k.Visible)), "visible accessory not rendered");
         var entries = new List<PreparedPmmModel>();
         var rest = new Dictionary<int, OriginalFrameScene>();
         foreach (var m in doc.Models)

@@ -4,7 +4,7 @@ using Yukiori.Formats;
 static class MorphTiming
 {
     // The playback adapter needs only one scalar track. No geometry or physics is sampled.
-    static MmdMorphMotionAdapter Evaluator(string id, PmmKeyframe[] keys) =>
+    public static MmdMorphMotionAdapter Evaluator(string id, PmmKeyframe[] keys) =>
         new(new Dictionary<string, int> { [id] = 0 }, new VmdMotion
         {
             MorphKeyframes = keys.Cast<PmmMorphKeyframe>().Select(k => new VmdMorphKeyframe
