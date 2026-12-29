@@ -7,12 +7,14 @@ record ObservationRequest(int Actor, string[] Tracks, int Start, int End, bool D
     string? RelativeTo = null, double? RapidDegreesPerFrame = null, int[]? VerifyFrames = null,
     Region[]? Regions = null, Correction[]? Corrections = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    RhythmRequest? Rhythm = null);
+    RhythmRequest? Rhythm = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ContactRequest? Contact = null);
 
 static class Observation
 {
     // Playback addresses PMM slots. A PMX parent may have no PMM binding.
-    static Func<PmmProjectPlayback, Pose> Bone(Template scene, string id)
+    internal static Func<PmmProjectPlayback, Pose> Bone(Template scene, string id)
     {
         var model = scene.Doc.Models.Single(m => id.StartsWith($"m{m.Index}/b", StringComparison.Ordinal));
         int index = int.Parse(id.AsSpan(id.IndexOf('b') + 1));
@@ -106,6 +108,7 @@ static class Observation
         Require(request.End - 1 <= playback.DurationFrames, "window exceeds playback");
         var reference = request.RelativeTo == null ? null : Bone(scene, request.RelativeTo);
         var rhythm = request.Rhythm == null ? null : new Rhythm(scene, request, request.Rhythm);
+        var contact = request.Contact == null ? null : new Contact(scene, request, request.Contact);
         var readers = ids.Select(id => Reader(scene, id)).ToArray();
         var traces = ids.Select(id => new MotionTrace(id, request)).ToArray();
         var cuts = (scope.Cuts ?? []).ToHashSet();
@@ -118,11 +121,14 @@ static class Observation
             var origin = reference?.Invoke(playback);
             var poses = readers.Select(read => read(playback)).ToArray();
             rhythm?.Add(poses);
+            var measurement = contact?.Sample(playback);
+            if (measurement != null) contact!.Add(measurement, verify.Contains(f));
             if (verify.Contains(f))
             {
                 using var fresh = scene.Playback(doc, bonesOnly: true);
                 fresh.Seek(f);
                 bool equal = origin == reference?.Invoke(fresh) && poses.SequenceEqual(readers.Select(read => read(fresh)));
+                if (contact != null) equal &= measurement == contact.Sample(fresh);
                 verified.Add(new { frame = f, equal });
             }
             for (int i = 0; i < ids.Length; i++)
@@ -140,9 +146,10 @@ static class Observation
             coordinates = "MMD left-handed Y up, PMX units; world xyz and quaternion xyzw, camera +Z forward; local relative to PMX parent",
             units = "per frame, PMX units, degrees, morph weights; acceleration per frame squared",
             stage = "Yukiori playback including IK and outside parents; morph weights sampled before deformation",
-            unknown = new[] { "contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" },
+            unknown = new[] { contact == null ? "contact" : "unprobed contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" },
             traces = traces.Select(t => t.Report()).ToArray()
         };
+        if (contact != null) return new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() };
         return rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() };
     }
 }
