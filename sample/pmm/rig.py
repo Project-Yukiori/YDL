@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False,support=None,blend=None,detach=False):
+def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False,support=None,blend=None,detach=False,portrait=None):
     order=[0,5,1,2,3,4] if retarget else list(range(9))
     def height(bone,y):
         if not retarget or bone not in (2,3,4):
@@ -36,8 +36,10 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
     paint("sleeve",(.91,.33,.13))
     rect(-1.54,11.45,.67,1.57,-.16,1)
     disk(-1.205,13,.335,.335,-.16,1)
-    paint("skin",(1,.76,.54))
+    paint("Face" if portrait else "skin",(1,.76,.54))
     disk(0,14.42,1.43,1.48,-.11,5)
+    if portrait:
+        paint("skin",(1,.76,.54))
     rect(1.04,10.27,.44,1.24,0)
     rect(-1.43,10.1,.45,1.46,-.18,2)
     disk(-1.205,9.94,.34,.4,-.19,3)
@@ -56,9 +58,25 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
     if layers:
         paint("hairpin",(.8,.3,.25))
         rect(-.35,15.75,.7,.55,-.2,5)
-    paint("ink",(.17,.11,.15))
+    if portrait:
+        if portrait != "brows":
+            paint("Hair",(.24,.12,.46) if portrait != "other" else (.12,.38,.24))
+            polygon([(-1.18,15.1),(-.55,14.55),(-.25,15.8),(-1.0,15.55)],-.33,5)
+            polygon([(-.25,15.8),(.29,14.86),(1.22,15.13),(.8,15.76)],-.33,5)
+        if portrait != "hair":
+            paint("Eyebrow",(.16,.08,.07))
+            for x in (-.52,.52):
+                rect(x-.3,15,.6,.08,-.18,5)
+            paint("Eyelash",(.12,.06,.11))
+            for x in (-.52,.52):
+                rect(x-.2,14.8,.4,.06,-.18,5)
+        paint("ribbon",(.3,.65,.93))
+        rect(-.46,12.7,.92,.28,-.38,5)
+    paint("Eye" if portrait else "ink",(.17,.11,.15))
     for x in (-.52,.52):
         disk(x,14.65,.11,.21,-.14,5)
+    if portrait:
+        paint("mouth",(.5,.12,.12))
     mouth=len(vertices)
     rect(-.67,13.87,.67,.085,-.14,5)
     rect(0,13.87,.67,.085,-.14,5)
@@ -70,7 +88,11 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
     faces=bytes(i for _,_,tri in materials for i in tri)
     data+=integer(len(faces))+faces+integer(1)+text("white.bmp")+integer(len(materials))
     for name,rgb,tri in materials:
-        data+=text(name)+text("")+pack("<11fB5f",*rgb,1,0,0,0,1,*[c*.4 for c in rgb],1,0,0,0,0,0)
+        flags=(12 if name=="Face" else 13) if portrait else 1
+        opacity=.55 if name=="ribbon" else 1
+        # Yukiori checks edge alpha as well as CastSelfShadow for a PMX shadow caster.
+        edge_alpha=1 if portrait else 0
+        data+=text(name)+text("")+pack("<11fB5f",*rgb,opacity,0,0,0,1,*[c*.4 for c in rgb],flags,0,0,0,edge_alpha,0)
         data+=pack("<bbBBB",0,-1,0,1,0)+text("")+integer(len(tri))
     bones=[("根",0,0,-1),("右腕",-1.205,13,0),("右ひじ",-1.205,11.5,1),
            ("右手首",-1.205,10.1,2),("右人指１",-1.01,9.8,3),("頭",0,13,0)]
