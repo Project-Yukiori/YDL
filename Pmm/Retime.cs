@@ -4,7 +4,7 @@ using static Template;
 
 static class Retime
 {
-    public sealed record Result(Template Updated, Scope Scope, object Report);
+    public sealed record Result(Template Updated, Scope Scope, object Report, FrameMap Mapping, int Last, int NewLast);
     record Change(string Track, int Frame, int TargetFrame, int ObjectIndex,
         int[] Impact, long Offset, object Error, object? State);
 
@@ -94,7 +94,7 @@ static class Retime
             physicsRecompute = new long[] { 0, (long)newLast + 1 },
             audio = new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
             limits = "Physics requires replay from rest. Foot sliding, contacts, penetration and rendered expression onset before/after unknown. Only event timing and scalar morph weights evaluated."
-        });
+        }, map, last, newLast);
     }
 
     static void Patch(byte[] data, long offset, int frame, int target, string track)

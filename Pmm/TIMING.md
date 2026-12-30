@@ -75,3 +75,25 @@ dotnet $dll undo $after $p.token timing-result/reverted.ydlp
 morphSamples 通过 Yukiori 的表情权重求值器，按同一条键比较前一帧、键值、后一帧及至下一个键的中点。样例笑容在第 421 帧首次出现正权重，保持段权重为 0.8。眨眼的首次正权重从 439 到 493，按新起点后的第一帧开始，不能把旧的首次正采样机械地乘四当成新的首次正采样。标量权重不能证明最终画面中的可见时刻。
 
 音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有轨道键，仅有时间标志的位置不能用作音频动作锚点。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何，前后滑步、接触、穿插和实际成片均未知。未知尾部、未启用的播放端点和非时间内容按原字节保留。
+
+## 重定时前后按动作事件审片
+
+普通 compare 比较同一帧号。retime-compare 比较原帧与正式重定时映射得到的新帧。变速预览仍可独立使用，审片不写工程或确认动作。以下命令用[自制双人镜头](../sample/retime_compare.py)生成复核材料。两个输出目录都须尚未存在。
+
+~~~powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+python -B sample/retime_compare.py $dll retime-compare-result
+$book = 'retime-compare-result/take.ydlp'
+$plan = 'retime-compare-result/stretch.json'
+$pick = 'retime-compare-result/stretch-frames.json'
+$p = dotnet $dll retime-preview $book $plan | ConvertFrom-Json
+dotnet $dll retime-compare $book $plan $p.token event-review $pick
+~~~
+
+打开 event-review/index.html 查看原帧和新帧。核对手势、表情、相机和切镜时机，确认后仍用 retime-apply 另存。审片重开同一工程，重算候选并校验预览令牌。选帧不参与工程令牌。同一候选可按不同选帧多次审片，每次指定已有父目录下的新目录。
+
+- 选帧 JSON 示例为 `{"frames":[47,95,96,97,104,120,144,176],"maxSourceFrames":193}`。frames 是不重复的原整数帧，按时序显示。范围触及或跨过已声明的硬切时，自动补齐两侧，不跨切生成中间画面。maxSourceFrames 须覆盖原第 0 帧至工程末帧，供核查全部整数映射。
+- mapping.json 记录工程版本、候选摘要、请求选帧、实际配对、同帧轨道键和标志、取整误差与硬切调整。merged 的 first 和 last 均含端点，表示多个原帧落到同一个新帧。保留选中的每个原帧，不把配对理解为一一对应。inserted 用左闭右开区间列出没有原整数帧对应的新帧，这些帧没有对照图。映射越界或倒序时拒绝审片。
+- compare.json 记录原帧 f、新帧 target、两张图、RGB 变化像素数、相机和表情权重。world.json 按帧对和角色骨号列出两侧世界位置与四元数。相同时间映射不保证画面一致，关键点之间的曲线取值可能因取整而改变。
+- 样例把 [96,144) 拉到 72 帧。第 47、48 帧不动，119、120 映到 131、132，144 后移至 168。另一个 fast 样例将全局播放速度加倍，原 45、46、47 都映到 23，硬切右侧 48 映到 24。
+- 仅支持普通 PMM 对照可读的本地资源与 4:3 CPU 离屏审片。未模拟物理、连续播放或音频。不支持可见附件、背景媒体、需替代启动光照的工程或越过深度裁剪面的几何。审片失败不发布部分结果。
