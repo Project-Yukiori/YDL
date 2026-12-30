@@ -8,8 +8,11 @@ bool external = args is ["--pmx" or "--pmx-map" or "assets" or "bindings" or "le
 try
 {
     var selection = ExternalPmx.Read(ref args, cli);
-    cli?.Select(args, "import-vmd", "export-vmd", "assets", "inspect", "import", "info",
-        "diagnose", "preview", "apply", "compare", "undo", "export");
+    cli?.Select(args,
+        "import-vmd", "export-vmd", "assets", "inspect", "import", "info",
+        "diagnose", "preview", "apply", "compare", "undo", "export",
+        "bindings", "legacy-inspect", "observe", "camera", "blend", "seam", "impact", "retime-expression",
+        "vmd-draft", "vmd-preview", "vmd-copy", "retime-preview", "retime-apply", "solve-preview", "solve-apply");
     if (args is ["mcp", ..]) return McpServer.Run(args[1..], selection);
     if (args is ["feedback", ..]) return FeedbackCli.Run(args[1..], selection);
 
@@ -32,11 +35,11 @@ try
     switch (args)
     {
         case ["vmd-draft", var project, var motion, var draftRequest, var output]:
-            MotionReturn.Draft(project, motion, draftRequest, output);
+            MotionReturn.Draft(project, motion, draftRequest, output, cli);
             break;
         case ["vmd-preview", _, _]:
         case ["vmd-copy", _, _, _, "--accept-loss", _]:
-            MotionCopy.Run(args, selection);
+            MotionCopy.Run(args, selection, cli);
             break;
         case ["import-vmd", _, _]:
         case ["import-vmd", _, _, _]:
@@ -121,10 +124,14 @@ try
             break;
         case ["legacy-inspect", _, _]:
         case ["legacy-inspect", _, _, _]:
-            Print(LegacyInspect.Read(args[1], int.Parse(args[2]), args.Length == 4 ? args[3] : null));
+            var legacy = LegacyInspect.Read(args[1], Page(args[2]), args.Length == 4 ? args[3] : null, cli);
+            if (cli == null) Print(legacy);
+            else cli.Success(legacy);
             break;
         case ["bindings", var input, var page]:
-            Print(BindingAudit.Report(input, int.Parse(page), selection));
+            var bindings = BindingAudit.Report(input, Page(page), selection, cli);
+            if (cli == null) Print(bindings);
+            else cli.Success(bindings);
             break;
         case ["assets", var input, var page]:
             var inventory = ExternalPmx.Inventory(input, Page(page), selection, cli != null);
@@ -153,15 +160,25 @@ try
             Print(advice);
             break;
         case ["camera", var project, var requestPath]:
-            var shot = Open(project, selection);
-            Print(CameraSafety.Read(shot.Current, shot.Scope, shot.Revision, Load<CameraQuery>(requestPath)));
+            var shot = Open(project, selection, cli);
+            cli?.At("request", 2, jsonInput: true);
+            var camQuery = Load<CameraQuery>(requestPath);
+            cli?.At("camera", 2);
+            var cam = CameraSafety.ReadDetailed(shot.Current, shot.Scope, shot.Revision, camQuery);
+            if (cli == null) Print(cam.Report);
+            else cli.Success(cam.Summary);
             break;
         case ["blend", var project, var requestPath]:
-            BlendCommand.Run(project,requestPath,selection);
+            BlendCommand.Run(project, requestPath, selection, cli);
             break;
         case ["observe", var project, var requestPath]:
-            var observed = Open(project, selection);
-            Print(Observation.Read(observed.Current, observed.Scope, observed.Revision, Load<ObservationRequest>(requestPath)));
+            var observed = Open(project, selection, cli);
+            cli?.At("request", 2, jsonInput: true);
+            var obsRequest = Load<ObservationRequest>(requestPath);
+            cli?.At("observe", 2);
+            var obs = Observation.ReadDetailed(observed.Current, observed.Scope, observed.Revision, obsRequest);
+            if (cli == null) Print(obs.Report);
+            else cli.Success(obs.Summary);
             break;
         case ["info", var project]:
             var opened = Open(project, selection, cli);
@@ -180,7 +197,13 @@ try
             });
             break;
         case ["seam", var project, var requestPath]:
-            Print(CurveSeam.Review(project, Load<SeamRequest>(requestPath), selection));
+            var seamSession = Open(project, selection, cli);
+            cli?.At("request", 2, jsonInput: true);
+            var seamRequest = Load<SeamRequest>(requestPath);
+            cli?.At("seam", 2);
+            var seam = CurveSeam.ReviewDetailed(seamSession.Current, seamSession.Scope, seamSession.Revision, seamRequest);
+            if (cli == null) Print(seam.Report);
+            else cli.Success(seam.Summary);
             break;
         case ["diagnose", var project]:
             var session = Open(project, selection, cli);
@@ -195,32 +218,66 @@ try
             break;
         case ["solve-preview", _, _]:
         case ["solve-apply", _, _, _, _]:
-            FkSolve.Run(args, selection);
+            FkSolve.Run(args, selection, cli);
             break;
         case ["retime-expression", _, _, _]:
         case ["retime-preview", _, _]:
         case ["retime-compare", _, _, _, _, _]:
         case ["retime-apply", _, _, _, _]:
-            var timing = Open(args[1], selection);
+            var timing = Open(args[1], selection, cli);
+            cli?.At("timing", 2, jsonInput: true);
             var request = Load<RetimeRequest>(args[2]);
+            cli?.At("plan", 2);
             var result = Retime.Apply(timing.Current, timing.Scope, request, preview: args[0] is "retime-preview" or "retime-expression");
             var updated = timing.Book with { History = [.. timing.Book.History, new Step(null, request)] };
             string approval = Hash(Encode(updated));
+            string pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes);
+            string? approvalToken = result.Allowed ? approval : null;
             if (args[0] == "retime-expression")
             {
-                var expression = ExpressionTiming.Read(timing.Current, result, Load<ExpressionQuery>(args[3]));
-                Print(new { timing.Revision, token = result.Allowed ? approval : null, pmIn = Hash(timing.Current.Bytes),
-                    pmOut = Hash(result.Updated.Bytes), expression });
+                cli?.At("query", 3, jsonInput: true);
+                var exprQuery = Load<ExpressionQuery>(args[3]);
+                cli?.At("expression", 3);
+                var expr = ExpressionTiming.ReadDetailed(timing.Current, result, exprQuery);
+                if (cli == null)
+                    Print(new { timing.Revision, token = approvalToken, pmIn, pmOut, expression = expr.Report });
+                else cli.Success(new
+                {
+                    revision = timing.Revision, allowed = result.Allowed, token = approvalToken, pmIn, pmOut,
+                    actor = expr.Actor, basis = expr.Basis, last = result.Last, newLast = result.NewLast,
+                    conditionCount = expr.ConditionCount, pairedCount = expr.PairedCount,
+                    insertedCount = expr.InsertedCount, reversalCount = expr.ReversalCount,
+                    unpairedCount = expr.UnpairedCount,
+                    togetherBeforeRuns = expr.TogetherBeforeRuns,
+                    togetherAfterRuns = expr.TogetherAfterRuns,
+                    togetherGainedSpans = expr.TogetherGainedSpans,
+                    togetherLostSpans = expr.TogetherLostSpans,
+                    togetherActiveInsertedSpans = expr.TogetherActiveInsertedSpans,
+                    togetherOnsetShift = expr.TogetherOnsetShift
+                });
                 break;
             }
             if (args[0] != "retime-preview")
             {
+                cli?.At("approval", 3);
                 Require(approval == args[3], "stale preview");
-                if (args[0] == "retime-apply") Save(args[1], args[4], updated);
+                if (args[0] == "retime-apply")
+                {
+                    cli?.At("save", 4);
+                    Save(args[1], args[4], updated);
+                }
                 else RetimeReview.Publish(timing.Current, timing.Scope, result, timing.Revision,
                     approval, args[4], Load<ReviewSelection>(args[5]));
             }
-            Print(new { timing.Revision, token = result.Allowed ? approval : null, pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes), result.Scope, result.Report });
+            if (cli == null)
+                Print(new { timing.Revision, token = approvalToken, pmIn, pmOut, result.Scope, result.Report });
+            else cli.Success(new
+            {
+                revision = timing.Revision, allowed = result.Allowed, token = approvalToken, pmIn, pmOut,
+                last = result.Last, newLast = result.NewLast, shift = result.Mapping.Shift,
+                changeCount = result.ChangeCount, markerCount = result.MarkerCount,
+                protectionPassed = result.ProtectionPassed, surfacePassed = result.SurfacePassed
+            });
             break;
         case ["impact", _, _, _]:
         case ["preview", _, _]:
@@ -235,9 +292,22 @@ try
             string token = Hash(Encode(next));
             if (args[0] == "impact")
             {
-                var impact = PatchImpact.Read(loaded.Current, loaded.Scope, data, Load<ImpactRequest>(args[3]));
-                Print(new { loaded.Revision, loaded.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes),
-                    pmOut = Hash(data), impact });
+                cli?.At("query", 3, jsonInput: true);
+                var impactRequest = Load<ImpactRequest>(args[3]);
+                cli?.At("impact", 3);
+                var impact = PatchImpact.ReadDetailed(loaded.Current, loaded.Scope, data, impactRequest);
+                if (cli == null)
+                    Print(new { loaded.Revision, loaded.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes),
+                        pmOut = Hash(data), impact = impact.Report });
+                else cli.Success(new
+                {
+                    revision = loaded.Revision, actor = loaded.Scope.Actor, token, editCount = changes.Count,
+                    pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data),
+                    start = impact.Start, end = impact.End, trackCount = impact.TrackCount,
+                    worldChangedTraces = impact.WorldChangedTraces, localChangedTraces = impact.LocalChangedTraces,
+                    worldChangedSamples = impact.WorldChangedSamples, localChangedSamples = impact.LocalChangedSamples,
+                    unknownLocalSamples = impact.UnknownLocalSamples, substitutedSavedLight = impact.SubstitutedSavedLight
+                });
                 break;
             }
             if (args[0] != "preview")

@@ -35,14 +35,22 @@ static class CameraSafety
         }
     }
 
-    public static object Read(Template scene, Scope scope, string revision, CameraQuery r, Action<ViewSample[]>? inspect = null)
+    internal sealed record Outcome(object Report, object Summary);
+
+    public static object Read(Template scene, Scope scope, string revision, CameraQuery r, Action<ViewSample[]>? inspect = null) =>
+        ReadDetailed(scene, scope, revision, r, inspect).Report;
+
+    internal static Outcome ReadDetailed(Template scene, Scope scope, string revision, CameraQuery r, Action<ViewSample[]>? inspect = null)
     {
         Require(r.Start>=0 && r.End>r.Start && r.Margin>=0 && r.Margin<.5,"invalid window or margin");
+        if (r.Points is null) throw new InvalidDataException("invalid subject or duplicate points");
         Require(scene.Models.ContainsKey(r.Actor) && r.Points.Length>0 &&
-            r.Points.Select(p=>p.Name).Distinct().Count()==r.Points.Length,"invalid subject or duplicate points");
+            r.Points.All(p=>p is not null) && r.Points.Select(p=>p.Name).Distinct().Count()==r.Points.Length,"invalid subject or duplicate points");
         var anchors = r.Points.Select(p =>
         {
-            Require(!string.IsNullOrWhiteSpace(p.Name) && p.Bone.StartsWith($"m{r.Actor}/",StringComparison.Ordinal) &&
+            if (p is null || string.IsNullOrWhiteSpace(p.Name) || p.Bone is null || p.Local is null)
+                throw new InvalidDataException("invalid landmark");
+            Require(p.Bone.StartsWith($"m{r.Actor}/",StringComparison.Ordinal) &&
                 scene.Tracks.TryGetValue(p.Bone,out var keys) && keys[0] is PmmBoneKeyframe &&
                 p.Local.Length==3 && p.Local.All(float.IsFinite),"invalid landmark");
             return (p.Name, local:new Vector3(p.Local), read:Observation.Bone(scene,p.Bone));
@@ -114,19 +122,37 @@ static class CameraSafety
         inspect?.Invoke(pathSamples);
         var all = pathSamples.Concat(candidates.SelectMany(c=>c)).ToArray();
         var rays = all.SelectMany(v=>v.Points).ToArray();
-        return new
+        int wallViews = all.Count(v=>v.Walls.Length>0);
+        int rayCast = rays.Count(p=>p.Visibility!="not cast");
+        int rayBlocked = rays.Count(p=>p.Visibility=="blocked");
+        int rayUncertain = rays.Count(p=>p.Visibility=="unknown");
+        int rayClipped = rays.Count(p=>p.Visibility=="not cast");
+        bool substitutedSavedLight = doc!=scene.Doc;
+        var report = new
         {
             revision, request = r, width, height, cuts, verified = verify,
-            substitutedSavedLight = doc!=scene.Doc, warning = doc==scene.Doc ? null : Observation.StartupLightWarning,
+            substitutedSavedLight, warning = substitutedSavedLight ? Observation.StartupLightWarning : null,
             sampling = new { fps = 30, frameStep = 1, midpointStep = .5, angleStep = r.Orbit is {} path ? (path.To-path.From)/path.Segments : (double?)null },
             units = "PMX world units, left-handed +Z camera, vertical degrees, fractional margins left top right bottom",
             unknown = new[] {"between samples","unproven mesh interiors","physics","effects, lighting and final pixels"},
-            counts = new { views = all.Length, wallViews = all.Count(v=>v.Walls.Length>0),
-                cast = rays.Count(p=>p.Visibility!="not cast"), blocked = rays.Count(p=>p.Visibility=="blocked"),
-                uncertain = rays.Count(p=>p.Visibility=="unknown"), clipped = rays.Count(p=>p.Visibility=="not cast") },
+            counts = new { views = all.Length, wallViews,
+                cast = rayCast, blocked = rayBlocked,
+                uncertain = rayUncertain, clipped = rayClipped },
             ranges = Ranges(pathSamples,cuts), current, midpoints,
             pointRanges = anchors.Select((p,i)=>new { p.Name, ranges = Ranges(actual,cuts,i) }),
             orbits = candidates.Select(views=>new { frame = views[0].Frame, ranges = Ranges(views,cuts), views })
         };
+        var summary = new
+        {
+            revision, actor = r.Actor, start = r.Start, end = r.End, width, height,
+            pointCount = anchors.Length, viewCount = all.Length,
+            availableViews = all.Count(v=>v.State=="available"),
+            blockedViews = all.Count(v=>v.State=="blocked"),
+            unknownViews = all.Count(v=>v.State=="unknown"),
+            wallViews, rayCast, rayBlocked, rayUncertain, rayClipped,
+            orbitFrameCount = candidates.Count, verifiedCount = verify.Length,
+            substitutedSavedLight
+        };
+        return new(report, summary);
     }
 }

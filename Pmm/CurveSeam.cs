@@ -5,6 +5,7 @@ using static Template;
 record SeamGoal(int Frame, double Velocity, double Tolerance, double MaxSpeed, double MaxDeviation,
     double MaxEdgeChange, int MaxSamples);
 record SeamRequest(string Revision, int Actor, string Track, int Start, int End, SeamGoal? Goal = null);
+internal sealed record SeamOutcome(object Report, object Summary);
 
 // Both PMM channels store the curve on the destination key. Never infer world velocity
 // from a scalar local channel, or a continuous camera move from an adjacent pair.
@@ -85,13 +86,25 @@ sealed class CurveSeam
     public static object Review(string path, SeamRequest q, ExternalPmx? selection = null)
     {
         var session = Workspace.Open(path, selection);
-        var scope = session.Scope;
-        Require(q.Revision == session.Revision, "stale seam revision");
+        return Review(session.Current, session.Scope, session.Revision, q);
+    }
+
+    public static object Review(Template scene, Scope scope, string revision, SeamRequest q) =>
+        ReviewDetailed(scene, scope, revision, q).Report;
+
+    internal static SeamOutcome ReviewDetailed(Template scene, Scope scope, string revision, SeamRequest q)
+    {
+        Require(q.Revision == revision, "stale seam revision");
+        if (q.Track is null) throw new InvalidDataException("outside seam selection");
         Require(q.Actor == scope.Actor && scope.Tracks.Contains(q.Track), "outside seam selection");
         Require(q.Start >= scope.Start && q.End <= scope.End && q.Start < q.End, "outside seam window");
-        var lane = new CurveSeam(session.Current, scope, q.Track);
+        var lane = new CurveSeam(scene, scope, q.Track);
         var joints = new List<Joint>();
         object? proposal = null;
+        string proposalStatus = "none";
+        string? proposalReason = null;
+        int proposedEditCount = 0;
+        string? pmOut = null;
         bool found = false;
         for (int i = 1; i+1 < lane.keys.Length; i++)
         {
@@ -111,17 +124,36 @@ sealed class CurveSeam
             Require(start >= q.Start && end < q.End, "seam segments outside window");
             Require(2L * (end-start) + 1 <= goal.MaxSamples, "seam sample budget");
             if (joint.Keep == null)
-                proposal = lane.Propose(session.Current, scope, q.Track, goal, joint, i);
+            {
+                var proposed = lane.Propose(scene, scope, q.Track, goal, joint, i);
+                proposal = proposed.Report;
+                proposalStatus = proposed.Status;
+                proposalReason = proposed.Reason;
+                proposedEditCount = proposed.EditCount;
+                pmOut = proposed.PmOut;
+            }
+            else
+            {
+                proposalStatus = "kept";
+                proposalReason = joint.Keep;
+            }
         }
         Require(q.Goal == null || found, "missing interior seam");
-        return new
+        var report = new
         {
-            session.Revision, request = q, joints, proposal,
+            revision, request = q, joints, proposal,
             space = lane.camera ? "raw independent camera distance" : "PMM local translation X",
             units = "model units per frame, signed; jumps are right minus left",
             samples = "one-frame steps from Yukiori; endpoint tangents from native controls",
             unknown = new[] { "world motion", "IK and outside parents", "physics", "intent", "unsampled times" }
         };
+        var summary = new
+        {
+            revision, actor = q.Actor, start = q.Start, end = q.End, camera = lane.camera,
+            jointCount = joints.Count, adjustableJointCount = joints.Count(j => j.Keep == null),
+            goalFrame = q.Goal?.Frame, proposalStatus, proposalReason, proposedEditCount, pmOut
+        };
+        return new(report, summary);
     }
 
     // Keep time handles and far-end tangents fixed. Quantize only the two near ordinates.
@@ -136,9 +168,11 @@ sealed class CurveSeam
         return p[1] <= p[3] && p[1] > 0 && p[3] < 127 ? p : null;
     }
 
-    object Propose(Template scene, Scope scope, string track, SeamGoal goal, Joint old, int index)
+    sealed record ProposalResult(object Report, string Status, string? Reason, int EditCount, string? PmOut);
+
+    ProposalResult Propose(Template scene, Scope scope, string track, SeamGoal goal, Joint old, int index)
     {
-        object Keep(string reason) => new { reason, edits = Array.Empty<Edit>() };
+        ProposalResult Keep(string reason) => new(new { reason, edits = Array.Empty<Edit>() }, "kept", reason, 0, null);
         if (Math.Sign(goal.Velocity) != Math.Sign(old.Left.Mean)) return Keep("direction change");
         var edits = new List<Edit>();
         foreach (var side in new[] { old.Left, old.Right })
@@ -183,6 +217,7 @@ sealed class CurveSeam
         if (speed > goal.MaxSpeed || new[] { old.Left, old.Right, next.Left, next.Right }
             .Any(s => Math.Abs(s.Tangent!.Value) > goal.MaxSpeed)) return Keep("speed guard");
         if (peak > goal.MaxDeviation || edge > goal.MaxEdgeChange) return Keep("deviation guard");
-        return new { edits, patch.Changes, next, peak, speed, edge, rows, pmOut = Hash(patch.Data) };
+        string pmOut = Hash(patch.Data);
+        return new(new { edits, patch.Changes, next, peak, speed, edge, rows, pmOut }, "proposed", null, edits.Count, pmOut);
     }
 }

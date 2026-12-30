@@ -1,0 +1,679 @@
+using System.Text.Json;
+using Yukiori.Application;
+using Yukiori.Formats;
+using static Template;
+using static Workspace;
+
+// Only the launching person chooses paths and authority. No director tool accepts a file name.
+internal sealed class McpDirector : IMcpBridge
+{
+    record EmptyArgs();
+    record ImpactArgs(Edit[] Edits, ImpactRequest Request, string? Revision = null);
+    record SnapshotArgs(
+        string? Revision = null,
+        string? Scene = null,
+        string? Name = null,
+        string? Summary = null,
+        int? Start = null,
+        int? End = null,
+        int? PrerollStart = null,
+        CastMember[]? Cast = null,
+        string[]? Pending = null,
+        Plant[]? Plants = null);
+    record PatchPreviewArgs(Edit[] Edits, string? Revision = null);
+    record RetimePreviewArgs(RetimeRequest Request);
+    record SolvePreviewArgs(SolveRequest Request);
+    record PatchApplyArgs(Edit[] Edits, string Token, string? Revision = null);
+    record RetimeApplyArgs(RetimeRequest Request, string Token);
+    record SolveApplyArgs(SolveRequest Request, string Token);
+
+    readonly ExternalPmx? selection;
+    readonly string project;
+    readonly string revision;
+    readonly string? approved;
+    readonly string? destination;
+    readonly Dictionary<string, object> tools = new();
+    bool saved;
+
+    public string ServerName => "ydl-director";
+    public IReadOnlyDictionary<string, object> Tools => tools;
+
+    void Add<T>(string name, string description, bool readOnly = true)
+    {
+        tools.Add(name, new
+        {
+            name,
+            description,
+            inputSchema = Schema<T>(),
+            annotations = new { readOnlyHint = readOnly, destructiveHint = false, openWorldHint = false }
+        });
+    }
+
+    static string DirectorToken(string op, string revision, object payload, string nextRevision) =>
+        Hash(Encode(new { mode = "director", op, revision, payload, nextRevision }));
+
+    static string AccessoryHash(Template scene, PmmAccessory accessory)
+    {
+        string folder = Path.GetDirectoryName(scene.FileName)!;
+        string full = ModelTexturePath.Resolve(folder, accessory.Path.Value)
+            ?? throw new InvalidDataException("missing accessory");
+        return scene.Files[Path.GetRelativePath(folder, full)];
+    }
+
+    public McpDirector(string[] args, ExternalPmx? selection = null)
+    {
+        Require(args is [_, "--director"] or [_, "--director", "--draft"] or [_, "--director", "--approve", _, _], "invalid launch");
+        this.selection = selection;
+        project = McpBridge.Local(args[0]);
+        AssetPathSafety.RejectReparsePoints(project);
+        revision = Open(project, selection).Revision;
+
+        Add<EmptyArgs>("info", "Read path-free project overview, scope, actors, accessories, clips and revision.");
+        Add<EmptyArgs>("diagnose", "Inspect path-free timeline diagnostics, track slopes and key inventory.");
+        Add<ObservationRequest>("observe", "Observe evaluated world/local bone poses, morphs, rhythm, contact and pose intent.");
+        Add<CameraQuery>("camera", "Evaluate stage geometry, keypoint framing, ray visibility and camera orbit safety.");
+        Add<SeamRequest>("seam", "Review bone X and independent camera distance curve seams and optional proposals.");
+        Add<ImpactArgs>("impact", "Preview spatial local and world impact of edits in memory without emitting an approval token.");
+        Add<SnapshotArgs>("snapshot", "Capture a shot continuity snapshot with head/tail world poses, holds and replay checks.");
+        if (args.Length == 2) return;
+
+        Add<PatchPreviewArgs>("patch_preview", "Evaluate native PMM edits in memory and emit a domain-separated director approval token. No file is created.");
+        Add<RetimePreviewArgs>("retime_preview", "Evaluate timeline retiming and optional contact/surface protection in memory. No file is created.");
+        Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving in memory and emit a domain-separated director approval token. No file is created.");
+        if (args.Length == 3) return;
+
+        approved = McpBridge.ApprovalToken(args[3]);
+        destination = McpBridge.Local(args[4]);
+        SameFolder(project, destination, ".ydlp");
+        AssetPathSafety.RejectReparsePoints(destination);
+
+        Add<PatchApplyArgs>("patch_apply", "Recheck the exact externally authorized edit batch and token. Save once to the preselected new file.", false);
+        Add<RetimeApplyArgs>("retime_apply", "Recheck the exact externally authorized retime request and token. Save once to the preselected new file.", false);
+        Add<SolveApplyArgs>("solve_apply", "Recheck the exact externally authorized FK solve request and token. Save once to the preselected new file.", false);
+    }
+
+    static void Arg([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool ok) => Require(ok, "invalid arguments");
+
+    static void ValidateEdits(Edit[]? edits)
+    {
+        Arg(edits != null);
+        foreach (var e in edits!)
+            Arg(e != null && e.Track != null && e.Action != null && e.Values != null);
+    }
+
+    static void ValidateContact(ContactRequest? c) =>
+        Arg(c != null && c.Source != null && c.Point != null && c.Axis != null && c.TargetPoint != null);
+
+    static void ValidatePoseReference(PoseReference? r) =>
+        Arg(r != null && r.Frame != null && r.Point != null);
+
+    static void ValidatePoseIntent(PoseIntentRequest? pi)
+    {
+        if (pi == null) return;
+        Arg(pi.Revision != null && pi.ModelSha256 != null && pi.Source != null && pi.Point != null);
+        ValidatePoseReference(pi.Target);
+        ValidatePoseReference(pi.Facing);
+    }
+
+    static void ValidateObservation(ObservationRequest? req)
+    {
+        Arg(req != null && req.Tracks != null && req.Tracks.All(t => t != null));
+        if (req!.Regions != null)
+            foreach (var r in req.Regions)
+                Arg(r != null && r.Label != null && r.Min != null && r.Max != null);
+        if (req.Corrections != null)
+            foreach (var c in req.Corrections)
+                Arg(c != null && c.Track != null && c.ModelSha256 != null && c.Label != null);
+        if (req.Contact != null) ValidateContact(req.Contact);
+        if (req.PoseIntent != null) ValidatePoseIntent(req.PoseIntent);
+        if (req.Rhythm != null)
+        {
+            if (req.Rhythm.Gait is { } g)
+            {
+                Arg(g.Pelvis != null && g.Left != null && g.Right != null && g.Supports != null);
+                Arg(g.Left!.Hip != null && g.Left.Knee != null && g.Left.Foot != null);
+                Arg(g.Right!.Hip != null && g.Right.Knee != null && g.Right.Foot != null);
+                foreach (var s in g.Supports!)
+                    Arg(s != null && s.Side != null);
+            }
+            if (req.Rhythm.Efforts != null)
+            {
+                foreach (var e in req.Rhythm.Efforts)
+                {
+                    Arg(e != null && e.Label != null && e.Signals != null);
+                    foreach (var s in e!.Signals)
+                        Arg(s != null && s.Role != null && s.Track != null && s.Component != null);
+                    if (e.Pauses != null)
+                        foreach (var p in e.Pauses)
+                            Arg(p != null && p.Role != null);
+                }
+            }
+        }
+    }
+
+    static void ValidateCamera(CameraQuery? req)
+    {
+        Arg(req != null && req.Points != null);
+        foreach (var p in req!.Points)
+            Arg(p != null && p.Name != null && p.Bone != null && p.Local != null);
+        if (req.Orbit != null) Arg(req.Orbit.Pivot != null);
+    }
+
+    static void ValidateSeam(SeamRequest? req) =>
+        Arg(req != null && req.Revision != null && req.Track != null);
+
+    static void ValidateImpact(ImpactRequest? req) =>
+        Arg(req != null && req.Tracks != null && req.Tracks.All(t => t != null));
+
+    static void ValidateSnapshot(SnapshotArgs? req)
+    {
+        Arg(req != null);
+        if (req!.Cast != null)
+        {
+            foreach (var c in req.Cast)
+            {
+                Arg(c != null && c.Id != null && c.ModelSha256 != null);
+                if (c!.EyeTracks != null) Arg(c.EyeTracks.All(e => e != null));
+                if (c.Contacts != null)
+                    foreach (var q in c.Contacts)
+                        ValidateContact(q);
+            }
+        }
+        if (req.Pending != null) Arg(req.Pending.All(s => s != null));
+        if (req.Plants != null)
+            foreach (var p in req.Plants)
+                Arg(p != null && p.Track != null);
+    }
+
+    static void ValidateRetime(RetimeRequest? req)
+    {
+        Arg(req != null);
+        if (req!.Protection is { } p)
+        {
+            Arg(p.Windows != null);
+            foreach (var w in p.Windows!)
+            {
+                Arg(w != null);
+                if (w!.Contact != null) ValidateContact(w.Contact);
+            }
+        }
+        if (req.Surface is { } s)
+            Arg(s.Left != null && s.Right != null && s.Left.Sha256 != null && s.Left.Faces != null &&
+                s.Right.Sha256 != null && s.Right.Faces != null);
+    }
+
+    static void ValidateSolve(SolveRequest? req)
+    {
+        Arg(req != null && req.Revision != null && req.Mode != null && req.Joints != null);
+        ValidateContact(req!.Goal);
+        foreach (var j in req.Joints)
+            Arg(j != null && j.Track != null && j.Axis != null);
+        if (req.Protect != null)
+            foreach (var p in req.Protect)
+                ValidateContact(p);
+        if (req.PoseIntent != null) ValidatePoseIntent(req.PoseIntent);
+    }
+
+    object InspectSafe(Template scene) => new
+    {
+        scene.Doc.Version,
+        externalNotice = selection == null ? null : ExternalPmx.Notice,
+        scene.Doc.AnsiCodePage,
+        sha256 = Hash(scene.Bytes),
+        dependencyCount = scene.Files.Count,
+        actors = scene.Doc.Models.Select(m => new
+        {
+            m.Index,
+            name = m.Name.Value,
+            pmxName = scene.Models[m.Index].Model.Name,
+            modelSha256 = ModelProfile.ModelHash(scene, m.Index),
+            bones = m.BoneNames.Select((_, i) => scene.Bound($"m{m.Index}/b{i}")).ToArray(),
+            morphs = m.MorphNames.Select((_, i) => scene.Bound($"m{m.Index}/f{i}")).ToArray(),
+            ikKeys = m.ModelKeyframes.Count + 1,
+            physicsOff = m.BoneKeyframes.Count(k => k.PhysicsDisabled)
+        }).ToArray(),
+        cameraKeys = scene.Tracks["camera"].Select(k => k.Frame).ToArray(),
+        accessories = scene.Doc.Accessories.Select(a => new
+        {
+            a.Index,
+            name = a.Name.Value,
+            sha256 = AccessoryHash(scene, a),
+            visible = a.Visible || a.InitialKeyframe.Visible || a.Keyframes.Any(k => k.Visible)
+        }).ToArray(),
+        scene.Doc.Settings.PhysicsSimulationMode,
+        unknownTail = scene.Doc.UnknownTail.Count,
+        timeline = scene.Tracks.Select(pair => new
+        {
+            track = pair.Key,
+            keys = pair.Value.Select(k => new { k.Frame, k.ObjectIndex }).ToArray()
+        }).ToArray(),
+        visibleAccessory = scene.Doc.Accessories.Any(a => a.Visible || a.InitialKeyframe.Visible || a.Keyframes.Any(k => k.Visible)),
+        audio = scene.Doc.Settings.AudioEnabled,
+        background = scene.Doc.Settings.ImageEnabled,
+        video = scene.Doc.Settings.VideoEnabledRaw,
+        savedFrame = scene.Doc.CurrentFrame,
+        timing = Clock.Inventory(scene),
+        scene.Doc.Diagnostics
+    };
+
+    void ConfirmAndSave(string normalizedToken, string computedToken, Book nextBook, Action<string> locate)
+    {
+        locate("approval");
+        Require(!saved && approved == computedToken && normalizedToken == approved, "stale approval");
+        locate("project");
+        Require(Open(project, selection).Revision == revision, "stale project");
+        locate("destination");
+        Save(project, destination!, nextBook);
+        saved = true;
+    }
+
+    object Execute(string name, JsonElement args, Action<string> locate)
+    {
+        locate("project");
+        var (book, scene, scope, current) = Open(project, selection);
+        Require(current == revision, "stale project");
+        locate("arguments");
+
+        switch (name)
+        {
+            case "info":
+                Decode<EmptyArgs>(args);
+                return new
+                {
+                    format = "YDL-Project/1",
+                    mode = "director",
+                    revision,
+                    original = book.Original,
+                    scope,
+                    historyCount = book.History.Length,
+                    dependencyCount = book.Files.Count,
+                    external = selection != null,
+                    actors = scene.Doc.Models.Select(m => new
+                    {
+                        index = m.Index,
+                        name = m.Name.Value,
+                        pmxName = scene.Models[m.Index].Model.Name,
+                        modelSha256 = ModelProfile.ModelHash(scene, m.Index),
+                        boneCount = m.BoneNames.Count,
+                        morphCount = m.MorphNames.Count
+                    }).ToArray(),
+                    accessories = scene.Doc.Accessories.Select(a => new
+                    {
+                        index = a.Index,
+                        name = a.Name.Value,
+                        sha256 = AccessoryHash(scene, a)
+                    }).ToArray(),
+                    clips = book.History.Where(s => s.Clip != null)
+                        .Select(s => new { digest = s.Clip!.Clip, s.Clip.Source }).ToArray()
+                };
+
+            case "diagnose":
+                Decode<EmptyArgs>(args);
+                locate("diagnose");
+                return new
+                {
+                    revision,
+                    scope,
+                    tracks = Plan.Diagnose(scene, scope).ToArray(),
+                    info = InspectSafe(scene)
+                };
+
+            case "observe":
+            {
+                var req = Decode<ObservationRequest>(args);
+                ValidateObservation(req);
+                locate("observe");
+                return Observation.Read(scene, scope, revision, req);
+            }
+
+            case "camera":
+            {
+                var req = Decode<CameraQuery>(args);
+                ValidateCamera(req);
+                locate("camera");
+                return CameraSafety.Read(scene, scope, revision, req);
+            }
+
+            case "seam":
+            {
+                var req = Decode<SeamRequest>(args);
+                ValidateSeam(req);
+                locate("seam");
+                return CurveSeam.Review(scene, scope, revision, req);
+            }
+
+            case "impact":
+            {
+                var req = Decode<ImpactArgs>(args);
+                ValidateEdits(req.Edits);
+                ValidateImpact(req.Request);
+                locate("patch");
+                if (req.Revision != null) Require(req.Revision == revision, "stale revision");
+                var (data, changes) = Plan.Apply(scene, scope, req.Edits);
+                locate("impact");
+                var impact = PatchImpact.Read(scene, scope, data, req.Request);
+                var next = book with { History = [.. book.History, new Step(req.Edits, null)] };
+                string nextRevision = Hash(Encode(next));
+                return new
+                {
+                    revision,
+                    nextRevision,
+                    actor = scope.Actor,
+                    changes,
+                    pmIn = Hash(scene.Bytes),
+                    pmOut = Hash(data),
+                    impact
+                };
+            }
+
+            case "snapshot":
+            {
+                var req = Decode<SnapshotArgs>(args);
+                ValidateSnapshot(req);
+                locate("snapshot");
+                if (req.Revision != null) Require(req.Revision == revision, "stale shot revision");
+                int start = req.Start ?? scope.Start;
+                int end;
+                if (req.End is int explicitEnd)
+                {
+                    end = explicitEnd;
+                }
+                else
+                {
+                    using var play = scene.Playback(Observation.ForPlayback(scene.Doc), bonesOnly: true);
+                    int maxEnd = play.DurationFrames >= int.MaxValue ? int.MaxValue : checked((int)play.DurationFrames + 1);
+                    end = Math.Min(scope.End, maxEnd);
+                    if (req.Start is null && start >= end)
+                        throw new InvalidDataException("shot exceeds playback");
+                }
+                int prerollStart = req.PrerollStart ?? start;
+                var cast = req.Cast ?? scene.Doc.Models
+                    .Select(m => new CastMember($"actor{m.Index}", m.Index, ModelProfile.ModelHash(scene, m.Index)))
+                    .ToArray();
+                var shot = new Shot(
+                    req.Revision ?? revision,
+                    req.Scene ?? "scene",
+                    req.Name ?? "shot",
+                    req.Summary ?? "snapshot",
+                    start,
+                    end,
+                    prerollStart,
+                    cast,
+                    req.Pending ?? [],
+                    req.Plants ?? []);
+                return ShotSnapshot.Capture(scene, scope, revision, shot).Summary();
+            }
+
+            case "patch_preview":
+            {
+                var req = Decode<PatchPreviewArgs>(args);
+                ValidateEdits(req.Edits);
+                locate("patch");
+                if (req.Revision != null) Require(req.Revision == revision, "stale revision");
+                var (data, changes) = Plan.Apply(scene, scope, req.Edits);
+                var next = book with { History = [.. book.History, new Step(req.Edits, null)] };
+                string nextRevision = Hash(Encode(next));
+                string token = DirectorToken("patch", revision, req.Edits, nextRevision);
+                return new
+                {
+                    revision,
+                    nextRevision,
+                    actor = scope.Actor,
+                    token,
+                    confirmed = false,
+                    changes,
+                    pmIn = Hash(scene.Bytes),
+                    pmOut = Hash(data)
+                };
+            }
+
+            case "retime_preview":
+            {
+                var req = Decode<RetimePreviewArgs>(args);
+                ValidateRetime(req.Request);
+                locate("retime");
+                var result = Retime.Apply(scene, scope, req.Request, preview: true);
+                var updated = book with { History = [.. book.History, new Step(null, req.Request)] };
+                string nextRevision = Hash(Encode(updated));
+                string? token = result.Allowed ? DirectorToken("retime", revision, req.Request, nextRevision) : null;
+                return new
+                {
+                    revision,
+                    nextRevision = result.Allowed ? nextRevision : null,
+                    allowed = result.Allowed,
+                    token,
+                    confirmed = false,
+                    pmIn = Hash(scene.Bytes),
+                    pmOut = Hash(result.Updated.Bytes),
+                    report = result.Report
+                };
+            }
+
+            case "solve_preview":
+            {
+                var req = Decode<SolvePreviewArgs>(args);
+                ValidateSolve(req.Request);
+                locate("solve");
+                var outcome = FkSolve.Evaluate(book, scene, scope, revision, req.Request);
+                string token = DirectorToken("solve", revision, req.Request, outcome.NextRevision);
+                return new
+                {
+                    revision,
+                    nextRevision = outcome.NextRevision,
+                    token,
+                    confirmed = false,
+                    report = outcome.Report
+                };
+            }
+
+            case "patch_apply":
+            {
+                var req = Decode<PatchApplyArgs>(args);
+                ValidateEdits(req.Edits);
+                locate("approval");
+                string normalized = McpBridge.ApprovalToken(req.Token);
+                Require(!saved, "stale approval");
+                locate("patch");
+                if (req.Revision != null) Require(req.Revision == revision, "stale revision");
+                var (data, changes) = Plan.Apply(scene, scope, req.Edits);
+                var next = book with { History = [.. book.History, new Step(req.Edits, null)] };
+                string nextRevision = Hash(Encode(next));
+                string computedToken = DirectorToken("patch", revision, req.Edits, nextRevision);
+                ConfirmAndSave(normalized, computedToken, next, locate);
+                return new
+                {
+                    revision,
+                    nextRevision,
+                    actor = scope.Actor,
+                    token = computedToken,
+                    confirmed = true,
+                    changes,
+                    pmIn = Hash(scene.Bytes),
+                    pmOut = Hash(data)
+                };
+            }
+
+            case "retime_apply":
+            {
+                var req = Decode<RetimeApplyArgs>(args);
+                ValidateRetime(req.Request);
+                locate("approval");
+                string normalized = McpBridge.ApprovalToken(req.Token);
+                Require(!saved, "stale approval");
+                locate("retime");
+                var result = Retime.Apply(scene, scope, req.Request, preview: false);
+                var updated = book with { History = [.. book.History, new Step(null, req.Request)] };
+                string nextRevision = Hash(Encode(updated));
+                string computedToken = DirectorToken("retime", revision, req.Request, nextRevision);
+                ConfirmAndSave(normalized, computedToken, updated, locate);
+                return new
+                {
+                    revision,
+                    nextRevision,
+                    allowed = result.Allowed,
+                    token = computedToken,
+                    confirmed = true,
+                    pmIn = Hash(scene.Bytes),
+                    pmOut = Hash(result.Updated.Bytes),
+                    report = result.Report
+                };
+            }
+
+            case "solve_apply":
+            {
+                var req = Decode<SolveApplyArgs>(args);
+                ValidateSolve(req.Request);
+                locate("approval");
+                string normalized = McpBridge.ApprovalToken(req.Token);
+                Require(!saved, "stale approval");
+                locate("solve");
+                var outcome = FkSolve.Evaluate(book, scene, scope, revision, req.Request);
+                string computedToken = DirectorToken("solve", revision, req.Request, outcome.NextRevision);
+                ConfirmAndSave(normalized, computedToken, outcome.NextBook, locate);
+                return new
+                {
+                    revision,
+                    nextRevision = outcome.NextRevision,
+                    token = computedToken,
+                    confirmed = true,
+                    report = outcome.Report
+                };
+            }
+
+            default:
+                throw new InvalidDataException("request rejected");
+        }
+    }
+
+    // Strict compile-time constant allowlist only. Never forward ex.Message, evidence, paths or caller input.
+    static string Sanitize(string where, Exception ex)
+    {
+        if (where == "project")
+            return ex is InvalidDataException && ex.Message == "stale project"
+                ? "stale project"
+                : "request rejected";
+        if (where == "approval")
+            return ex is InvalidDataException ? ex.Message switch
+            {
+                "invalid approval" => "invalid approval",
+                "stale approval" => "stale approval",
+                _ => "request rejected"
+            } : "request rejected";
+        if (where == "destination")
+            return ex is InvalidDataException && ex.Message == "destination exists"
+                ? "destination already exists"
+                : "request rejected";
+        if (ex is JsonException)
+            return where == "arguments" ? "invalid arguments" : "request rejected";
+        if (ex is not (InvalidDataException or SolveFailure))
+            return "request rejected";
+        return ex.Message switch
+        {
+            "invalid arguments" => "invalid arguments",
+            "invalid edit" => "invalid arguments",
+            "stale revision" => "stale revision",
+            "empty plan" => "empty plan",
+            "duplicate edit" => "duplicate edit",
+            "duplicate move" => "duplicate move",
+            "integer frame" => "integer frame",
+            "crossing or duplicate key" => "crossing or duplicate key",
+            "requires existing interior key" => "requires existing interior key",
+            "initial key" => "initial key",
+            "interpolation outside selection" => "interpolation outside selection",
+            "outside selection" => "outside selection",
+            "invalid arity" => "invalid arity",
+            "invalid angle" => "invalid angle",
+            "invalid curve" => "invalid curve",
+            "invalid fov" => "invalid fov",
+            "invalid perspective" => "invalid perspective",
+            "weight range" => "weight range",
+            "float32 loss" => "float32 loss",
+            "unchanged edit" => "unchanged edit",
+            "unsupported action or track type" => "unsupported action or track type",
+            "ambiguous half turn" => "ambiguous half turn",
+            "ambiguous rotation arc" => "ambiguous rotation arc",
+            "timing protection failed" => "timing protection failed",
+            "timing surface protection failed" => "timing surface protection failed",
+            "no timing changes" => "no timing changes",
+            "provide both range endpoints" => "provide both range endpoints",
+            "choose one positive speed [numerator, denominator] or length" => "invalid timing speed or length",
+            "empty timing protection" => "empty timing protection",
+            "invalid protection window" => "invalid protection window",
+            "collapsed protection window" => "collapsed protection window",
+            "timing protection frame budget exceeded" => "timing protection frame budget exceeded",
+            "surface outside selected actor" => "surface outside selected actor",
+            "invalid surface window" => "invalid surface window",
+            "surface pair budget" => "surface pair budget",
+            "surface vertex budget" => "surface vertex budget",
+            "stale solve revision" => "stale solve revision",
+            "invalid solve window or actor" => "invalid solve window or actor",
+            "invalid solve budget" => "invalid solve budget",
+            "invalid distal chain" => "invalid distal chain",
+            "gaze requires a single pivot at its origin" => "gaze requires a single pivot at its origin",
+            "contact error exceeds contact band" => "contact error exceeds contact band",
+            "requires independent FK rig" => "requires independent FK rig",
+            "unsupported outside parents or physics" => "unsupported outside parents or physics",
+            "solve exceeds playback" => "solve exceeds playback",
+            "goal depends on solving actor" => "goal depends on solving actor",
+            "missing or degenerate target geometry" => "missing or degenerate target geometry",
+            "target not reached" => "target not reached",
+            "no FK change" => "no FK change",
+            "FK range or continuity budget" => "FK range or continuity budget",
+            "protected point regression" => "protected point regression",
+            "missing protected geometry" => "missing protected geometry",
+            "bake sparse would alter outside curve" => "bake sparse would alter outside curve",
+            "manual lock in splice neighborhood" => "manual lock",
+            "unknown actor" => "unknown actor",
+            "invalid observation tracks" => "invalid observation tracks",
+            "invalid observation window" => "invalid observation window",
+            "window exceeds playback" => "window exceeds playback",
+            "invalid window or margin" => "invalid window or margin",
+            "invalid subject or duplicate points" => "invalid subject or duplicate points",
+            "invalid landmark" => "invalid landmark",
+            "invalid orbit" => "invalid orbit",
+            "subject hidden" => "subject hidden",
+            "stale seam revision" => "stale seam revision",
+            "outside seam selection" => "outside seam selection",
+            "outside seam window" => "outside seam window",
+            "invalid seam goal" => "invalid seam goal",
+            "seam segments outside window" => "seam segments outside window",
+            "seam sample budget" => "seam sample budget",
+            "missing interior seam" => "missing interior seam",
+            "impact selection" => "impact selection",
+            "impact window exceeds playback" => "impact window exceeds playback",
+            "stale shot revision" => "stale shot revision",
+            "missing context" => "missing context",
+            "invalid shot window" => "invalid shot window",
+            "shot exceeds playback" => "shot exceeds playback",
+            "incomplete or duplicate cast" => "incomplete or duplicate cast",
+            "invalid role" => "invalid role",
+            "stale role model" => "stale role model",
+            "invalid proxy" => "invalid proxy",
+            "invalid eye tracks" => "invalid eye tracks",
+            "invalid planting window" => "invalid planting window",
+            string s when s.StartsWith("manual lock ", StringComparison.Ordinal) => "manual lock",
+            string s when s.StartsWith("outside selection ", StringComparison.Ordinal) => "outside selection",
+            string s when s.StartsWith("ambiguous half turn ", StringComparison.Ordinal) => "ambiguous half turn",
+            _ => "request rejected"
+        };
+    }
+
+    public object Call(string name, JsonElement args, bool structured)
+    {
+        string where = "arguments";
+        object Result(bool isError, object body)
+        {
+            var content = new[] { new { type = "text", text = JsonSerializer.Serialize(body, McpServer.Wire) } };
+            return structured ? new { isError, content, structuredContent = body } : new { isError, content };
+        }
+        try
+        {
+            var data = Execute(name, args, s => where = s);
+            return Result(false, data);
+        }
+        catch (Exception ex)
+        {
+            return Result(true, new { where, message = Sanitize(where, ex) });
+        }
+    }
+}

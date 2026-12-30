@@ -93,13 +93,19 @@ static class Observation
         };
     }
 
-    public static object Read(Template scene, Scope scope, string revision, ObservationRequest request)
+    internal sealed record Outcome(object Report, object Summary);
+
+    public static object Read(Template scene, Scope scope, string revision, ObservationRequest request) =>
+        ReadDetailed(scene, scope, revision, request).Report;
+
+    internal static Outcome ReadDetailed(Template scene, Scope scope, string revision, ObservationRequest request)
     {
         var actor = scene.Doc.Models.SingleOrDefault(m => m.Index == request.Actor)
             ?? throw new InvalidDataException("unknown actor");
         var ids = request.Tracks;
+        if (ids is null) throw new InvalidDataException("invalid observation tracks");
         Require(ids.Length > 0 && ids.Distinct().Count() == ids.Length && ids.All(id =>
-            id == "camera" || id.StartsWith($"m{actor.Index}/", StringComparison.Ordinal) &&
+            id == "camera" || id is not null && id.StartsWith($"m{actor.Index}/", StringComparison.Ordinal) &&
             scene.Tracks.ContainsKey(id)), "invalid observation tracks");
         Require(request.Start >= 0 && request.End > request.Start, "invalid observation window");
         var checks = request.VerifyFrames ?? [];
@@ -123,6 +129,7 @@ static class Observation
         var traces = ids.Select(id => new MotionTrace(id, request)).ToArray();
         var cuts = (scope.Cuts ?? []).ToHashSet();
         var verified = new List<object>();
+        bool verifiedAllEqual = true;
         var verify = checks.ToHashSet();
         for (int f = request.Start; f < request.End; f++)
         {
@@ -147,17 +154,19 @@ static class Observation
                     equal &= sample!.Pose == independent.Pose &&
                         Workspace.Encode(sample).AsSpan().SequenceEqual(Workspace.Encode(independent));
                 }
+                verifiedAllEqual &= equal;
                 verified.Add(new { frame = f, equal });
             }
             for (int i = 0; i < ids.Length; i++)
                 traces[i].Add(f, poses[i], origin?.World?.Translation, ids[i] == "camera" && cuts.Contains(f - 1));
         }
+        bool substitutedSavedLight = doc != scene.Doc;
         var report = new
         {
             revision, request, profile, verified, locks = scope.Locks, states = States(actor, request),
             partialCuts = ids.Contains("camera") ? cuts.Where(f => f == request.Start - 1 || f == request.End - 1) : [],
-            substitutedSavedLight = doc != scene.Doc,
-            warning = doc == scene.Doc ? null : StartupLightWarning,
+            substitutedSavedLight,
+            warning = substitutedSavedLight ? StartupLightWarning : null,
             doc.Settings.PhysicsSimulationMode,
             time = new { fps = 30, window = "[start,end)", sampling = "integer Seek(start) then Advance; verifyFrames use independent Seek" },
             coordinates = "MMD left-handed Y up, PMX units; world xyz and quaternion xyzw, camera +Z forward; local relative to PMX parent",
@@ -166,8 +175,19 @@ static class Observation
             unknown = new[] { contact == null ? "contact" : "unprobed contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" },
             traces = traces.Select(t => t.Report()).ToArray()
         };
-        if (intent != null) return new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report() };
-        if (contact != null) return new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() };
-        return rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() };
+        object full = intent != null
+            ? new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report() }
+            : contact != null
+                ? new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() }
+                : rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() };
+        var summary = new
+        {
+            revision, actor = request.Actor, start = request.Start, end = request.End,
+            frameCount = request.End - request.Start, trackCount = ids.Length,
+            verifiedCount = verified.Count, verifiedAllEqual,
+            substitutedSavedLight, physicsSimulationMode = doc.Settings.PhysicsSimulationMode,
+            hasRhythm = rhythm != null, hasContact = contact != null, hasPoseIntent = intent != null
+        };
+        return new(full, summary);
     }
 }

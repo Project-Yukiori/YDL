@@ -1,6 +1,13 @@
 using System.Text.Json;
 
-sealed class McpServer(McpBridge bridge)
+internal interface IMcpBridge
+{
+    string ServerName { get; }
+    IReadOnlyDictionary<string, object> Tools { get; }
+    object Call(string name, JsonElement args, bool structured);
+}
+
+sealed class McpServer(IMcpBridge bridge)
 {
     static readonly string[] Versions=["2025-11-25","2025-06-18","2025-03-26","2024-11-05"];
     public static readonly JsonSerializerOptions Wire=new(JsonSerializerDefaults.Web);
@@ -48,7 +55,7 @@ sealed class McpServer(McpBridge bridge)
                 !Text(client,"name",out _) || !Text(client,"version",out _)) return Invalid();
             version=Versions.Contains(requested) ? requested : Versions[0];
             return Ok(new { protocolVersion=version,capabilities=new { tools=new { listChanged=false } },
-                serverInfo=new { name="ydl-feedback",version="1.0.0" } });
+                serverInfo=new { name=bridge.ServerName,version="1.0.0" } });
         }
         if (!ready) return Error(id,-32002,"Not initialized");
         switch (method)
@@ -109,7 +116,10 @@ sealed class McpServer(McpBridge bridge)
     {
         try
         {
-            var server=new McpServer(new McpBridge(args, selection));
+            IMcpBridge bridge=args is [_,"--director",..]
+                ? new McpDirector(args, selection)
+                : new McpBridge(args, selection);
+            var server=new McpServer(bridge);
             server.Serve(Console.OpenStandardInput(),Console.OpenStandardOutput());
             return 0;
         }

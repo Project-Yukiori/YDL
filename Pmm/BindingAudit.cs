@@ -1,5 +1,6 @@
 using Yukiori.Application;
 using Yukiori.Formats;
+using static Template;
 
 static class BindingAudit
 {
@@ -52,12 +53,13 @@ static class BindingAudit
     }
 
     static object[] Table(int actor, string kind, IReadOnlyList<PmmString> names, PmxModel? model,
-        IEnumerable<string>? targets, out bool unique)
+        IEnumerable<string>? targets, out bool unique, out int issueCount)
     {
         var rows = Match(actor, kind, names, targets ?? []).ToArray();
         var conflicts = rows.Where(r => r.Previous != null).Select(r => r.Previous!).ToHashSet();
         unique = model != null && rows.All(r => r.Binding != null);
-        return rows.Select(row =>
+        int affected = 0;
+        var table = rows.Select(row =>
         {
             var issues = new List<string>();
             if (model == null) issues.Add("unchecked");
@@ -69,6 +71,7 @@ static class BindingAudit
                 if (distinct > 1) issues.Add("ambiguous-encoding");
             }
             else if (row.Previous != null || conflicts.Contains(row.Id)) issues.Add("shared-target");
+            if (issues.Count > 0) affected++;
             return new
             {
                 row.Id, name = row.Raw.Value, row.RawHex, row.Readings, issues, row.Previous,
@@ -76,23 +79,49 @@ static class BindingAudit
                 candidates = model == null ? Array.Empty<object>() : row.Candidates.Select(c => Describe(model, kind, c)).ToArray()
             };
         }).ToArray();
+        issueCount = affected;
+        return table;
     }
 
-    public static object Report(string input, int page, ExternalPmx? selection)
+    public static object Report(string input, int page, ExternalPmx? selection, CliReport? cli = null)
     {
+        cli?.At("arguments", 2);
+        Require(page is 932 or 936, "expected 932 or 936");
+        cli?.At("open", 1);
         var (doc, folder) = ExternalPmx.OpenTemplate(input, page, selection);
         var actors = doc.Models.OrderBy(m => m.Index).ThenBy(ExternalPmx.Record, StringComparer.Ordinal).Select(m =>
         {
             string? chosen = selection?.FileFor(m);
             var (status, sha256, pmx) = ExternalPmx.ReadCandidate(chosen ?? ModelTexturePath.Resolve(folder, m.Path.Value));
-            var bones = Table(m.Index, "b", m.BoneNames, pmx, pmx?.Bones.Select(b => b.Name), out bool bonesOk);
-            var morphs = Table(m.Index, "f", m.MorphNames, pmx, pmx?.Morphs.Select(f => f.Name), out bool morphsOk);
+            var bones = Table(m.Index, "b", m.BoneNames, pmx, pmx?.Bones.Select(b => b.Name), out bool bonesOk, out int boneIssueCount);
+            var morphs = Table(m.Index, "f", m.MorphNames, pmx, pmx?.Morphs.Select(f => f.Name), out bool morphsOk, out int morphIssueCount);
             return new
             {
                 m.Index, name = m.Name.Value, record = ExternalPmx.Record(m), external = chosen != null,
-                status, sha256, modelName = pmx?.Name, unique = bonesOk && morphsOk, bones, morphs
+                status, sha256, modelName = pmx?.Name, unique = bonesOk && morphsOk, bones, morphs,
+                boneCount = bones.Length, boneIssueCount, morphCount = morphs.Length, morphIssueCount
             };
         }).ToArray();
-        return new { doc.AnsiCodePage, unique = actors.All(a => a.unique), actors, notice = ExternalPmx.Notice };
+        if (cli != null)
+            return new
+            {
+                codePage = doc.AnsiCodePage,
+                unique = actors.All(a => a.unique),
+                actors = actors.Select(a => new
+                {
+                    index = a.Index, a.record, a.external, a.status, a.sha256, a.unique,
+                    a.boneCount, a.boneIssueCount, a.morphCount, a.morphIssueCount
+                }).ToArray()
+            };
+        return new
+        {
+            doc.AnsiCodePage,
+            unique = actors.All(a => a.unique),
+            actors = actors.Select(a => new
+            {
+                a.Index, a.name, a.record, a.external, a.status, a.sha256, a.modelName, a.unique, a.bones, a.morphs
+            }).ToArray(),
+            notice = ExternalPmx.Notice
+        };
     }
 }

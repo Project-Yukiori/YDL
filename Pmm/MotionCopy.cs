@@ -86,22 +86,27 @@ static class MotionCopy
         return new() { ModelName = converted.ModelName, CameraKeyframes = converted.CameraKeyframes };
     }
 
-    internal static void Run(string[] args, ExternalPmx? selection = null)
+    internal static void Run(string[] args, ExternalPmx? selection = null, CliReport? cli = null)
     {
-        var (_, scene, scope, revision) = Open(args[1], selection);
+        var (_, scene, scope, revision) = Open(args[1], selection, cli);
+        cli?.At("request", 2, jsonInput: true);
         var request = Load<Request>(args[2]);
+        cli?.At("encode", 2);
         Require(request.Revision == revision, "stale motion revision");
         var ids = request.Tracks;
-        Require(ids.Length > 0 && ids.Distinct().Count() == ids.Length &&
+        if (ids is null) throw new InvalidDataException("expected unique authorized tracks");
+        Require(ids.Length > 0 && ids.All(id => id is not null) && ids.Distinct().Count() == ids.Length &&
             ids.All(id => scope.Tracks.Contains(id)), "expected unique authorized tracks");
         bool camera = request.Actor == null;
         Require(camera ? ids is ["camera"] : request.Actor == scope.Actor && !ids.Contains("camera"),
             "select one scoped actor or the independent camera");
-        Exchange.CheckRecordCount(ids.Sum(id => scene.Tracks[id].LongLength));
+        long keyCount = ids.Sum(id => scene.Tracks[id].LongLength);
+        Exchange.CheckRecordCount(keyCount);
         var motion = camera ? CameraMotion(scene) : ActorMotion(scene, scope.Actor, ids);
         var names = Names(scene, motion.ModelName, ids);
         var bytes = VmdWriter.ToBytes(motion);
         Exchange.VerifyCopy(bytes);
+        string sha256 = Package.Hash(bytes);
         var report = new
         {
             revision, request.Actor, version = "0002", codePage = 932, fps = 30,
@@ -109,7 +114,7 @@ static class MotionCopy
             modelSha256 = camera ? null : ModelProfile.ModelHash(scene, scope.Actor),
             tracks = ids.Select(id => new { id, count = scene.Tracks[id].Length,
                 first = scene.Tracks[id][0].Frame, last = scene.Tracks[id][^1].Frame }).ToArray(),
-            names, sha256 = Package.Hash(bytes), size = bytes.Length,
+            names, sha256, size = bytes.Length,
             locks = scope.Locks.Length, cuts = scope.Cuts, accessories = scene.Doc.Accessories.Count,
             native = Native,
             losses = new[]
@@ -125,10 +130,19 @@ static class MotionCopy
         string token = Hash(Encode(report));
         if (args[0] == "vmd-copy")
         {
+            cli?.At("approval", 3);
             Require(args[3] == token, "stale motion preview");
+            cli?.At("save", 5);
             SameFolder(args[1], args[5], ".vmd");
             Publish(args[5], bytes);
         }
-        Print(new { token, report });
+        if (cli == null) Print(new { token, report });
+        else cli.Success(new
+        {
+            revision, token, actor = request.Actor, camera,
+            version = "0002", codePage = 932, fps = 30, sha256, size = bytes.Length,
+            trackCount = ids.Length, keyCount, locks = scope.Locks.Length,
+            accessories = scene.Doc.Accessories.Count
+        });
     }
 }

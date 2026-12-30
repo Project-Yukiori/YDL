@@ -154,7 +154,13 @@ static class FkAudit
         return error <= r.MaxError && (r.Mode != "contact" || current.AnchorHit?.NearSurface == true && !missedVertex);
     }
 
+    internal sealed record AuditOutcome(object Report, double PeakError, int ChangedWorldBoneCount);
+
     public static object Check(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
+        Dictionary<int,ContactFrame> original, List<object> trials, int? contactFrame = null) =>
+        CheckDetailed(before, after, r, joints, original, trials, contactFrame).Report;
+
+    internal static AuditOutcome CheckDetailed(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
         Dictionary<int,ContactFrame> original, List<object> trials, int? contactFrame = null)
     {
         using var a = before.Playback(Observation.ForPlayback(before.Doc), bonesOnly:true);
@@ -223,11 +229,12 @@ static class FkAudit
         var clip = new Lazy<MotionClip>(() => MmdBoneMotionAdapter.Convert(
             b.Plan.Models.Single(m => m.Source.Index == r.Actor).Motion));
         var motion = Motions(after, joints, r, b.DurationFrames, clip);
-        return new
+        var report = new
         {
             motion, review, peakError, changedWorldBones = changed, unchangedGuards = outside,
             interpolation = "dense keys, both endpoints fixed; rotation bytes only",
             unknown = new[] { "unprobed contact, torso overlap and foot slip", "visibility", "physics", "lighting", "external player" }
         };
+        return new(report, peakError, changed.Count);
     }
 }

@@ -148,3 +148,7 @@ jobs:
         run: python -B sample/external_workflow.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll external-workflow-result
       - name: Verify dependency-scoped FK, multi-axis co-solving, sparse baking and external PMX parity
         run: python -B sample/solve_multiaxis.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-multiaxis-result
+      - name: Verify extended --report-v1 commands, UTF-8 JSON errors and privacy bounds
+        run: python -B sample/cli_report_extended.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll cli-report-extended-result
+      - name: Verify Director MCP host tiers, domain-separated approvals, external PMX and leak guards
+        run: python -B sample/mcp_director.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll mcp-director-result

@@ -3,8 +3,10 @@ using static Workspace;
 using static Template;
 
 // Only the launching person chooses paths, policy and authority. No tool accepts a file name.
-sealed class McpBridge
+sealed class McpBridge : IMcpBridge
 {
+    string IMcpBridge.ServerName => "ydl-feedback";
+    IReadOnlyDictionary<string,object> IMcpBridge.Tools => Tools;
     record Summary(bool Detail=false);
     record Query(ReviewRange Range,bool Detail=false);
     record Audit();
@@ -27,7 +29,7 @@ sealed class McpBridge
             annotations=new { readOnlyHint=readOnly,destructiveHint=false,openWorldHint=false } });
     }
 
-    static string Local(string file)
+    internal static string Local(string file)
     {
         string path=Path.GetFullPath(file);
         Require(!path.StartsWith(@"\\") && !path[Path.GetPathRoot(path)!.Length..].Contains(':') &&
@@ -35,7 +37,7 @@ sealed class McpBridge
         return path;
     }
 
-    static string ApprovalToken(string value)
+    internal static string ApprovalToken(string value)
     {
         Require(value.Length==64 && value.All(char.IsAsciiHexDigit),"invalid approval");
         return value.ToUpperInvariant();

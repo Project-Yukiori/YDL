@@ -81,6 +81,8 @@ static class ExpressionTiming
         readonly List<object> reversals = [];
         public readonly List<(int Source,int Target)> Pairs = [];
         public readonly int[] Inserted;
+        public int ReversalCount => reversals.Count;
+        public int UnpairedCount => unpaired.Count;
         readonly ExpressionQuery query;
         readonly Retime.Result result;
 
@@ -130,15 +132,29 @@ static class ExpressionTiming
             .Select(k => new { k.ObjectIndex, k.Frame, k.Weight });
     }
 
-    public static object Read(Template scene, Retime.Result result, ExpressionQuery query)
+    sealed record Comparison(object Report, int BeforeRuns, int AfterRuns,
+        int GainedSpans, int LostSpans, int ActiveInsertedSpans, int? OnsetShift);
+
+    internal sealed record Outcome(object Report, int Actor, string Basis, int ConditionCount,
+        int PairedCount, int InsertedCount, int ReversalCount, int UnpairedCount,
+        int? TogetherBeforeRuns, int? TogetherAfterRuns, int? TogetherGainedSpans,
+        int? TogetherLostSpans, int? TogetherActiveInsertedSpans, int? TogetherOnsetShift);
+
+    public static object Read(Template scene, Retime.Result result, ExpressionQuery query) =>
+        ReadDetailed(scene, result, query).Report;
+
+    internal static Outcome ReadDetailed(Template scene, Retime.Result result, ExpressionQuery query)
     {
         var bands = query.Conditions;
-        Require(bands.Length is > 0 and <= 8 && bands.Select(c => c.Track).Distinct().Count() == bands.Length,
+        if (bands is null) throw new InvalidDataException("invalid expression tracks");
+        Require(bands.Length is > 0 and <= 8 && bands.All(c => c is not null && c.Track is not null) &&
+            bands.Select(c => c.Track).Distinct().Count() == bands.Length,
             "invalid expression tracks");
         foreach (var c in bands)
             Require(c.Track.StartsWith($"m{query.Actor}/f",StringComparison.Ordinal) &&
                 scene.Tracks.TryGetValue(c.Track,out var keys) && keys[0] is PmmMorphKeyframe &&
                 c.Min >= 0 && c.Min <= c.Max && c.Max <= 1, "invalid expression condition");
+        if (query.Before is null || query.After is null) throw new InvalidDataException("invalid expression window");
         query.Before.Validate(result.Last);
         query.After.Validate(result.NewLast);
         bool absolute = query.Basis == "absolute";
@@ -156,7 +172,7 @@ static class ExpressionTiming
                 delta = b[worst.Target].Weights[lane]-a[worst.Source].Weights[lane] };
         }
 
-        object Compare(int? lane)
+        Comparison Compare(int? lane)
         {
             var before = a.Runs(lane);
             var after = b.Runs(lane);
@@ -165,29 +181,39 @@ static class ExpressionTiming
                 onsetShift = second-first;
             var gained = pairs.Where(p => !a.Active(p.Source,lane) && b.Active(p.Target,lane)).ToArray();
             var lost = pairs.Where(p => a.Active(p.Source,lane) && !b.Active(p.Target,lane)).ToArray();
+            var gainedSpans = Spans(gained.Select(p => p.Source)).ToArray();
+            var lostSpans = Spans(lost.Select(p => p.Source)).ToArray();
+            var activeInsertedSpans = Spans(alignment.Inserted.Where(f => b.Active(f,lane))).ToArray();
             object? Evidence((int Source,int Target)[] changes) => changes.Length == 0 ? null :
                 new { before = a[changes[0].Source], after = b[changes[0].Target] };
-            return new
+            var report = new
             {
                 before, after, onsetShift, paired = pairs.Count,
-                gained = Spans(gained.Select(p => p.Source)), firstGain = Evidence(gained),
-                lost = Spans(lost.Select(p => p.Source)), firstLoss = Evidence(lost),
-                activeInserted = Spans(alignment.Inserted.Where(f => b.Active(f,lane)))
+                gained = gainedSpans, firstGain = Evidence(gained),
+                lost = lostSpans, firstLoss = Evidence(lost),
+                activeInserted = activeInsertedSpans
             };
+            return new(report, before.Length, after.Length, gainedSpans.Length, lostSpans.Length,
+                activeInsertedSpans.Length, onsetShift);
         }
 
-        return new
+        var together = bands.Length > 1 ? Compare(null) : null;
+        var report = new
         {
             query, result.Last, result.NewLast, mapping = result.Mapping.Summary, coverage = alignment.Report(),
             tracks = bands.Select((c,i) => new
             {
                 c.Track, beforeKeys = Events(scene,c,query.Before), afterKeys = Events(result.Updated,c,query.After),
-                peak = Peak(i), activity = Compare(i)
+                peak = Peak(i), activity = Compare(i).Report
             }).ToArray(),
-            together = bands.Length > 1 ? Compare(null) : null,
+            together = together?.Report,
             beforeSamples = query.Detail ? a.Samples : null, afterSamples = query.Detail ? b.Samples : null,
             units = "30 fps, integer [start,end), inclusive scalar bands in request order; gained/lost use source frames",
             unknown = new[] { "outside the windows", "subframes", "visible expression", "conflict or intent" }
         };
+        return new(report, query.Actor, query.Basis, bands.Length, pairs.Count, alignment.Inserted.Length,
+            alignment.ReversalCount, alignment.UnpairedCount,
+            together?.BeforeRuns, together?.AfterRuns, together?.GainedSpans,
+            together?.LostSpans, together?.ActiveInsertedSpans, together?.OnsetShift);
     }
 }

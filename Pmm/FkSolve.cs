@@ -16,6 +16,7 @@ sealed class SolveFailure(string message, object evidence) : Exception(message)
 {
     public object Evidence { get; } = evidence;
 }
+internal sealed record SolveOutcome(Book NextBook, byte[] Bytes, string NextRevision, string Token, object Report, object Summary);
 
 static class FkSolve
 {
@@ -450,10 +451,8 @@ static class FkSolve
         r.Mode == "contact" ? measurement.Range : measurement.GazeDegrees ??
             throw new InvalidDataException("coincident gaze target");
 
-    public static void Run(string[] args, ExternalPmx? selection = null)
+    internal static SolveOutcome Evaluate(Book book, Template scene, Scope scope, string revision, SolveRequest r)
     {
-        var (book, scene, scope, revision) = Open(args[1], selection);
-        var r = Load<SolveRequest>(args[2]);
         Require(r.Revision == revision, "stale solve revision");
 
         Template workScene = scene;
@@ -537,7 +536,7 @@ static class FkSolve
         }
         var (data, changes) = applied;
         var candidate = workScene.Rebuild(data);
-        var audit = FkAudit.Check(workScene, candidate, r, joints, original, trials);
+        var audit = FkAudit.CheckDetailed(workScene, candidate, r, joints, original, trials);
         directed?.Verify(candidate, trials);
         var step = addedKeys > 0
             ? new Step(null, null, Bake: new BakeStep(bakeKeys!, edits.ToArray(), Hash(data)))
@@ -545,16 +544,39 @@ static class FkSolve
         var next = book with { History = [..book.History, step] };
         string nextRevision = Hash(Encode(next));
         string token = Hash(Encode(new { revision, request = r, nextRevision }));
-        var report = Encode(new SolveReport(revision, token, nextRevision, r, changes, trials, audit,
-            doc != workScene.Doc,
-            doc == workScene.Doc ? null : Observation.StartupLightWarning,
-            Hash(scene.Bytes), Hash(data),
-            addedKeys > 0 ? bakeReport : null));
+        string pmIn = Hash(scene.Bytes), pmOut = Hash(data);
+        bool substitutedSavedLight = doc != workScene.Doc;
+        var report = new SolveReport(revision, token, nextRevision, r, changes, trials, audit.Report,
+            substitutedSavedLight,
+            substitutedSavedLight ? Observation.StartupLightWarning : null,
+            pmIn, pmOut,
+            addedKeys > 0 ? bakeReport : null);
+        var summary = new
+        {
+            revision, token, nextRevision, actor = r.Actor, mode = r.Mode,
+            start = r.Start, end = r.End, jointCount = r.Joints.Length,
+            editCount = changes.Count, addedKeys,
+            peakError = audit.PeakError, changedWorldBoneCount = audit.ChangedWorldBoneCount,
+            pmIn, pmOut, substitutedSavedLight
+        };
+        return new(next, data, nextRevision, token, report, summary);
+    }
+
+    public static void Run(string[] args, ExternalPmx? selection = null, CliReport? cli = null)
+    {
+        var (book, scene, scope, revision) = Open(args[1], selection, cli);
+        cli?.At("request", 2, jsonInput: true);
+        var r = Load<SolveRequest>(args[2]);
+        cli?.At("solve", 2);
+        var outcome = Evaluate(book, scene, scope, revision, r);
         if (args[0] == "solve-apply")
         {
-            Require(args[3] == token, "stale solve preview");
-            Save(args[1], args[4], next);
+            cli?.At("approval", 3);
+            Require(args[3] == outcome.Token, "stale solve preview");
+            cli?.At("save", 4);
+            Save(args[1], args[4], outcome.NextBook);
         }
-        Console.OpenStandardOutput().Write(report);
+        if (cli == null) Print(outcome.Report);
+        else cli.Success(outcome.Summary);
     }
 }

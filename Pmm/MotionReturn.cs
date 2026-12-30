@@ -88,23 +88,37 @@ static class MotionReturn
             Require(frames.Contains(cut) == frames.Contains(cut + 1), $"select both cut states {cut}/{cut + 1}");
     }
 
-    public static void Draft(string project, string source, string request, string output)
+    public static void Draft(string project, string source, string request, string output, CliReport? cli = null)
     {
-        foreach (string path in new[] { project, source, request, output })
-            Require(AssetPathSafety.TryValidatePath(path, false, out _), "invalid local draft path");
+        string[] paths = [project, source, request, output];
+        for (int i = 0; i < paths.Length; i++)
+        {
+            cli?.At("arguments", i + 1);
+            Require(AssetPathSafety.TryValidatePath(paths[i], false, out _), "invalid local draft path");
+        }
+        cli?.At("decode", 2);
         SameFolder(project, source, ".vmd");
+        cli?.At("request", 3);
         SameFolder(project, request, ".json");
+        cli?.At("save", 4);
         SameFolder(project, output, ".json");
+        cli?.At("request", 3, jsonInput: true);
         var r = Load<Request>(request);
+        cli?.At("request", 3);
         bool extended = r.Extended == true;
-        var (_, scene, scope, revision) = Open(project);
+        var (_, scene, scope, revision) = Open(project, cli: cli);
+        cli?.At("plan", 3);
         Require(r.Revision == revision, "stale revision");
         Require(r.Actor == scope.Actor && r.ModelSha256 == scene.ModelHashes[scope.Actor], "wrong actor or model");
         Require(r.Start >= scope.Start && r.Start < r.End && r.End <= scope.End, "outside selection");
-        Require(r.Take.Length > 0, "empty selection");
+        if (r.Take is null) throw new InvalidDataException("empty selection");
+        Require(r.Take.Length > 0 && r.Take.All(p => p is not null && p.Track is not null && p.Action is not null),
+            "empty selection");
+        cli?.At("decode", 2);
         var bytes = Exchange.ReadSource(source);
         Require(r.SourceSha256 == Hash(bytes), "changed VMD");
         var motion = Exchange.CheckedMotion(bytes);
+        cli?.At("plan", 3);
         var model = scene.Models[r.Actor].Model;
         bool camera = r.Take[0].Track == "camera";
         Require(r.Take.All(p => (p.Track == "camera") == camera), "separate camera and actor drafts");
@@ -138,10 +152,23 @@ static class MotionReturn
         // Reuse manual patch validation including the full interpolation neighbourhood.
         var result = Plan.Apply(scene, scope with { Start = r.Start, End = r.End }, edits.ToArray());
         var draft = Encode(edits);
+        string draftSha256 = Hash(draft);
+        if (cli != null)
+        {
+            cli.At("save", 4);
+            Publish(output, draft);
+            cli.Success(new
+            {
+                revision, actor = r.Actor, sourceSha256 = r.SourceSha256, draftSha256,
+                start = r.Start, end = r.End, camera, extended,
+                editCount = edits.Count, recordCount = records.Count, adoptedFieldCount = selected.Count
+            });
+            return;
+        }
         var report = new
         {
             revision, r.Actor, r.ModelSha256, r.SourceSha256, motion.ModelName, r.Start, r.End,
-            draftSha256 = Hash(draft), changes = result.Changes,
+            draftSha256, changes = result.Changes,
             records = records.Values.Select(s => new
             {
                 s.Kind, s.Name, s.Frame,

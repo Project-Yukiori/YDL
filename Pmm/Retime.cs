@@ -5,7 +5,8 @@ using static Template;
 
 static class Retime
 {
-    public sealed record Result(Template Updated, Scope Scope, object Report, bool Allowed, FrameMap Mapping, int Last, int NewLast);
+    public sealed record Result(Template Updated, Scope Scope, object Report, bool Allowed, FrameMap Mapping, int Last, int NewLast,
+        int ChangeCount = 0, int MarkerCount = 0, bool? ProtectionPassed = null, bool? SurfacePassed = null);
     record Change(string Track, int Frame, int TargetFrame, int ObjectIndex,
         int[] Impact, long Offset, object Error, object? State);
 
@@ -116,7 +117,8 @@ static class Retime
             scope.Locks, mappedScope.Locks, [0, (long)newLast + 1],
             new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
             protection, surface, limits);
-        return new(check, mappedScope, report, allowed, map, last, newLast);
+        return new(check, mappedScope, report, allowed, map, last, newLast,
+            changes.Count, markers.Count, protection?.Passed, surface?.Passed);
     }
 
     static void Patch(byte[] data, long offset, int frame, int target, string track)

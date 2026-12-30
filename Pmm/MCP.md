@@ -103,3 +103,48 @@ dotnet $p undo $next $review.data.report.nextRevision "$d/reverted.ydlp"
 MCP 的 summary 和 query-range 对应 CLI 的 --scoped 视图，参数放在 --detail 前。按导入时的角色、轨道和 30 fps 半开帧窗筛选键，空轨计零，首尾帧为 null。只显示所选轨道与窗口相交的锁段。子查询邻键不越出工程选区。切镜仍提示碰到窗口的保护对。详细姿势可由范围外插值、先前状态与依赖骨共同决定。旧 CLI 不加参数时保留原有邻键、全轨统计和锁清单。裁剪不影响求值和实际审计。审片对若要求读取工程选区外的姿态，MCP 拒绝该策略，请重新选择完整保护对。
 
 返修限于 [反馈入口](FEEDBACK.md) 的独立局部 Z 轴反转键。策略限定可改键和预算，也授权返回指定接触、支撑和构图探针。启动前检查这些探针和模型名称等元数据。无 shell、任意文件或网络工具。仅用可信本地工程，避免并发改写。复核不提供跨文件事务。
+
+## 导演模式（--director）
+
+在原有 `ydl-feedback` 返修桥接之外，`Ydl.Pmm` 提供独立的 `ydl-director` 本地 stdio 主机，覆盖全流程观测、诊断、内存预演与单次确认另存，并保持与返修桥接相同的路径隔离与零泄露边界。
+
+~~~powershell
+$p = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+python -B sample/mcp_director.py $p mcp-director-result
+~~~
+
+`initialize` 返回 `serverInfo.name = "ydl-director"`，支持相同的四个协议版本（`2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`）、`ping`、单行 1 MiB 上限、启动失败退出 `2` 与 EOF 退出 `0`。需要外部模型库时同样在 `mcp` 之前由启动者显式提供 `--pmx ...` 或 `--pmx-map manifest.json`，路径与清单名绝不出现在任何响应或错误信息中。
+
+### 三级权限边界
+
+| 启动参数 | 注册工具数 | 新增工具 | 持久化权限 |
+| --- | --- | --- | --- |
+| `$p mcp $b --director` | 7（全部 `readOnlyHint=true`） | `info`、`diagnose`、`observe`、`camera`、`seam`、`impact`、`snapshot` | 无 |
+| `$p mcp $b --director --draft` | 10（全部 `readOnlyHint=true`） | `patch_preview`、`retime_preview`、`solve_preview` | 仅内存，不写文件 |
+| `$p mcp $b --director --approve $token $next` | 13（仅 3 个 `*_apply` 为 `readOnlyHint=false`） | `patch_apply`、`retime_apply`、`solve_apply` | 单次另存指定候选到同目录固定新 `.ydlp` |
+
+### 13 个工具说明
+
+所有工具模式均严格禁用附加字段（`additionalProperties: false`），不接受路径、输出文件或权限参数。
+
+| 工具 | 权限等级 | arguments 内容与说明 |
+| --- | --- | --- |
+| `info` | 只读 | 空对象。返回去路径的工程概览（`format = "YDL-Project/1"`、`mode = "director"`、`revision`、`original`、`scope`、`historyCount`、`dependencyCount`、`external`、`actors`、`accessories`、`clips`），不输出 `templateName`、依赖文件名或本地路径 |
+| `diagnose` | 只读 | 空对象。返回 `revision`、`scope`、`tracks` 及去路径的 `info` 诊断投影（仅含 `dependencyCount`，不含本地路径） |
+| `observe` | 只读 | `ObservationRequest`，支持 `poseIntent`、`contact`、`rhythm`、`regions`、`corrections` 与 `verifyFrames` |
+| `camera` | 只读 | `CameraQuery`，评估舞台几何、关键点构图、射线可见性与环绕安全 |
+| `seam` | 只读 | `SeamRequest`，检查骨骼 X 位移或独立镜头距离接缝及可选控制点提案 |
+| `impact` | 只读 | `{ edits, request, revision? }`。在内存计算补丁的局部/世界空间影响，返回 `nextRevision` 与 `impact`，**不签发确认令牌** |
+| `snapshot` | 只读 | 可选字段 `{ revision?, scene?, name?, summary?, start?, end?, prerollStart?, cast?, pending?, plants? }`；省略项按工程选区与全角色自动补全，完整传入时与 CLI `snapshot` 一致 |
+| `patch_preview` | 草稿 | `{ edits, revision? }`。支持全部原生骨骼与镜头通道，返回 `confirmed = false` 及域隔离令牌 |
+| `retime_preview` | 草稿 | `{ request }`。在内存检查时间映射与可选 `protection`/`surface`；任一保护未通过时返回 `allowed = false`、`token = null` |
+| `solve_preview` | 草稿 | `{ request }`。支持依赖作用域 FK、同骨多轴联合求解、`poseIntent` 与 `bakeSparse`，返回域隔离令牌 |
+| `patch_apply` | 授权 | `{ edits, token, revision? }`。复核令牌与底稿后原子写入新 `.ydlp` |
+| `retime_apply` | 授权 | `{ request, token }`。强制执行 `protection`/`surface` 检查（`preview = false`），复核令牌后原子写入 |
+| `solve_apply` | 授权 | `{ request, token }`。复算 FK 候选并复核域隔离令牌后原子写入 |
+
+### 域隔离令牌与安全不变量
+
+- **域隔离令牌**：导演令牌按 `{ mode: "director", op, revision, payload, nextRevision }` 计算 64 位大写十六进制 SHA-256。`patch_preview`、`retime_preview`、`solve_preview` 互相不可混用，也不能接受 CLI 原始令牌或 `ydl-feedback` 令牌。输入支持大小写等价，拒绝空格、前缀、截短与非十六进制字符（返回 `{ where: "approval", message: "invalid approval" }`）。
+- **单次写入与不覆盖**：每次工具调用均重新打开工程并核对启动 `revision`；每个 `*_apply` 在写盘前再次重开核对版本，拒绝已存在目标（`{ where: "destination", message: "destination already exists" }`）及重解析点。任一 `*_apply` 成功写入一次后，同进程内任何后续 `*_apply` 均返回 `{ where: "approval", message: "stale approval" }`。
+- **失败封闭消毒**：所有失败返回 `isError = true` 与固定双键 `{ where, message }`，且 `message` 仅取静态编译期常量白名单，绝不转发原始异常、`SolveFailure.Evidence`、`BindingFailure.Detail`、堆栈或任何文件名。

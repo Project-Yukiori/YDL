@@ -44,6 +44,8 @@ static class PatchImpact
             return detail ? new { before, after, units, degrees } : null;
         }
 
+        public int Changed => changed;
+        public int Unknown => unknown;
         public object Summary() => new { changed, unknown, distance, angle };
     }
 
@@ -90,6 +92,10 @@ static class PatchImpact
             if (detail) samples.Add(new { frame, local = l, world = w });
         }
 
+        public int WorldChanged => world.Changed;
+        public int LocalChanged => local.Changed;
+        public int UnknownLocal => local.Unknown;
+
         public object Report() => new
         {
             track, bindings, locks = scope.Locks.Where(g => g.Track == track),
@@ -97,12 +103,21 @@ static class PatchImpact
         };
     }
 
-    public static object Read(Template scene, Scope scope, byte[] candidate, ImpactRequest request)
+    internal sealed record Outcome(object Report, int Start, int End, int TrackCount,
+        int WorldChangedTraces, int LocalChangedTraces, int WorldChangedSamples,
+        int LocalChangedSamples, int UnknownLocalSamples, bool SubstitutedSavedLight);
+
+    public static object Read(Template scene, Scope scope, byte[] candidate, ImpactRequest request) =>
+        ReadDetailed(scene, scope, candidate, request).Report;
+
+    internal static Outcome ReadDetailed(Template scene, Scope scope, byte[] candidate, ImpactRequest request)
     {
         int start = request.Start, end = request.End;
         var tracks = request.Tracks;
+        if (tracks is null) throw new InvalidDataException("impact selection");
         Require(start >= 0 && end > start && end - start <= 300 && tracks.Length is > 0 and <= 64 &&
-            (end-start)*tracks.Length <= 4096 && tracks.Distinct().Count() == tracks.Length, "impact selection");
+            tracks.All(id => id is not null) && (end-start)*tracks.Length <= 4096 &&
+            tracks.Distinct().Count() == tracks.Length, "impact selection");
         var traces = tracks.Select(id => new Trace(scene,scope,id,request.Detail)).ToArray();
         var updated = scene.Rebuild(candidate);
         var doc = Observation.ForPlayback(scene.Doc);
@@ -115,14 +130,19 @@ static class PatchImpact
             b.Seek(frame);
             foreach (var trace in traces) trace.Add(a,b,frame);
         }
-        return new
+        bool substitutedSavedLight = doc != scene.Doc;
+        var report = new
         {
             start, end, sampling = "integer Seek at 30 fps, [start,end)",
             coordinates = "MMD Y up, PMX units, quaternion xyzw, degrees; local relative to PMX parent or accessory mount",
             positionResolution = PositionResolution, degreeResolution = DegreeResolution,
-            substitutedSavedLight = doc != scene.Doc,
+            substitutedSavedLight,
             unknown = new[] { "unselected tracks", "subframes", "unbound local parents", "physics", "visibility", "occlusion", "intent" },
             traces = traces.Select(t => t.Report()).ToArray()
         };
+        return new(report, start, end, traces.Length,
+            traces.Count(t => t.WorldChanged > 0), traces.Count(t => t.LocalChanged > 0),
+            traces.Sum(t => t.WorldChanged), traces.Sum(t => t.LocalChanged),
+            traces.Sum(t => t.UnknownLocal), substitutedSavedLight);
     }
 }

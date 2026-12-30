@@ -8,9 +8,21 @@
 | Ydl | preview、apply | revision、nextRevision、editCount |
 | Ydl | undo | 恢复后的 revision |
 | Ydl.Pmm | assets | actors 的 index、record、native、external，可用来核对显式选择 |
+| Ydl.Pmm | bindings | codePage、unique，以及各 actor 的 index、record、external、status、sha256、unique、boneCount、boneIssueCount、morphCount、morphIssueCount |
+| Ydl.Pmm | legacy-inspect | status、headerVersion、sha256、codePage、trackSource、modelListComplete、encounteredCount、nextRequired（仅 position/index/record）、actorCount、writerAccepted、byteExact、unknownTailLength、unknownTailPreserved、failureOffset |
 | Ydl.Pmm | inspect、import、export | 原生 sha256、actorCount、trackCount、codePage |
 | Ydl.Pmm | info、diagnose | revision、actor，前者含依赖数和历史步数，后者含选区内可诊断的内部键数 |
+| Ydl.Pmm | observe | revision、actor、start、end、frameCount、trackCount、verifiedCount、verifiedAllEqual、substitutedSavedLight、physicsSimulationMode、hasRhythm、hasContact、hasPoseIntent |
+| Ydl.Pmm | camera | revision、actor、start、end、width、height、pointCount、viewCount、availableViews、blockedViews、unknownViews、wallViews、rayCast、rayBlocked、rayUncertain、rayClipped、orbitFrameCount、verifiedCount、substitutedSavedLight |
+| Ydl.Pmm | blend | revision、actor、modelSha256、start、end、frameCount、morphCount、faceCount、vertexCount、complete、visitedPerFrame、totalPerFrame、combinedCrosses、permittedCrosses、uncertainPairs、combinationOnlyCrosses、substitutedSavedLight |
+| Ydl.Pmm | seam | revision、actor、start、end、camera、jointCount、adjustableJointCount、goalFrame、proposalStatus、proposalReason、proposedEditCount、pmOut |
+| Ydl.Pmm | impact | revision、actor、token、editCount、pmIn、pmOut、start、end、trackCount、worldChangedTraces、localChangedTraces、worldChangedSamples、localChangedSamples、unknownLocalSamples、substitutedSavedLight |
 | Ydl.Pmm | preview、compare、apply | revision、token、editCount、pmIn、pmOut |
+| Ydl.Pmm | retime-preview、retime-apply | revision、allowed、token、pmIn、pmOut、last、newLast、shift、changeCount、markerCount、protectionPassed、surfacePassed |
+| Ydl.Pmm | retime-expression | revision、allowed、token、pmIn、pmOut、actor、basis、last、newLast、conditionCount、pairedCount、insertedCount、reversalCount、unpairedCount 及多条件时的 togetherBeforeRuns、togetherAfterRuns、togetherGainedSpans、togetherLostSpans、togetherActiveInsertedSpans、togetherOnsetShift |
+| Ydl.Pmm | solve-preview、solve-apply | revision、token、nextRevision、actor、mode、start、end、jointCount、editCount、addedKeys、peakError、changedWorldBoneCount、pmIn、pmOut、substitutedSavedLight |
+| Ydl.Pmm | vmd-draft | revision、actor、sourceSha256、draftSha256、start、end、camera、extended、editCount、recordCount、adoptedFieldCount |
+| Ydl.Pmm | vmd-preview、vmd-copy | revision、token、actor、camera、version、codePage、fps、sha256、size、trackCount、keyCount、locks、accessories |
 | Ydl.Pmm | undo | 恢复后的 revision |
 | Ydl.Pmm | import-vmd、export-vmd | VMD 的 sha256、版本、代码页、帧率和轨道数，以及工程锁数和资源数 |
 
@@ -22,10 +34,14 @@
 
 此例对应 `Ydl.Pmm --report-v1 preview take.ydlp edit.json`，第四个参数的第二行在 UTF-8 字节偏移 2 处无法解析。
 
-- `stage` 表示当前步骤，例如 arguments、binding、open、script、scope、patch、locks、plan、approval、history、compare、encode、decode、save、readback。先按步骤核对输入。遇到 approval 时重新预览并人工复核，遇到写出或回读失败先检查目标，勿直接重试覆盖。
-- `error.code` 为 invalidArguments、invalidJson、approvalRejected、ioFailure 或 rejected。不会输出原始异常、脚本、路径或参数值。报告中的摘要和令牌也应随工程在本地保管。
-- `argument` 从 1 起计，包含报告开关和所有绑定参数（每组 `--pmx` 占 4 个词，每组 `--pmx-map` 占 2 个词），不计程序名、dotnet 或 DLL。它标明本步骤处理的输入或目标，底层错误也可能来自该输入引用的资源。清单文件 JSON 语法错误在 `stage` 为 `binding`、`code` 为 `invalidJson` 时报告，并给出对应的 `argument`、`line` 与 `byteInLine`。脚本物理行和 JSON 行 `line` 从 1 起计。JSON 的 `byteInLine` 从 0 起计，按解析器读取的 UTF-8 文本计算，不是字符列号。位置未知时返回 null。跨行约束只报告失败环节。
-- 结果是摘要。需要原有详细通道和逐键差异时，在确认前用原模式预览。报告不会提供额外授权，调用外部 PMX 时每次仍须显式提供 `--pmx` 或 `--pmx-map` 前缀。VMD 导出仍需按原条件提供 `--motion-only`。
+- `stage` 表示当前步骤：
+  - 参数与绑定：`arguments`（含非法命令、`bindings`/`legacy-inspect` 的非法代码页、不支持 `--pmx`/`--pmx-map` 的命令组合等）、`binding`（`--pmx`/`--pmx-map` 校验与清单 JSON 解析）。
+  - 工程与输入解析：`open`、`script`、`scope`、`metadata`（`legacy-inspect` 的 v1 清单）、`request`（`observe`/`camera`/`blend`/`seam`/`vmd-draft`/`vmd-preview`/`vmd-copy`/`solve-preview`/`solve-apply` 的 JSON 请求）、`timing`（`retime-preview`/`retime-apply`/`retime-expression` 的重定时请求）、`patch`（`preview`/`apply`/`compare`/`impact` 的补丁）、`query`（`impact`/`retime-expression` 的查询 JSON）、`locks`（`import-vmd` 的锁文件）。
+  - 诊断、求解与执行：`diagnose`、`observe`、`camera`、`blend`、`seam`、`impact`、`expression`、`plan`、`solve`、`approval`、`history`、`compare`、`encode`、`decode`、`save`、`readback`。
+  - 先按步骤核对输入。`retime-preview` 与 `retime-expression` 在 `protection` 或 `surface` 未通过时仍返回退出码 0（`ok: true`、`stage: "complete"`），此时 `result.allowed` 为 `false`、`result.token` 为 `null`；而 `retime-apply` 会在核对审批令牌和写出之前先于 `stage: "plan"` 拒绝未通过的保护/穿模校验（`code: "rejected"`，不写出文件）。`retime-apply`、`solve-apply`、`vmd-copy`、`apply`、`compare`、`undo` 遇到过期或不匹配的审批令牌时在 `stage: "approval"` 返回 `code: "approvalRejected"`，不写出文件，此时需重新预览并人工复核。写出目标已存在或目录/扩展名非法时在 `stage: "save"` 返回 `code: "rejected"`，不覆盖既有文件；遇到写出或回读失败先检查目标，勿直接重试覆盖。
+- `error.code` 为 `invalidArguments`、`invalidJson`、`approvalRejected`、`ioFailure` 或 `rejected`。不会输出原始异常、脚本、路径、文件名、模型/骨骼/表情/轨道名、原始未识别二进制头字节、`SolveFailure.Evidence`、`MotionCopy.Conflict` 冲突名、绑定详情或参数值。报告中的摘要和令牌也应随工程在本地保管。
+- `argument` 从 1 起计，包含报告开关和所有绑定参数（每组 `--pmx` 占 4 个词，每组 `--pmx-map` 占 2 个词），不计程序名、dotnet 或 DLL。例如无前缀时 `vmd-copy` 的输出目标位于第 7 个词，带一个 `--pmx-map` 前缀（2 个词）时位于第 9 个词。它标明本步骤处理的输入或目标，底层错误也可能来自该输入引用的资源。清单文件 JSON 语法错误在 `stage` 为 `binding`、`code` 为 `invalidJson` 时报告，并给出对应的 `argument`、`line` 与 `byteInLine`。脚本物理行和 JSON 行 `line` 从 1 起计。JSON 的 `byteInLine` 从 0 起计，按解析器读取的 UTF-8 文本计算，不是字符列号。位置未知时返回 null。跨行约束只报告失败环节。
+- 结果是摘要。需要原有详细通道和逐键差异时，在确认前用原模式预览。报告不会提供额外授权，调用外部 PMX 时每次仍须显式提供 `--pmx` 或 `--pmx-map` 前缀。`vmd-draft`、`legacy-inspect`、`import-vmd` 与 `export-vmd` 均不支持 `--pmx`/`--pmx-map`（在报告模式下于 `stage: "arguments"` 返回 `code: "invalidArguments"`，不写出任何文件）。`vmd-copy` 仍须显式提供 `--accept-loss`，VMD 导出仍需按原条件提供 `--motion-only`。`feedback`、`mcp`、`sample`、`retime-compare` 及未列入上表的命令在 `--report-v1` 模式下继续于 `stage: "arguments"` 返回 `code: "invalidArguments"`。
 
 ## Python 调用
 
@@ -47,4 +63,4 @@ else:
     print(r["stage"], r["error"])
 ```
 
-[自制双工程样例](sample/cli_report.py) 在两个新目录对照原模式与报告模式，逐字节核对工程、角色动作、审片和撤销结果。
+[自制双工程样例](sample/cli_report.py) 在两个新目录对照原模式与报告模式，逐字节核对工程、角色动作、审片和撤销结果。[扩展命令样例](sample/cli_report_extended.py) 覆盖全部 15 个新增 `Ydl.Pmm --report-v1` 命令的同源一致性、保护拒绝、审批令牌、多字节 UTF-8 JSON 错误定位、外部绑定前缀计数与隐私防泄漏检查。
