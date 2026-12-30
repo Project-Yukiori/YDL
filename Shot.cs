@@ -4,10 +4,11 @@ using J = System.Text.Json.JsonElement;
 
 static partial class Scene
 {
-    public static (byte[] Bytes, byte[] Report) Edit(byte[] source,string script)
+    public static (byte[] Bytes, byte[] Report, Package.Usage ScriptBytes) Edit(byte[] source,string script)
     {
         using var file = Package.Input(script);
-        string text = new UTF8Encoding(false,true).GetString(WithoutBom(ReadLimited(file)));
+        var (data, scriptBytes) = ReadScript(file);
+        string text = new UTF8Encoding(false,true).GetString(WithoutBom(data));
         var view = Expand(source);
         var tracks = Index(view.ProjectRoot,"tracks");
         var fields = new Dictionary<J,byte[]>();
@@ -57,6 +58,6 @@ static partial class Scene
         }
         byte[] result = Rewrite(source,view,fields);
         var next = Expand(result);
-        return (result,Audit(view,next));
+        return (result,Audit(view,next),scriptBytes);
     }
 }

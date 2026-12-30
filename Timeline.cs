@@ -16,12 +16,12 @@ static partial class Scene
     sealed record View([property:System.Text.Json.Serialization.JsonIgnore] J ProjectRoot, string SourceSha256, J Project, J Fps, J Actors, J Tracks,
         Dictionary<string,SpanInfo> Beats, Dictionary<string,Moment> Keys, List<Region> Protected);
 
-    static byte[] ReadLimited(FileStream input)
+    static (byte[] Data, Package.Usage Usage) ReadScript(FileStream input)
     {
-        Require(input.Length <= Package.MetadataLimit, "input exceeds 4 MiB");
-        var data = new byte[input.Length];
+        var usage = Package.Check("scriptBytes", input.Length);
+        var data = new byte[usage.Used];
         input.ReadExactly(data);
-        return data;
+        return (data, usage);
     }
 
     static View Expand(byte[] data)
@@ -78,7 +78,7 @@ static partial class Scene
         Visit(ref reader,view.ProjectRoot,data,changes,output,ref copied);
         Require(changes.Count == 0, "unresolved source token");
         output.Write(data[copied..]);
-        Require(output.Length <= Package.MetadataLimit, "result exceeds 4 MiB");
+        Package.Check("result.sceneBytes", output.Length);
         return output.ToArray();
     }
 
