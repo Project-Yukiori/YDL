@@ -26,7 +26,7 @@ try
             Console.WriteLine(JsonSerializer.Serialize(new {
                 format = "YDLP1", mode = "embedded", revision = Revision(package),
                 usage = "Ydl show or preview. Move this package alone. Keep scripts and prior versions for undo.",
-                resources = package.Manifest.Resources
+                resources = package.Manifest.Resources, capacity = package.Capacity()
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
             break;
         case ["show",var path]:

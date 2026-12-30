@@ -11,6 +11,50 @@ record Package(byte[] Source, Header Manifest, Dictionary<string,byte[]> Blobs)
 {
     internal const int MetadataLimit = 4 << 20;
     const int CountLimit = 4096;
+    const long ResourceLimit = int.MaxValue;
+    // Magic, manifest length, ASCII digest and scene length.
+    const int FramingBytes = 5 + sizeof(int) + 64 + sizeof(int);
+
+    internal readonly record struct Usage(long Used, long Limit)
+    {
+        public long Remaining => Limit - Used;
+    }
+
+    internal static Usage Check(string field, long used, long limit = MetadataLimit)
+    {
+        if (used < 0 || used > limit)
+            throw new InvalidDataException($"{field}: used={used}, limit={limit}");
+        return new(used, limit);
+    }
+
+    static Usage ResourceBytes(Header header)
+    {
+        long total = 0;
+        foreach (var entry in header.Resources)
+        {
+            Require(entry.Size >= 0, "negative resource size");
+            total += entry.Size;
+        }
+        return Check("resourceBytes", total, ResourceLimit);
+    }
+
+    internal object Capacity() => Capacity(Metadata().Length);
+
+    object Capacity(int metadataLength)
+    {
+        long stored = Blobs.Values.Sum(data => data.LongLength);
+        return new
+        {
+            sceneBytes = Check("sceneBytes", Source.Length),
+            manifestBytes = Check("manifestBytes", metadataLength),
+            scriptLimitBytes = MetadataLimit,
+            resourceCount = Check("resourceCount", Manifest.Resources.Length, CountLimit),
+            resourceBytes = ResourceBytes(Manifest),
+            storedResourceBytes = stored,
+            packageBytes = FramingBytes + (long)metadataLength + Source.Length + stored
+        };
+    }
+
     static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Strict)
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -56,10 +100,10 @@ record Package(byte[] Source, Header Manifest, Dictionary<string,byte[]> Blobs)
         catch { stream.Dispose(); throw; }
     }
 
-    static byte[] Read(Stream input, long size, long remaining)
+    static byte[] Read(Stream input, int size)
     {
-        Require(size >= 0 && size <= remaining && size <= input.Length-input.Position, "size budget or truncated data");
-        var data = new byte[checked((int)size)];
+        Require(size >= 0 && size <= input.Length-input.Position, "truncated data");
+        var data = new byte[size];
         input.ReadExactly(data);
         return data;
     }
@@ -70,20 +114,18 @@ record Package(byte[] Source, Header Manifest, Dictionary<string,byte[]> Blobs)
         var assets = Validate(source);
         Require(header.Resources.Length == assets.Length, "wrong resource count");
         var blobs = new Dictionary<string,byte[]>();
-        long remaining = int.MaxValue;
+        ResourceBytes(header);
         foreach (var (asset, entry) in assets.Zip(header.Resources))
         {
             Require(entry.Asset.Id == asset.Id && entry.Asset.Path == asset.Path &&
                 entry.Asset.Requires.SequenceEqual(asset.Requires), "resource mapping mismatch");
-            Require(entry.Size >= 0 && entry.Size <= remaining, "size budget");
             if (!blobs.TryGetValue(entry.Sha256, out var data))
             {
-                data = Read(reader.BaseStream, entry.Size, remaining);
+                data = Read(reader.BaseStream, entry.Size);
                 Require(Hash(data) == entry.Sha256, "resource digest mismatch " + asset.Id);
                 blobs.Add(entry.Sha256, data);
             }
             Require(entry.Size == data.Length, "resource length mismatch");
-            remaining -= entry.Size;
         }
         return new(source, header, blobs);
     }
@@ -95,7 +137,7 @@ record Package(byte[] Source, Header Manifest, Dictionary<string,byte[]> Blobs)
         string path = Local(output);
         Require(!Path.Exists(path), "destination exists");
         var metadata = Metadata();
-        Require(metadata.Length <= MetadataLimit, "manifest too large");
+        Capacity(metadata.Length);
         string temp = Temp(path);
         var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
@@ -126,12 +168,16 @@ record Package(byte[] Source, Header Manifest, Dictionary<string,byte[]> Blobs)
         Require(reader.ReadBytes(5).AsSpan().SequenceEqual("YDLP1"u8), "expected YDLP1 embedded package. For YDL-PMM/1 use Ydl.Pmm info with the original PMM and dependencies");
         int length = reader.ReadInt32();
         string hash = Encoding.ASCII.GetString(reader.ReadBytes(64));
-        byte[] metadata = Read(input,length,MetadataLimit);
+        Check("manifestBytes", length);
+        byte[] metadata = Read(input, length);
         Require(Hash(metadata) == hash, "manifest digest mismatch");
         var header = JsonSerializer.Deserialize<Header>(metadata, Options)!;
-        Require(header.Version == 1 && header.Resources.Length <= CountLimit, "unsupported manifest");
+        Require(header.Version == 1, "unsupported manifest");
+        Check("resourceCount", header.Resources.Length, CountLimit);
         Require(header.Mode == "embedded", "requires embedded resources");
-        byte[] source = Read(input, reader.ReadInt32(), MetadataLimit);
+        int sceneLength = reader.ReadInt32();
+        Check("sceneBytes", sceneLength);
+        byte[] source = Read(input, sceneLength);
         Require(Hash(source) == header.SourceSha256, "source digest mismatch");
         var result = Load(source, header, reader);
         Require(input.Position == input.Length && metadata.AsSpan().SequenceEqual(result.Metadata()),
