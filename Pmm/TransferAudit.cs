@@ -5,7 +5,7 @@ using static Template;
 
 static class TransferAudit
 {
-    const double Distance = .0001, Degrees = .001;
+    internal const double Distance = .0001, Degrees = .001;
     public static ContactRequest Look(string source,int prop) =>
         new(source,[0,0,0],[-1,0,0],[0,0,0],Distance,Accessory:prop);
     public static Contact Probe(Template scene,int actor,ContactRequest goal,int first,int end) =>
@@ -36,7 +36,7 @@ static class TransferAudit
         return Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(rotation))*Matrix4x4.CreateTranslation(position);
     }
 
-    static object Transition(string name,Matrix4x4 reference,Matrix4x4[] path,string failure)
+    internal static object Transition(string name,Matrix4x4 reference,Matrix4x4[] path,string failure)
     {
         var a = path[0]; var b = path[1]; var c = path[2];
         float drift = Vector3.Distance(reference.Translation,b.Translation);

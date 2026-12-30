@@ -52,6 +52,23 @@ static class Clock
     public static int Last(PmmDocument doc, Dictionary<string, PmmKeyframe[]> tracks) =>
         Math.Max(doc.Models.Select(m => m.LastFrame).DefaultIfEmpty().Max(), tracks.Values.Max(keys => keys[^1].Frame));
 
+    public static int ValidateLinks(Template t)
+    {
+        var tracks=Clock.Tracks(t);
+        foreach (var (id,keys) in tracks)
+        {
+            Require(keys[0].Frame==0,"initial frame "+id);
+            for (int i=0;i<keys.Length;i++)
+            {
+                var k=keys[i];
+                // The PMM reader validates root previous ids but never follows them.
+                Require((i==0 || keys[i-1].Frame<k.Frame && k.PreviousIndex==keys[i-1].ObjectIndex) &&
+                    k.NextIndex==(i+1==keys.Length ? 0 : keys[i+1].ObjectIndex),"broken splice chain "+id);
+            }
+        }
+        return Clock.Last(t.Doc,tracks);
+    }
+
     public static object? Event(PmmKeyframe key) => key switch
     {
         PmmModelKeyframe state => new
