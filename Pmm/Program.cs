@@ -138,7 +138,7 @@ try
             break;
         case ["retime-preview", _, _]:
         case ["retime-apply", _, _, _, _]:
-            var timing = Open(args[1]);
+            var timing = Open(args[1], selection);
             var request = Load<RetimeRequest>(args[2]);
             var result = Retime.Apply(timing.Current, timing.Scope, request);
             var updated = timing.Book with { History = [.. timing.Book.History, new Step(null, request)] };
