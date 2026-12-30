@@ -27,12 +27,18 @@ static class Exchange
         WriteIndented = true
     };
 
-    public static void ImportFile(string source, string target, string? policy)
+    internal static byte[] ReadSource(string source)
     {
         using var input = Package.Input(source);
         Require(input.Length <= Package.MetadataLimit, "exchange input exceeds 4 MiB");
         var original = new byte[input.Length];
         input.ReadExactly(original);
+        return original;
+    }
+
+    public static void ImportFile(string source, string target, string? policy)
+    {
+        var original = ReadSource(source);
         JsonElement locks = policy == null ? NoLocks
             : Workspace.Load<JsonElement>(policy);
         var data = Import(original, locks);
@@ -79,10 +85,18 @@ static class Exchange
         });
     }
 
-    static byte[] Import(byte[] bytes, JsonElement locks)
+    internal static VmdMotion CheckedMotion(byte[] bytes)
+    {
+        Import(bytes, NoLocks, out var motion);
+        return motion;
+    }
+
+    static byte[] Import(byte[] bytes, JsonElement locks) => Import(bytes, locks, out _);
+
+    static byte[] Import(byte[] bytes, JsonElement locks, out VmdMotion motion)
     {
         Require(bytes.AsSpan().StartsWith("Vocaloid Motion Data 0002"u8), "only VMD 0002 is supported");
-        var motion = VmdReader.Read(new MemoryStream(bytes));
+        motion = VmdReader.Read(new MemoryStream(bytes));
         Require(motion.BoneKeyframes.Count + motion.MorphKeyframes.Count + motion.CameraKeyframes.Count
             <= Package.MetadataLimit / 100, "too many records for the YDL size budget");
         Require(motion.LightKeyframes.Count + motion.SelfShadowKeyframes.Count + motion.IkKeyframes.Count == 0,
