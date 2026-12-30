@@ -5,6 +5,10 @@ using static Template;
 
 record Region(string Label, float[] Min, float[] Max)
 {
+    public void Validate() => Require(!string.IsNullOrWhiteSpace(Label) && Min.Length==3 && Max.Length==3 &&
+        Min.Zip(Max).All(p=>float.IsFinite(p.First) && float.IsFinite(p.Second) && p.First<=p.Second),
+        "invalid semantic region");
+
     public bool Contains(Vector3 p) => p.X >= Min[0] && p.X <= Max[0] && p.Y >= Min[1] &&
         p.Y <= Max[1] && p.Z >= Min[2] && p.Z <= Max[2];
 }
@@ -39,9 +43,10 @@ static class ModelProfile
         var regions = request.Regions ?? [];
         var labels = new HashSet<string>();
         foreach (var r in regions)
-            Require(!string.IsNullOrWhiteSpace(r.Label) && labels.Add(r.Label) && r.Min.Length == 3 &&
-                r.Max.Length == 3 && r.Min.Zip(r.Max).All(p => float.IsFinite(p.First) &&
-                float.IsFinite(p.Second) && p.First <= p.Second), "invalid semantic region");
+        {
+            r.Validate();
+            Require(labels.Add(r.Label),"invalid semantic region");
+        }
 
         var overrides = new Dictionary<string, string>();
         foreach (var c in request.Corrections ?? [])
