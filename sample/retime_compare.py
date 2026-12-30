@@ -17,6 +17,7 @@ out.mkdir()
 
 def cli(*args, error=None):
     p = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
+    assert b"review-library" not in p.stdout+p.stderr
     if error:
         assert p.returncode == 1 and error in json.loads(p.stderr)["error"],(args,p.stderr)
         print("PASS reject",error,flush=True)
@@ -179,10 +180,10 @@ assert len({r["right"] for r in compressed[:3]})==3
 print("PASS compressed frames retain separate left sides",flush=True)
 
 
-def reject(error,project=book,request=plan,approval=token,destination=out/"rejected",select=selection):
+def reject(error,project=book,request=plan,approval=token,destination=out/"rejected",select=selection,prefix=()):
     prior = files()
     dirs = {p for p in out.rglob("*") if p.is_dir()}
-    cli("retime-compare",project,request,approval,destination,select,error=error)
+    cli(*prefix,"retime-compare",project,request,approval,destination,select,error=error)
     assert prior==files() and dirs=={p for p in out.rglob("*") if p.is_dir()}
 
 
@@ -215,3 +216,75 @@ reject("changed template",project=stale)
 final = files()
 assert all(final[p]==v for p,v in before.items())
 print("PASS stale template, wrong token, occupied directory and interrupted review leave no output",flush=True)
+
+
+# The authored PMMs have the same references as before, but no local PMX fallback.
+def external_review():
+    project, library = out/"bound", (out/"review-library").resolve()
+    project.mkdir()
+    library.mkdir()
+    pmx, paint = library/"model.pmx", library/"white.bmp"
+    pmx.write_bytes(model())
+    paint.write_bytes(bitmap((255,255,255)))
+    (project/"marker.x").write_bytes((out/"marker.x").read_bytes())
+    source, base = project/raw.name, project/book.name
+    source.write_bytes(data)
+    actors = cli("assets",source,932)["actors"]
+    assert [(m["index"],m["native"]) for m in actors]==[(7,"missing"),(19,"missing")]
+    a,b = [m["record"] for m in actors]
+    bind = ["--pmx",7,a,pmx,"--pmx",19,b,pmx]
+    cli(*bind,"import",source,932,policy,base)
+    proposal = cli(*bind,"retime-preview",base,plan)
+    approval = proposal["token"]
+    assert approval!=token
+    result = project/"stretch"
+    initial = files()
+    assert cli(*bind,"retime-compare",base,plan,approval,result,selection)==proposal
+    current = files()
+    assert all(current[k]==v for k,v in initial.items())
+    for path in (out/"stretch").iterdir():
+        other = result/path.name
+        if path.name=="mapping.json":
+            expected = dict(read(path),revision=proposal["revision"],token=approval)
+            assert read(other)==expected
+        else:
+            assert other.read_bytes()==path.read_bytes(),path.name
+    print("PASS bound review matches local pixels, world poses, event map and page",flush=True)
+
+    def denied(error, prefix=bind, dest=project/"blocked", pick=selection, ticket=approval):
+        reject(error,project=base,approval=ticket,destination=dest,select=pick,prefix=prefix)
+
+    denied("explicit PMX",[])
+    denied("explicit PMX",bind[:4])
+    denied("stale PMM record",["--pmx",7,b,pmx,*bind[4:]])
+    denied("stale preview",ticket=token)
+    denied("save review in template directory",dest=library/"blocked")
+    denied("need new review directory",dest=result)
+    denied("invalid project or request JSON",pick=save("authority",dict(read(selection),pmx=True)))
+    for path,changed in [(pmx,model(timing=True)),(paint,bitmap((1,2,3)))]:
+        saved = path.read_bytes()
+        assert saved!=changed
+        path.write_bytes(changed)
+        try:
+            denied("changed dependency")
+        finally:
+            path.write_bytes(saved)
+    clipped = project/"clip.ydlp"
+    (project/broken.name).write_bytes(bad)
+    cli(*bind,"import",project/broken.name,932,policy,clipped)
+    clip_token = cli(*bind,"retime-preview",clipped,plan)["token"]
+    reject("mesh crosses depth clip plane",project=clipped,approval=clip_token,
+           destination=project/"interrupted",select=out/"clip-frames.json",prefix=bind)
+    changed = project/"accepted.ydlp"
+    cli("retime-apply",base,plan,approval,changed,error="explicit PMX")
+    assert not changed.exists()
+    assert cli(*bind,"retime-apply",base,plan,approval,changed)==proposal
+    cli("info",changed,error="explicit PMX")
+    assert cli(*bind,"info",changed)["revision"]==approval
+    assert all(library.name.encode() not in path.read_bytes() for path in project.rglob("*") if path.is_file())
+    final = files()
+    assert all(final[k]==v for k,v in current.items())
+    print("PASS fresh binding for approval and reopen, protected prior review and dependencies",flush=True)
+
+
+external_review()

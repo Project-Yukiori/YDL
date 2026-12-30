@@ -29,7 +29,7 @@ dotnet $dll undo $after $p.token timing-result/reverted.ydlp
 
 ## 模型保留在外部目录
 
-按[逐次选择 PMX](RELINK.md)核对编号、记录指纹、模型和贴图，构造 `$bind`。预览和确认都需要同一组选择。重开、另导、撤销也要再次选择。请求、工程和历史记录都不能代替命令行授权。
+按[逐次选择 PMX](RELINK.md)核对编号、记录指纹、模型和贴图，构造 `$bind`。预览、事件审片和确认每次都需要同一组选择。重开、另导、撤销也要再次选择。请求、工程和历史记录都不能代替命令行授权。
 
 ```powershell
 $p = dotnet $dll @bind retime-preview $book $plan | ConvertFrom-Json
@@ -106,10 +106,20 @@ $p = dotnet $dll retime-preview $book $plan | ConvertFrom-Json
 dotnet $dll retime-compare $book $plan $p.token event-review $pick
 ~~~
 
+若工程依赖外部 PMX，每条命令都要按[逐次选择 PMX](RELINK.md)重新传入同一组 `$bind`。审片目录须为工程所在目录下的新目录。以下用已绑定的工程和对应请求替换上例的三个输入。
+
+~~~powershell
+$p = dotnet $dll @bind retime-preview $book $plan | ConvertFrom-Json
+$review = Join-Path (Split-Path -Parent (Resolve-Path $book).Path) 'event-review'
+dotnet $dll @bind retime-compare $book $plan $p.token $review $pick
+~~~
+
+令牌只确认候选，不能代替角色与记录指纹授权。两侧共用本次选择并核对模型与贴图摘要。缺失授权、依赖变化、输出已存在或绘制中断均不覆盖旧审片。图片可能呈现模型外观，请自行控制审片目录的访问范围。
+
 打开 event-review/index.html 查看原帧和新帧。核对手势、表情、相机和切镜时机，确认后仍用 retime-apply 另存。审片重开同一工程，重算候选并校验预览令牌。选帧不参与工程令牌。同一候选可按不同选帧多次审片，每次指定已有父目录下的新目录。
 
 - 选帧 JSON 示例为 `{"frames":[47,95,96,97,104,120,144,176],"maxSourceFrames":193}`。frames 是不重复的原整数帧，按时序显示。范围触及或跨过已声明的硬切时，自动补齐两侧，不跨切生成中间画面。maxSourceFrames 须覆盖原第 0 帧至工程末帧，供核查全部整数映射。
 - mapping.json 记录工程版本、候选摘要、请求选帧、实际配对、同帧轨道键和标志、取整误差与硬切调整。merged 的 first 和 last 均含端点，表示多个原帧落到同一个新帧。保留选中的每个原帧，不把配对理解为一一对应。inserted 用左闭右开区间列出没有原整数帧对应的新帧，这些帧没有对照图。映射越界或倒序时拒绝审片。
 - compare.json 记录原帧 f、新帧 target、两张图、RGB 变化像素数、相机和表情权重。world.json 按帧对和角色骨号列出两侧世界位置与四元数。相同时间映射不保证画面一致，关键点之间的曲线取值可能因取整而改变。
 - 样例把 [96,144) 拉到 72 帧。第 47、48 帧不动，119、120 映到 131、132，144 后移至 168。另一个 fast 样例将全局播放速度加倍，原 45、46、47 都映到 23，硬切右侧 48 映到 24。
-- 仅支持普通 PMM 对照可读的本地资源与 4:3 CPU 离屏审片。未模拟物理、连续播放或音频。不支持可见附件、背景媒体、需替代启动光照的工程或越过深度裁剪面的几何。审片失败不发布部分结果。
+- 支持项目内资源或逐次显式选择的本地 PMX，限 4:3 CPU 离屏审片。未模拟物理、连续播放或音频。不支持可见附件、背景媒体、需替代启动光照的工程或越过深度裁剪面的几何。审片失败不发布部分结果。
