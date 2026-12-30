@@ -101,45 +101,56 @@ static class Workspace
         return (book, current, scope, Hash(Encode(book)));
     }
 
-    // Publish the review as a unit. No partially drawn directory at the requested name.
-    public static void PublishReview(Template scene, byte[] bytes, string output, ReviewPair[] pairs,
-        Stage? stage, object? timeline = null)
-    {
-        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
-        AssetPathSafety.RejectReparsePoints(path);
-        Require(!Path.Exists(path) && Directory.Exists(Path.GetDirectoryName(path)),"need new review directory under existing parent");
-        string staging = path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        Require(!Path.Exists(staging),"review staging exists");
-        try
-        {
-            Render(scene,bytes,staging,pairs,stage,timeline != null);
-            if (timeline != null) Publish(Path.Combine(staging,"mapping.json"),Encode(timeline));
-            Directory.Move(staging,path);
-        }
-        finally
-        {
-            if (Directory.Exists(staging))
-            {
-                AssetPathSafety.RejectReparsePoints(staging);
-                foreach (var file in pairs.SelectMany(p => new[] { p.Left, p.Right })
-                    .Concat(["world.json","compare.json","index.html","mapping.json"]))
-                    File.Delete(Path.Combine(staging,file));
-                Directory.Delete(staging);
-            }
-        }
-    }
-
     public static void Compare(Template source, byte[] proposal, string output, string list, Stage? stage=null)
     {
         int[] frames = list.Split(',').Select(int.Parse).ToArray();
         Require(frames.All(f => f >= 0) && frames.Distinct().Count() == frames.Length, "invalid frame selection");
-        Render(source,proposal,output,frames.Select(f => new ReviewPair(f,f)).ToArray(),stage,false);
+        PublishReview(source,proposal,output,frames.Select(f => new ReviewPair(f,f)).ToArray(),stage);
     }
 
-    static void Render(Template source, byte[] proposal, string output, ReviewPair[] pairs, Stage? stage, bool mapped)
+    // One staging directory and one renderer per attempt, including both sides of every pair.
+    public static void PublishReview(Template source, byte[] proposal, string output, ReviewPair[] pairs,
+        Stage? stage, object? timeline = null)
     {
-        AssetPathSafety.RejectReparsePoints(Path.GetFullPath(output));
-        Require(!Path.Exists(output), "destination exists");
+        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
+        AssetPathSafety.RejectReparsePoints(path);
+        Require(!Path.Exists(path) && Directory.Exists(Path.GetDirectoryName(path)), "need new review directory under existing parent");
+        string mode = Environment.GetEnvironmentVariable("YDL_RENDERER") ?? "auto";
+        try { Attempt(null); }
+        catch (BackendUnavailable ex) when (mode == "auto") { Attempt(ex.Message); }
+        catch (BackendUnavailable ex) { throw new InvalidDataException("modern-v2 required: " + ex.Message); }
+
+        void Attempt(string? reason)
+        {
+            string staging = path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            Require(!Path.Exists(staging),"review staging exists");
+            try
+            {
+                using (var renderer = new ReviewRenderer(mode, reason))
+                {
+                    DrawReview(source, proposal, staging, pairs, stage, renderer, timeline != null);
+                    if (timeline != null) Publish(Path.Combine(staging, "mapping.json"), Encode(timeline));
+                    Publish(Path.Combine(staging, "renderer.json"), Encode(renderer.Report));
+                }
+                Directory.Move(staging,path);
+            }
+            finally
+            {
+                if (Directory.Exists(staging))
+                {
+                    AssetPathSafety.RejectReparsePoints(staging);
+                    foreach (var file in pairs.SelectMany(p => new[] { p.Left, p.Right })
+                        .Concat(["world.json","compare.json","index.html","renderer.json","mapping.json"]))
+                        File.Delete(Path.Combine(staging,file));
+                    Directory.Delete(staging);
+                }
+            }
+        }
+    }
+
+    static void DrawReview(Template source, byte[] proposal, string output, ReviewPair[] pairs,
+        Stage? stage, ReviewRenderer renderer, bool mapped)
+    {
         Require(!source.Doc.Settings.ImageEnabled && source.Doc.Settings.VideoEnabledRaw==0,"background media not rendered");
         using var a = source.Playback(source.Doc,stage!=null);
         using var b = source.Playback(Parse(proposal, source.Doc.AnsiCodePage),stage!=null);
@@ -158,8 +169,8 @@ static class Workspace
             int f = pair.Source, target = pair.Target;
             a.Seek(f); b.Seek(target);
             if (mapped) Require(a.CurrentFrame == f && b.CurrentFrame == target, "inexact review frame");
-            var left = Raster.Draw(stage?.Compose(a) ?? a.Frame, a.Camera, Path.Combine(output, pair.Left), 2);
-            var right = Raster.Draw(stage?.Compose(b) ?? b.Frame, b.Camera, Path.Combine(output, pair.Right), 2);
+            var left = renderer.Draw(stage?.Compose(a) ?? a.Frame, a.Camera, Path.Combine(output, pair.Left));
+            var right = renderer.Draw(stage?.Compose(b) ?? b.Frame, b.Camera, Path.Combine(output, pair.Right));
             int changed = 0;
             for (int i = 0; i < left.Length; i += 4)
                 if (!left.AsSpan(i, 3).SequenceEqual(right.AsSpan(i, 3))) changed++;

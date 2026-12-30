@@ -8,6 +8,8 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
+    env:
+      YDL_RENDERER: cpu
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,8 +28,8 @@ jobs:
         run: python -B sample/capacity.py bin/Release/net10.0/Ydl.dll capacity-result
       - uses: actions/checkout@v4
         with:
-          repository: Project-Yukiori/Yukiori
-          ref: 086996059c6784acc15ce3f3b404fac3ac403a06
+          repository: Project-Yukiori/miku-dance-advance
+          ref: 59a721e02cf63bcb44e0ed27ecc97b58fcf83158
           path: upstream
           persist-credentials: false
           sparse-checkout: |
@@ -36,14 +38,25 @@ jobs:
             src/Yukiori.Animation
             src/Yukiori.Physics
             src/Yukiori.Formats
+            src/Yukiori.Rendering.D3D12
+            third_party/fsr1
+            third_party/smaa
+            third_party/fsr-api
+            third_party/xess-api
+            native/Mmd.Modern.Mikktspace
+            tools/dxc
       - name: Build the PMM command
         run: ./Pmm/build.ps1 -YukioriRoot upstream
+      - name: Compare portraits across visibility, order, save and undo
+        run: python -B sample/portraits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll portraits-result
       - name: Check CPU preview winding, depth, cutouts and feedback parity
         run: |
-          ./Pmm/Checks/run.ps1 -PmmDll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll -Output cull-matrix
+          ./Pmm/Checks/run.ps1 -PmmDll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll -Output cull-matrix -Portraits portraits-result
           python -B sample/cull.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll cull-result
       - name: Check the two-actor PMM edit and compare every frame
         run: python -B sample/pmm/verify.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pmm-result
+      - name: Verify complete CPU fallback and strict Modern V2 failure without DXC
+        run: python -B sample/render_backend.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pmm-result cull-result
       - name: Check relocation, ambiguous PMX names and stable PMM key edits
         run: python -B sample/reopen.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll reopen-result
       - name: Verify VMD model and scene interchange against independent bytes
@@ -52,6 +65,8 @@ jobs:
         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
       - name: Compare original and retimed PMM events, cut pairs and reopened pixels
         run: python -B sample/retime_compare.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-compare-result
+      - name: Verify automatic fallback and strict failure for mapped event pairs
+        run: python -B sample/retime_backend.py pmm-result/without-dxc/Ydl.Pmm.dll retime-compare-result
       - name: Retime explicitly selected PMX actors and verify all native bytes
         run: python -B sample/retime_pmx.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-pmx-result
       - name: Check combined morphs on generated mouth and prop surfaces

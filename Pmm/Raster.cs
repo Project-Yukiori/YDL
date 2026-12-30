@@ -148,6 +148,11 @@ static class Raster
                 int k = 4 * (y * Width + x);
                 output[k] = (byte)rgb.Z; output[k + 1] = (byte)rgb.Y; output[k + 2] = (byte)rgb.X; output[k + 3] = 255;
             }
+        return Save(path, output);
+    }
+
+    public static byte[] Save(string path, byte[] output)
+    {
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(Width, Height, 96, 96, PixelFormats.Bgra32, null, output, Width * 4)));
         using var stream = File.Open(path, FileMode.CreateNew);

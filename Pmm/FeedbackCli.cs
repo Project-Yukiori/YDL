@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Yukiori.Application;
 using static Workspace;
 using static Template;
 
@@ -57,8 +58,7 @@ static class FeedbackCli
                         Require(Observation.ForPlayback(scene.Doc)==scene.Doc,"numeric only with substituted light");
                         Require((long)scene.Doc.OutputWidth*Raster.Height==(long)scene.Doc.OutputHeight*Raster.Width,
                             "numeric only for other aspect ratios");
-                        PublishReview(scene,outcome.Bytes,args[5],
-                            review.Frames.Select(f => new ReviewPair(f,f)).ToArray(),new Stage(scene));
+                        Compare(scene,outcome.Bytes,args[5],string.Join(",",review.Frames),new Stage(scene));
                     }
                     data = outcome.Response(operation=="confirm",operation=="preview" && args.Length==6);
                     break;

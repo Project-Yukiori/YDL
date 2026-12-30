@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from struct import pack_into
 import subprocess
@@ -16,7 +17,8 @@ out.mkdir()
 
 
 def cli(*args, error=None):
-    p = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
+    p = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True,
+                       env=dict(os.environ,YDL_RENDERER="cpu"))
     assert b"review-library" not in p.stdout+p.stderr
     if error:
         assert p.returncode == 1 and error in json.loads(p.stderr)["error"],(args,p.stderr)
