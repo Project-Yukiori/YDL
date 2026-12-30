@@ -69,7 +69,7 @@ sealed class CameraView
         return new(m.Id,m.Name,t.Index,distance*ray.Length(),det>0,m.Uncertain ? null : alpha,state);
     }
 
-    Sight Trace(string name, Vector3 point, double margin)
+    public Sight FramePoint(string name, Vector3 point, double margin)
     {
         var world = ContactPoint.From(point);
         var offset = world-eye;
@@ -84,16 +84,24 @@ sealed class CameraView
         }
         string framing = depth<=0 ? "behind" : depth<camera.Near ? "near" : depth>camera.Far ? "far" :
             edges!.Min()<0 ? "outside" : edges!.Min()<margin ? "margin" : "inside";
-        if (framing is not ("inside" or "margin")) return new(name,world,depth,edges,framing,"not cast",[]);
+        return new(name,world,depth,edges,framing,"not cast",[]);
+    }
+
+    Sight Trace(string name, Vector3 point, double margin)
+    {
+        var projected = FramePoint(name,point,margin);
+        if (projected.Framing is not ("inside" or "margin")) return projected;
+        var world = projected.World;
+        var offset = world-eye;
         var ray = camera.VerticalFovDegrees == null ? forward : offset.Unit();
-        double length = (depth-camera.Near)/ray.Dot(forward);
+        double length = (projected.Depth-camera.Near)/ray.Dot(forward);
         var start = world-ray*length;
         var hits = new List<SightHit>();
         foreach (var face in stage.Faces)
             if (Intersect(face,start,world) is { } hit) hits.Add(hit);
         string visibility = hits.Any(h=>h.State=="opaque") ? "blocked" :
             hits.Any(h=>h.State=="unknown") || stage.Missing.Count>0 ? "unknown" : "clear";
-        return new(name,world,depth,edges,framing,visibility,hits.OrderBy(h=>h.Distance).ToArray());
+        return projected with { Visibility = visibility, Hits = hits.OrderBy(h=>h.Distance).ToArray() };
     }
 
     public ViewSample Sample(double frame, double? angle, double? radius, Dictionary<string,Vector3> points, double margin)

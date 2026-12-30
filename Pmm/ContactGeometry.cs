@@ -90,13 +90,19 @@ sealed class ContactGeometry
         return new(vertices, indices);
     }
 
-    public (Matrix4x4 World, ContactMesh? Mesh) Target(PmmProjectPlayback p)
+    internal static (Matrix4x4 World, PmmAccessoryPose Pose) AccessoryWorld(Template scene, int id, PmmProjectPlayback p)
     {
-        if (bone != null) return (bone(p).World!.Value, Actor(p));
-        var pose = PmmTrackSampling.AccessoryAt(scene.Doc, prop!.Value, p.CurrentFrame);
+        var pose = PmmTrackSampling.AccessoryAt(scene.Doc, id, p.CurrentFrame);
         var parent = pose.ParentModelIndex < 0 ? Matrix4x4.Identity :
             p.GetBoneWorldTransform(pose.ParentModelIndex, pose.ParentBoneIndex);
         var world = PmmAccessoryScene.WorldTransform(pose, parent);
+        return (world, pose);
+    }
+
+    public (Matrix4x4 World, ContactMesh? Mesh) Target(PmmProjectPlayback p)
+    {
+        if (bone != null) return (bone(p).World!.Value, Actor(p));
+        var (world, pose) = AccessoryWorld(scene, prop!.Value, p);
         if (!pose.Visible) return (world, null);
         var vertices = mesh!.Vertices.Select(v => ContactPoint.From(Vector3.Transform(v.Position, world))).ToArray();
         return (world, new(vertices, mesh.Indices.Select(i => (int)i).ToArray(), original));

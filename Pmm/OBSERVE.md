@@ -62,3 +62,33 @@ regions 是当前模型静止空间中含边界的长方体。hits 统计移动�
 - 比较 linked.json 与 follow.json。导出的 PMM 字节只变动 19 号角色第 450 帧手臂旋转。7 号角色手腕从第 432 帧挂到对方手臂，第 456 帧解除。期间手腕朝向与手指世界位置随之变化。aligned.json 将片段速度减为四分之一，眨眼峰从 444 移到 516 帧，切镜从 449/450 移到 539/540 帧。逐个对齐事件复核。
 - 只支持关闭物理的工程。查询不渲染画面，不测接触、穿插、脚滑、道具关系、遮挡、实际可见性、音频同步或光照。附属物和背景仍须可定位并通过摘要核对。模型状态中的 visible 只表示键值。
 - 自制重定时样本保存态光向量为零，播放器在首次 Seek 前需初始化场景。仅遇到该零向量且首光键方向有效时，在内存中借用该方向初始化，报告 substitutedSavedLight 和 warning。保留时间线所有光键，首键也无效则拒绝。该处理只用于观测，原稿、导出与渲染比较保持原行为。
+
+## 指定位置后复核姿态
+
+可在 observe 的原有请求中添加 poseIntent。省略时沿用原报告。使用新目录生成同一场景的自制对照，逐帧结果在 poseIntent.samples，问题区间在 poseIntent.intervals。
+
+~~~powershell
+python -B sample/pose_intent.py $cli pose-intent-result
+$take = 'pose-intent-result/front/take.ydlp'
+dotnet $cli observe $take pose-intent-result/wave-request.json
+dotnet $cli observe $take pose-intent-result/side-request.json
+dotnet $cli observe $take pose-intent-result/support-request.json
+dotnet $cli observe $take pose-intent-result/give-request.json
+~~~
+
+### 绑定与标定
+
+- revision 取当前工程修订，modelSha256 取所选角色的模型摘要。source 为 tracks 中该角色的 PMM 骨轨，point 为骨局部作用点。三元向量按 X、Y、Z 排列。vertices 可另给绑定模型的零基顶点编号检查镜头。采样使用当前求值结果。
+- target 指定位置目标，facing 独立指定朝向参照。两者各有 frame 和局部 point。frame 可用 world、camera、骨轨或附件存储号（例如 a8）。角色骨与附件须分别给出对应 PMX 或 X 文件的大写十六进制 sha256。摄像机原点在眼点，局部 +Z 为观察方向。targetFrame 和 facingFrame 保存世界原点和三根变换后的单位基，附件包含缩放。
+- axis 是作者给出的有向局部作用轴。facing.axis 给出参照坐标中的期望方向，省略时取作用点指向参照点的方向。两点重合时方向未知。cameraDegrees 仅表示作用轴和朝镜头方向的夹角，正交机位取反向平行光线。工具不会从距离、无符号法线或骨名猜掌心。
+- twistAxis 是作者在父骨坐标中给出的单位扭转轴，可输入非零向量归一化。按求值后的子骨世界矩阵乘父骨世界逆矩阵算相对旋转。bendDegrees 是该轴旋转前后的夹角，twistDegrees 将相对四元数向量部投影到该轴后取最短有符号扭转角，范围 (−180,180]。接近半转弯折时投影病态，扭转未知。无父骨绑定或缺标定时不从局部键补猜。
+- intent 是作者声明，省略时仅列出观测与复看提示。仅在已声明时可给 limits。position 为距离上限，facingDegrees、bendDegrees、absoluteTwistDegrees 为角度上限，travel、worldStepDegrees、jointStepDegrees 为相邻整数帧位移、世界转角、相对转角上限。clearRays 可声明需要检查画面阻挡。各数值限值均由请求指定。区间左闭右开，帧间量记在后帧，声明的硬切处断开。verifyFrames 另做独立跳帧复核。
+
+### 读图与复看
+
+anchorFraming 只投影局部作用点，不向骨内原点发射遮挡射线。view.points 只列作者指定的表面顶点，同角色其他表面和前景物体均可遮挡。显式要求 clearRays 时，checks.clearRays 在任一顶点被挡时为 false，全部射线畅通时为 true。未选顶点、射线未投或信息不足且无已知遮挡时为 null，报告 rays unknown。未声明时仅提示复看，不判限值。
+
+anchorFraming 与 view.points 的 margins 依次为距左、上、右、下边界的归一化距离。framing 只表示构图。visibility 与 hits 来自近裁剪面到目标点的有限射线，计入已发布模型、道具、单面、透明孔与缺失信息。画外不发射，缺场景信息时不能仅凭入框判定可见。射线畅通也不证明整片掌面可读。结合 cameraDegrees 和选中的多个掌面顶点复看。未验证连续时间、物理、最终渲染或表演效果。
+
+- 挥手对照第 16 至 20 帧。腕心不动，第 17、18 帧绕 Y 轴分别转正负 90 度。side 用同一帧改为作者声明的侧手方向。reverse 改为反向机位，occluded 增加前景挡板。mirror 和 other-axis 更换接收方向或局部标定轴。
+- 递物对照第 31 至 33 帧。道具随另一角色移动，接手腕心跟随目标，第 32 帧刻意改变方向。支撑对照第 4、5 帧，同时请求 contact 判断桌面距离。两帧作用点相同，局部作用轴朝向相反。uncalibrated 省略轴时距离证据仍在，正反未知。
