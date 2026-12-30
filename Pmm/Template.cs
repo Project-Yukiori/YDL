@@ -32,34 +32,81 @@ sealed class Template
         return doc;
     }
 
-    public Template(string path, int page, byte[]? data = null)
+    static string Local(string directory, string token) => ModelTexturePath.Resolve(directory, token)
+        ?? throw new InvalidDataException("asset path outside project");
+
+    readonly ExternalPmx? selection;
+    readonly Dictionary<(int Actor, string Token), string> externalTextures = new();
+    public Dictionary<int, string> ModelHashes { get; } = new();
+
+    public Template Rebuild(byte[] data) => new(FileName, Doc.AnsiCodePage, data, selection, Files);
+
+    public Template(string path, int page, byte[]? data = null, ExternalPmx? selection = null,
+        Dictionary<string, string>? expected = null)
     {
         FileName = Path.GetFullPath(path);
         AssetPathSafety.RejectReparsePoints(FileName);
         Bytes = data ?? File.ReadAllBytes(FileName);
         Doc = Parse(Bytes, page);
         string folder = Path.GetDirectoryName(FileName)!;
-        string TrackFile(string directory, string token)
+        this.selection = selection;
+        selection?.Validate(Doc, folder);
+
+        string Digest(string key, Stream stream)
         {
-            string full = ModelTexturePath.Resolve(directory, token) ?? throw new InvalidDataException("asset path outside project");
-            AssetPathSafety.RejectReparsePoints(full);
-            Require(File.Exists(full), "missing dependency " + Path.GetFileName(full));
-            string local = Path.GetRelativePath(folder, full);
-            if (!Files.ContainsKey(local))
-            {
-                using var asset = File.OpenRead(full);
-                Files.Add(local, Convert.ToHexString(SHA256.HashData(asset)));
-            }
-            return full;
+            string hash = Convert.ToHexString(SHA256.HashData(stream));
+            Require(!Files.TryGetValue(key, out var prior) || prior == hash, "conflicting dependency");
+            Require(expected == null || expected.GetValueOrDefault(key) == hash, "changed dependency");
+            Files[key] = hash;
+            return hash;
         }
-        foreach (var m in Doc.Models)
+
+        void TrackFile(string full, string key)
         {
-            var asset = TrackFile(folder, m.Path.Value);
+            AssetPathSafety.RejectReparsePoints(full);
+            Require(File.Exists(full), "missing dependency " + key);
+            using var asset = File.OpenRead(full);
+            Digest(key, asset);
+        }
+
+        void TrackLocal(string token)
+        {
+            var full = Local(folder, token);
+            TrackFile(full, Path.GetRelativePath(folder, full));
+        }
+
+        (PmxModel, string) LoadModel(PmmModel m)
+        {
+            string key = ExternalPmx.Key(m.Index);
+            var chosen = selection?.FileFor(m);
+            Require(chosen != null || expected?.ContainsKey(key) != true, "explicit PMX selection required");
+            var asset = chosen ?? Local(folder, m.Path.Value);
+            AssetPathSafety.RejectReparsePoints(asset);
+            Require(File.Exists(asset), "missing dependency " + (chosen == null ? Path.GetFileName(asset) : key));
+            // Legacy projects keep relative keys. Project the old names without opening the original paths.
+            bool opaque = chosen != null && (expected == null || expected.ContainsKey(key));
+            string logical = opaque ? key : Path.GetRelativePath(folder, chosen == null ? asset : Local(folder, m.Path.Value));
             Require(Path.GetExtension(asset).Equals(".pmx", StringComparison.OrdinalIgnoreCase), "requires PMX model");
             using var stream = File.OpenRead(asset);
+            ModelHashes.Add(m.Index, Digest(logical, stream));
+            stream.Position = 0;
             var model = PmxReader.Read(stream);
+            string directory = Path.GetDirectoryName(asset)!;
+            int slot = 0;
             foreach (string token in PmxOriginalStyleAdapter.RequestedTextures(model))
-                TrackFile(Path.GetDirectoryName(asset)!, token);
+            {
+                string texture = chosen == null ? Local(directory, token) : ExternalPmx.Texture(directory, token);
+                string textureKey = opaque ? $"{key}/{slot++}" : Path.Combine(
+                    Path.GetDirectoryName(logical)!, Path.GetRelativePath(directory, texture));
+                TrackFile(texture, textureKey);
+                if (chosen != null) externalTextures[(m.Index, token)] = Files[textureKey];
+            }
+            return (model, asset);
+        }
+
+        foreach (var m in Doc.Models)
+        {
+            var (model, asset) = LoadModel(m);
             Bind(m.Index, "b", m.BoneNames, model.Bones.Select(b => b.Name));
             Bind(m.Index, "f", m.MorphNames, model.Morphs.Select(f => f.Name));
             Models.Add(m.Index, (model, asset));
@@ -69,9 +116,11 @@ sealed class Template
                 Add($"m{m.Index}/f{group.Key}", group.Select(x => x.Key));
         }
         Add("camera", Doc.Camera.Keyframes.Prepend(Doc.Camera.InitialKeyframe));
-        foreach (var accessory in Doc.Accessories) TrackFile(folder, accessory.Path.Value);
+        foreach (var accessory in Doc.Accessories) TrackLocal(accessory.Path.Value);
         foreach (var media in new[] { Doc.Settings.AudioPath, Doc.Settings.VideoPath, Doc.Settings.ImagePath })
-            if (media.Value.Length != 0) TrackFile(folder, media.Value);
+            if (media.Value.Length != 0) TrackLocal(media.Value);
+        if (expected != null)
+            Require(Files.Count == expected.Count, "changed dependency");
     }
 
     public record Binding(string Id, string Name, int PmxIndex, string PmxName);
@@ -119,6 +168,7 @@ sealed class Template
     public object Inspect() => new
     {
         Doc.Version,
+        externalNotice = selection == null ? null : ExternalPmx.Notice,
         Doc.AnsiCodePage,
         sha256 = Hash(Bytes),
         dependencies = Files,
@@ -160,7 +210,14 @@ sealed class Template
         {
             var (model, path) = Models[m.Index];
             entries.Add(new(m, path, model, PmmMotionAdapter.Convert(m, model), PmmMotionAdapter.ConvertSavedPose(m, model)));
-            var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model, n => Raster.Texture(Path.GetDirectoryName(path)!, n));
+            string directory = Path.GetDirectoryName(path)!;
+            var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model, token =>
+            {
+                if (selection?.FileFor(m) == null) return Raster.Texture(directory, token);
+                if (!externalTextures.TryGetValue((m.Index, token), out var digest))
+                    throw new InvalidDataException("untracked external texture");
+                return Raster.Texture(directory, token, digest);
+            });
             var options = new OriginalOutlineOptions(new(0, 0, 0, 1), Matrix4x4.Identity, new(0, 15, -24), 35, 1);
             rest.Add(m.Index, new(surface, outline, options, materials: PmxOriginalFrameAdapter.FromMaterials(model)));
         }

@@ -66,6 +66,8 @@ jobs:
         run: python -B sample/layers.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll layers-result
       - name: Exercise bounded corrections, safety stops and same-frame CPU reviews
         run: python -B sample/feedback.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result
+      - name: Verify explicit PMX selection, relocation and native copy
+        run: python -B sample/relink.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll relink-result
       - name: Check local MCP stdio, scoped feedback and explicitly approved copy
         run: python -B sample/bridge.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result bridge-result
       - name: Check native PMM sparse insert, delete, resampling and replay

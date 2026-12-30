@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Security.Cryptography;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Yukiori.Application;
@@ -9,11 +10,16 @@ static class Raster
 {
     public const int Width = 800, Height = 600;
 
-    public static SceneTexture Texture(string root, string name)
+    public static SceneTexture Texture(string root, string name, string? expected = null)
     {
         string path = ModelTexturePath.Resolve(root, name) ?? throw new InvalidDataException("nonlocal texture");
         AssetPathSafety.RejectReparsePoints(path);
         using var file = File.OpenRead(path);
+        if (expected != null)
+        {
+            Template.Require(Convert.ToHexString(SHA256.HashData(file)) == expected, "changed dependency");
+            file.Position = 0;
+        }
         Span<byte> header = stackalloc byte[18];
         file.ReadExactly(header);
         if (header[1] == 0 && header[2] == 2 && header[16] == 32 && header[17] == 8)
