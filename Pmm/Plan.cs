@@ -130,7 +130,7 @@ static class Plan
     }
 
     internal static string Channel(string action) =>
-        action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" ? "turnZ" : action;
+        action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" or "localQuaternion" ? "turnZ" : action;
 
     internal static bool IsCurve(string action) => action is "curveX" or "easeDistance" or "easeX" or "easeY" or "easeZ";
 
@@ -181,6 +181,7 @@ static class Plan
         Require(edits.Length > 0, "empty plan");
         var result = t.Bytes.ToArray();
         var report = new List<object>();
+        var arcs = new List<(PmmBoneKeyframe Left, PmmBoneKeyframe Right)>();
         var seen = new HashSet<(string, int, string)>();
         // A group delay is simultaneous. Audit both neighbourhoods, without transient collisions.
         var destinations = new Dictionary<(string, int), int>();
@@ -214,13 +215,21 @@ static class Plan
             foreach (var g in scope.Locks)
                 Require(g.Track != e.Track || start >= g.End || end <= g.Start && key.Frame<g.Start, "manual lock " + g.Track + " affected by frame " + e.Frame);
             var v = e.Values;
-            Require(v.Length == (IsCurve(e.Action) ? 4 : 1), "invalid arity");
+            Require(v.Length == (IsCurve(e.Action) || e.Action == "localQuaternion" ? 4 : 1), "invalid arity");
             int offset = checked((int)key.Offset);
             byte[] bytes;
             object before;
+            object after = v;
             // Additional PMM 0002 records have a 16-byte linked-key header.
             switch (key, e.Action)
             {
+                case (PmmBoneKeyframe b, "localQuaternion"):
+                    var target = LocalRotation.Target(t, scope.Actor, e.Track, b.Rotation, v);
+                    arcs.Add(((PmmBoneKeyframe)keys[i - 1], b));
+                    arcs.Add((b, (PmmBoneKeyframe)keys[i + 1]));
+                    before = LocalRotation.Components(b.Rotation);
+                    after = LocalRotation.Components(target);
+                    offset += 44; bytes = Director.Bytes(target); break;
                 case (PmmBoneKeyframe b, "hingeX" or "hingeY" or "hingeZ"):
                     var hinge = Hinge.Axis(t, e.Track, e.Action[^1].ToString());
                     before = Hinge.Angle(b.Rotation, hinge);
@@ -254,9 +263,10 @@ static class Plan
             }
             Require(!bytes.AsSpan().SequenceEqual(result.AsSpan(offset, bytes.Length)), "unchanged edit");
             bytes.CopyTo(result, offset);
-            report.Add(new { e.Track, e.Frame, targetFrame = To(e.Track, e.Frame), e.Action, key.ObjectIndex, before, after = v, impact = new[] { start, end }, offset });
+            report.Add(new { e.Track, e.Frame, targetFrame = To(e.Track, e.Frame), e.Action, key.ObjectIndex, before, after, impact = new[] { start, end }, offset });
         }
         var updated = Parse(result, t.Doc.AnsiCodePage);
+        if (arcs.Count > 0) LocalRotation.CheckArcs(updated.Models.Single(m => m.Index == scope.Actor), arcs);
         foreach (var m in updated.Models)
             Yukiori.Application.PmmMotionAdapter.ResolveTracks(m.InitialMorphKeyframes, m.MorphKeyframes, m.MorphNames.Count, "morph");
         return (result, report);

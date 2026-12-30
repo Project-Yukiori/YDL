@@ -61,6 +61,11 @@ jobs:
         run: python -B sample/reopen.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll reopen-result
       - name: Verify VMD model and scene interchange against independent bytes
         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
+      - name: Verify VMD incoming curves by native offsets and playback
+        run: |
+          python -B sample/vmd_curves.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-curves-result
+          if ($LASTEXITCODE) { throw 'VMD curve checks failed' }
+          dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --vmd-curves vmd-curves-result/edited.vmd
       - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
       - name: Compare original and retimed PMM events, cut pairs and reopened pixels
@@ -105,5 +110,7 @@ jobs:
         run: python -B sample/relink.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll relink-result
       - name: Check local MCP stdio, scoped feedback and explicitly approved copy
         run: python -B sample/bridge.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result bridge-result
+      - name: Check explicit native local quaternion edits and parent-child playback
+        run: python -B sample/local_quaternion.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll quaternion-result
       - name: Check native PMM sparse insert, delete, resampling and replay
         run: python -B sample/keys.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll keys-result
