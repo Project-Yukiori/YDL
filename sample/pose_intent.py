@@ -39,10 +39,6 @@ def close(a,b):
 
 
 origin, x, y, front = [0,0,0],[1,0,0],[0,1,0],[0,0,-1]
-seed = out/"seed.pmm"
-cli("contact-sample",seed)
-tracks = cli("inspect",seed,932)["timing"]["tracks"]
-offset = {(t["track"],k["frame"]):k["offset"] for t in tracks for k in t["keys"]}
 panel = """xof 0303txt 0032
 Mesh Plane { 4; -2;.5;-2;, -2;.5;2;, 2;.5;2;, 2;.5;-2;; 2; 3;0,1,2;,3;0,2,3;; }
 """
@@ -58,7 +54,11 @@ def scene(name,rear=False,blocked=False):
     (folder/"white.bmp").write_bytes(bitmap((255,255,255)))
     (folder/"table.x").write_text(wall if blocked else panel,encoding="ascii")
     (folder/"grip.x").write_text(panel,encoding="ascii")
-    data = bytearray(seed.read_bytes())
+    take = folder/"scene.pmm"
+    cli("contact-sample",take)
+    tracks = cli("inspect",take,932)["timing"]["tracks"]
+    offset = {(t["track"],k["frame"]):k["offset"] for t in tracks for k in t["keys"]}
+    data = bytearray(take.read_bytes())
     def turn(actor,frame,axis,degrees):
         a = math.radians(degrees)/2
         pack_into("<4f",data,offset[f"m{actor}/b3",frame]+44,
@@ -72,7 +72,6 @@ def scene(name,rear=False,blocked=False):
     turn(19,32,y,90)
     if rear:
         pack_into("<f",data,offset["camera",0]+32,math.pi)
-    take = folder/"scene.pmm"
     take.write_bytes(data)
     book = folder/"take.ydlp"
     cli("import",take,932,save(name+"-scope",dict(actor=7,start=0,end=49,tracks=["m7/b3"],
