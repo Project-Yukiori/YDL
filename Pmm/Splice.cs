@@ -24,19 +24,7 @@ static class Splice
     static int Validate(Template t)
     {
         Require(t.Doc.Settings.ModelSelections.Count==0,"unsupported selection trailer");
-        var tracks=Clock.Tracks(t);
-        foreach (var (id,keys) in tracks)
-        {
-            Require(keys[0].Frame==0,"initial frame "+id);
-            for (int i=0;i<keys.Length;i++)
-            {
-                var k=keys[i];
-                // The PMM reader validates root previous ids but never follows them.
-                Require((i==0 || keys[i-1].Frame<k.Frame && k.PreviousIndex==keys[i-1].ObjectIndex) &&
-                    k.NextIndex==(i+1==keys.Length ? 0 : keys[i+1].ObjectIndex),"broken splice chain "+id);
-            }
-        }
-        return Clock.Last(t.Doc,tracks);
+        return Clock.ValidateLinks(t);
     }
 
     // Compare logical ranges at their new offsets. Only the actor end marker and edited tables may differ.

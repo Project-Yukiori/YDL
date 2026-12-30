@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False,support=None):
+def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False,support=None,detach=False):
     order=[0,5,1,2,3,4] if retarget else list(range(9))
     def height(bone,y):
         if not retarget or bone not in (2,3,4):
@@ -78,7 +78,7 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
         bones.append(("Foot",-.5,0,1 if support=="slip" else 0))
     if handoff:
         bones.append(("Locator",0,0,-1))
-    data+=integer(len(bones)+int(timing))
+    data+=integer(len(bones)+int(timing or detach))
     for i in order[:len(bones)]:
         name,x,y,parent=bones[i]
         local=retarget and i in (2,3)
@@ -89,10 +89,10 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
         if retarget=="tilted" and i==3:
             x+=.1
         data+=text(name)+text("")+pack("<3fbiH3f",x,height(i,y),0,order.index(parent) if parent>=0 else -1,0,
-                                       26+2048 if local else 26,0,-1,0)
+                                       30 if detach and i==3 else 26+2048 if local else 26,0,-1,0)
         if local:
             data+=pack("<6f",1,0,0,*((0,1,0) if retarget=="axis" else (0,0,-1)))
-    if timing:
+    if timing or detach:
         data+=text("WristIK")+text("")+pack("<3fbiH3f",-1.205,10.1,0,0,1,62,0,-1,0)
         data+=pack("<bifibB",3,8,.25,1,2,0)
     data+=integer(4 if continuity else 2 if timing else 1)+text("笑い")+text("")+pack("<BBi",3,1,4)
