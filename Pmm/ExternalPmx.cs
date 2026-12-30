@@ -26,8 +26,8 @@ sealed class ExternalPmx
                 "invalid or duplicate external PMX actor");
             args = args[4..];
         }
-        Require(args is ["assets" or "inspect" or "import" or "info" or "diagnose" or "observe" or "blend" or "advise" or
-            "retime-preview" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
+        Require(args is ["assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
+            "retime-preview" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "impact" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
         if (args is ["advise", _, _, var proposal]) Workspace.SameFolder(args[1], proposal, ".json");
         if (args is ["compare" or "retime-compare", _, _, _, var output, _])
             Require(Path.GetDirectoryName(Path.GetFullPath(output)) == Path.GetDirectoryName(Path.GetFullPath(args[1])),
@@ -35,7 +35,8 @@ sealed class ExternalPmx
         return result;
     }
 
-    static string Record(PmmModel m) => Hash([m.Index, .. m.Path.RawBytes]);
+    internal static string Record(byte index, PmmString path) => Hash([index, .. path.RawBytes]);
+    internal static string Record(PmmModel m) => Record(m.Index, m.Path);
     public string? FileFor(PmmModel m) => selected.TryGetValue(m.Index, out var choice) ? choice.File : null;
     public static string Key(int actor) => $":pmx/{actor}";
 
@@ -66,17 +67,27 @@ sealed class ExternalPmx
         return File.Exists(path) ? "present" : "missing";
     }
 
-    static object Candidate(string? file, bool external)
+    internal static (string Status, string? Hash, PmxModel? Model) ReadCandidate(string? file)
     {
         string status = Status(file);
-        if (file == null || status != "present") return new { status };
-        if (!Path.GetExtension(file).Equals(".pmx", StringComparison.OrdinalIgnoreCase)) return new { status = "requires PMX" };
+        if (file == null || status != "present") return (status, null, null);
+        if (!Path.GetExtension(file).Equals(".pmx", StringComparison.OrdinalIgnoreCase)) return ("requires PMX", null, null);
         try
         {
             using var stream = File.OpenRead(file);
             var sha256 = Convert.ToHexString(SHA256.HashData(stream));
             stream.Position = 0;
-            var pmx = PmxReader.Read(stream);
+            return (status, sha256, PmxReader.Read(stream));
+        }
+        catch (Exception) { return ("invalid or unreadable PMX", null, null); }
+    }
+
+    static object Candidate(string? file, bool external)
+    {
+        var (status, sha256, pmx) = ReadCandidate(file);
+        if (file == null || pmx == null) return new { status };
+        try
+        {
             var directory = Path.GetDirectoryName(file)!;
             var textures = PmxOriginalStyleAdapter.RequestedTextures(pmx).Select(token =>
             {
@@ -91,7 +102,7 @@ sealed class ExternalPmx
     }
 
     // Missing parts do not stop preflight. Never search for alternatives.
-    public static object Inventory(string input, int page, ExternalPmx? selection)
+    internal static (PmmDocument Doc, string Folder) OpenTemplate(string input, int page, ExternalPmx? selection)
     {
         var path = Path.GetFullPath(input);
         Require(Path.GetExtension(path).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
@@ -99,6 +110,12 @@ sealed class ExternalPmx
         var folder = Path.GetDirectoryName(path)!;
         var doc = Parse(File.ReadAllBytes(path), page);
         selection?.Validate(doc, folder);
+        return (doc, folder);
+    }
+
+    public static object Inventory(string input, int page, ExternalPmx? selection)
+    {
+        var (doc, folder) = OpenTemplate(input, page, selection);
         var actors = doc.Models.Select(m =>
         {
             string? chosen = selection?.FileFor(m);

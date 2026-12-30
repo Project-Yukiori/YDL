@@ -19,6 +19,7 @@ __pycache__/
 /retime-cut-result/
 /retime-pmx-result/
 /motion-return-result/
+/legacy-inspect-result/
 /blend-result/
 /observe-result/
 /pose-intent-result/
@@ -32,12 +33,15 @@ __pycache__/
 /detach-result/
 /grip-result/
 /retarget-result/
+/seam-result/
 /layers-result/
 /feedback-result/
 /bridge-result/
 /quaternion-result/
 /keys-result/
+/bindings-result/
 /relink-result/
 /vmd-curves-result/
 /capacity-result/
 /motion-copy-result/
+/patch-impact-result/

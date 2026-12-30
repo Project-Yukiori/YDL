@@ -6,7 +6,7 @@ using static Workspace;
 if (args is ["mcp",..]) return McpServer.Run(args[1..]);
 if (args is ["feedback",..]) return FeedbackCli.Run(args[1..]);
 
-bool external = args is ["--pmx" or "assets", ..];
+bool external = args is ["--pmx" or "assets" or "bindings" or "legacy-inspect", ..];
 try
 {
     var selection = ExternalPmx.Read(ref args);
@@ -88,6 +88,9 @@ try
         case ["rhythm-sample", var target, var version]:
             Publish(target, RhythmFixture.Create(version));
             break;
+        case ["impact-sample", var output]:
+            Publish(output, Fixture.Impact());
+            break;
         case ["feedback-sample", var output]:
             Publish(output, Fixture.Create(support:true));
             break;
@@ -96,6 +99,13 @@ try
             break;
         case ["sample", var output]:
             Publish(output, Fixture.Create());
+            break;
+        case ["legacy-inspect", _, _]:
+        case ["legacy-inspect", _, _, _]:
+            Print(LegacyInspect.Read(args[1], int.Parse(args[2]), args.Length == 4 ? args[3] : null));
+            break;
+        case ["bindings", var input, var page]:
+            Print(BindingAudit.Report(input, int.Parse(page), selection));
             break;
         case ["assets", var input, var page]:
             Print(ExternalPmx.Inventory(input, int.Parse(page), selection));
@@ -138,6 +148,9 @@ try
                 clips = opened.Book.History.Where(s=>s.Clip!=null).Select(s=>new { digest=s.Clip!.Clip,s.Clip.Source })
             });
             break;
+        case ["seam", var project, var requestPath]:
+            Print(CurveSeam.Review(project, Load<SeamRequest>(requestPath), selection));
+            break;
         case ["diagnose", var project]:
             var session = Open(project, selection);
             Print(new { session.Revision, session.Scope, tracks = Plan.Diagnose(session.Current, session.Scope), info = session.Current.Inspect() });
@@ -163,6 +176,7 @@ try
             }
             Print(new { timing.Revision, token = approval, pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes), result.Scope, result.Report });
             break;
+        case ["impact", _, _, _]:
         case ["preview", _, _]:
         case ["apply", _, _, _, _]:
         case ["compare", _, _, _, _, _]:
@@ -171,6 +185,13 @@ try
             var (data, changes) = Plan.Apply(loaded.Current, loaded.Scope, edits);
             var next = loaded.Book with { History = [.. loaded.Book.History, new Step(edits, null)] };
             string token = Hash(Encode(next));
+            if (args[0] == "impact")
+            {
+                var impact = PatchImpact.Read(loaded.Current, loaded.Scope, data, Load<ImpactRequest>(args[3]));
+                Print(new { loaded.Revision, loaded.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes),
+                    pmOut = Hash(data), impact });
+                break;
+            }
             if (args[0] != "preview")
             {
                 Require(token == args[3], "stale preview");
@@ -194,9 +215,15 @@ try
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
             Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
             break;
-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json | vmd-copy project request.json token --accept-loss new.vmd | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json | vmd-copy project request.json token --accept-loss new.vmd | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
+}
+catch (Exception) when (args is ["impact", ..])
+{
+    // Do not expose file names or model binding details from a failed query.
+    Console.Error.WriteLine(JsonSerializer.Serialize(new { error = "invalid impact request, patch or project" }));
+    return 1;
 }
 catch (MotionCopy.Conflict ex)
 {

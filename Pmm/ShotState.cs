@@ -72,7 +72,7 @@ sealed class ShotState
             constant ? keys[a].Frame : null,constant && b<keys.Length-1 ? keys[b].Frame : null);
     }
 
-    static WorldPose World(Matrix4x4 m)
+    internal static WorldPose World(Matrix4x4 m)
     {
         Require(Matrix4x4.Decompose(m,out _,out var q,out var position),"invalid shot transform");
         q = Quaternion.Normalize(q);
