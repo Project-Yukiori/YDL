@@ -98,7 +98,7 @@ try
             Print(CameraSafety.Read(shot.Current, shot.Scope, shot.Revision, Load<CameraQuery>(requestPath)));
             break;
         case ["blend", var project, var requestPath]:
-            Blend.Run(project,requestPath);
+            Blend.Run(project,requestPath,selection);
             break;
         case ["observe", var project, var requestPath]:
             var observed = Open(project, selection);

@@ -73,9 +73,9 @@ static class Blend
         return new { visited,adjacent,tested=visited-adjacent,uncertain,combinedCrosses,permitted,evidence };
     }
 
-    public static void Run(string project,string path)
+    public static void Run(string project,string path,ExternalPmx? selection)
     {
-        var (_,scene,scope,revision)=Open(project);
+        var (_,scene,scope,revision)=Open(project,selection);
         var r=Load<BlendRequest>(path);
         Require(r.Revision==revision && r.Actor==scope.Actor && r.ModelSha256==ModelProfile.ModelHash(scene,r.Actor),
             "stale blend binding");

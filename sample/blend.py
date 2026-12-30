@@ -78,6 +78,7 @@ def geometry(vertices,materials,mouth):
 
 def cli(*args,error=None):
     p=subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
+    assert b"external-rig" not in p.stdout+p.stderr
     if error:
         assert p.returncode==1 and error in json.loads(p.stderr)["error"],(args,p.stderr[:600])
         return
@@ -274,3 +275,66 @@ try:
     probe("changed",dict(base,faces=lip),error="changed dependency")
 finally:
     asset.write_bytes(original)
+
+
+# Same authored bytes, two native actors, one command-scoped selection.
+library=(out/"external-rig").resolve()
+library.mkdir()
+external=library/"face.pmx"
+external.write_bytes(original)
+pixels=library/"white.bmp"
+pixels.write_bytes((out/"white.bmp").read_bytes())
+records={a["index"]:a["record"] for a in cli("assets",raw,932)["actors"]}
+bind=["--pmx",7,records[7],external,"--pmx",19,records[19],external]
+legacy=cli("blend",book,out/"lip.json")
+edit=save("old-edit",[dict(track="m7/f0",frame=432,action="weight",values=[.5])])
+approval=cli("preview",book,edit)
+bound=out/"bound.ydlp"
+cli(*bind,"import",raw,932,out/"scope.json",bound)
+info=cli(*bind,"info",bound)
+bound_request=dict(base,faces=lip,revision=info["revision"])
+bound_path=save("bound-request",bound_request)
+assert info["dependencies"][":pmx/7"]==base["modelSha256"]
+assert info["revision"]!=base["revision"]
+forged=save("forged-selection",dict(bound_request,pmx="face.pmx"))
+before=snapshot()
+library_before={p:p.read_bytes() for p in library.iterdir()}
+assert cli(*bind,"blend",book,out/"lip.json")==legacy
+report=cli(*bind,"blend",bound,bound_path)
+assert report==dict(legacy,revision=info["revision"],request=dict(legacy["request"],revision=info["revision"]))
+assert snapshot()==before
+ok("local, legacy reselected and externally imported blend results agree")
+
+cli("blend",bound,bound_path,error="explicit PMX")
+cli("blend",bound,forged,error="explicit PMX")
+cli(*bind,"blend",bound,forged,error="invalid project or request JSON")
+cli(*bind[:4],"blend",bound,bound_path,error="explicit PMX")
+cli("--pmx",7,records[19],external,"blend",bound,bound_path,error="stale PMM record")
+cli(*bind,"blend",bound,out/"lip.json",error="stale blend")
+for command in ("mcp","feedback","layers-preview"):
+    cli(*bind,command,bound,bound_path,error="not supported")
+assert snapshot()==before
+ok("no retained authority, swapped records, stale versions or delegated selection")
+
+for path,replacement in [(external,original.replace(b"Twin",b"TWIN")),(pixels,bitmap((1,2,3)))]:
+    try:
+        path.write_bytes(replacement)
+        cli(*bind,"blend",bound,bound_path,error="changed dependency")
+        cli(*bind,"apply",book,edit,approval["token"],out/"blocked.ydlp",error="changed dependency")
+    finally:
+        path.write_bytes(library_before[path])
+assert snapshot()==before and {p:p.read_bytes() for p in library.iterdir()}==library_before
+ok("model and texture changes invalidate both blend and existing preview")
+
+blocked=out/"blocked.ydlp"
+cli(*bind,"apply",bound,edit,approval["token"],blocked,error="stale preview")
+cli(*bind,"apply",book,edit,report["revision"],blocked,error="stale preview")
+assert not blocked.exists()
+assert cli(*bind,"preview",book,edit)==approval
+updated=out/"updated.ydlp"
+assert cli(*bind,"apply",book,edit,approval["token"],updated)==approval
+cli(*bind,"blend",updated,out/"lip.json",error="stale blend")
+assert all((out/n).read_bytes()==data for n,data in before.items())
+assert all(b"external-rig" not in data for data in snapshot().values())
+assert {p:p.read_bytes() for p in library.iterdir()}==library_before
+ok("old approval remains valid only on original revision and blend cannot authorize edits")

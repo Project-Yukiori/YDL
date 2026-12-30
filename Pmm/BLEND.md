@@ -11,6 +11,18 @@ dotnet $cli blend blend-result/scene.ydlp blend-result/region.json
 
 在 lip 例中，两项分别把同一块表面沿世界 Z 轴移动 −0.1875。单项都保持分离，合用时位移为 −0.375，两面内部出现交线。查看 `frames[0].pairs.evidence[0]` 的四个状态和 `combined.from`、`combined.to`。对照 normal 例，微笑和张嘴分别拉动上下唇，组合后仍分离。prop 例使用绑在手腕上的可形变 PMX 部件。
 
+## 使用工程外的 PMX
+
+按[模型绑定说明](RELINK.md)核对角色编号和原生路径记录指纹，准备本次命令的 `$bind`。对外部工程，使用同一组前缀分别取得当前版本、模型摘要与轨道编号。以下命令中的 query.json 和 request.json 分别使用 observe 和 blend 的请求格式。
+
+~~~powershell
+dotnet $cli @bind info scene/take.ydlp
+dotnet $cli @bind observe scene/take.ydlp scene/query.json
+dotnet $cli @bind blend scene/take.ydlp scene/request.json
+~~~
+
+取 info 的 revision、scope.actor 和 observe 的 profile.modelSha256。每次调用都要重选，不能把路径或授权写入请求、脚本或 MCP。旧工程也能使用相同内容的显式绑定。只读检查不刷新编辑预览令牌，原有令牌仍绑定原版本与编辑内容。模型、贴图或版本变化时请重新核对。
+
 ## 换用自己的选区
 
 - 从 `feedback summary` 的 `data` 取当前 `revision`、`actor` 和 `modelSha256`。参考 [observe](OBSERVE.md) 的 `profile.morphs[].binding`，把至少两个不同的选区内 Position 表情填入 `weights`。每项给出 `track`、`pmxIndex` 和大于 0 且不超过 1 的 `weight`。索引从 0 起。指定选区内整数帧窗 `[start,end)`。
