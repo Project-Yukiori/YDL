@@ -165,7 +165,7 @@ static class Plan
         var required = new List<Edit>();
         Require(goals.All(e=>e.Action=="x"),"expected translation goals");
         var data = Compile(scene,scope,goals,required).Data;
-        var stage = required.Count==0 ? scene : new Template(scene.FileName,scene.Doc.AnsiCodePage,data);
+        var stage = required.Count==0 ? scene : scene.Rebuild(data);
         return (stage,required);
     }
 

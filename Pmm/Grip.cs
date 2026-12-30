@@ -99,7 +99,7 @@ static class Grip
                 after=Describe(changed),k.Scale,k.ShadowEnabled,k.OpacityAndVisibility,
                 interpolationStart=k.Frame-1,interpolationEnd=k==keys[^1] ? Math.Min(last,r.End) : k.Frame+1 });
         }
-        var scene=new Template(t.FileName,t.Doc.AnsiCodePage,bytes);
+        var scene=t.Rebuild(bytes);
         var evidence=GripAudit.Check(t,scene,r,last);
         return (scene,new { changes,hold=new[]{r.Frames[0],r.End},interpolationStart=r.Frames[0]-1,
             interpolationEnd=Math.Min(last,r.End),evidence });

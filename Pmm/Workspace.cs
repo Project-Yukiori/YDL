@@ -56,17 +56,16 @@ static class Workspace
         Publish(output, Encode(book));
     }
 
-    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path)
+    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path, ExternalPmx? selection = null)
     {
         var book = Load<Book>(path);
-        Require(book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
+        Require(book.Files != null && book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
             && book.TemplateName.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase), "invalid template reference");
         var file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, book.TemplateName);
         AssetPathSafety.RejectReparsePoints(file);
         Require(File.Exists(file), "missing template " + book.TemplateName + ". Move the original PMM and dependencies with this YDL-PMM/1 file");
-        var current = new Template(file, book.Page);
+        var current = new Template(file, book.Page, selection: selection, expected: book.Files);
         Require(Hash(current.Bytes) == book.Original, "changed template");
-        Require(current.Files.Count == book.Files.Count && book.Files.All(kv => current.Files.GetValueOrDefault(kv.Key) == kv.Value), "changed dependency");
         Plan.Validate(current, book.Scope);
         var scope = book.Scope;
         for (int i=0;i<book.History.Length;i++)
@@ -91,7 +90,7 @@ static class Workspace
                 current = result.Updated;
                 scope = result.Scope;
             }
-            else current = new Template(file, book.Page, Plan.Apply(current, scope, step.Edits!).Data);
+            else current = current.Rebuild(Plan.Apply(current, scope, step.Edits!).Data);
         }
         return (book, current, scope, Hash(Encode(book)));
     }

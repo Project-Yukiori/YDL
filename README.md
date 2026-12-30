@@ -41,9 +41,9 @@
 | 格式 | 从仓库根目录执行 | 搬迁范围 |
 |---|---|---|
 | YDLP1 内嵌包 | `dotnet bin/Release/net10.0/Ydl.dll info result/after.ydlp` | 单包包含资源，重开可用新的 .ydl 脚本继续编辑。若需撤销，另带前版及原脚本 |
-| YDL-PMM/1 外部引用 | `dotnet Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll info pmm-result/take.ydlp` | 保留工程、原始 PMM 和清单所列全部依赖的相对位置。已应用的操作随工程保存 |
+| YDL-PMM/1 外部引用 | `dotnet Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll info pmm-result/take.ydlp` | 保留工程、原始 PMM 和项目内依赖的相对位置。外部模型需重新指定。已应用的操作随工程保存 |
 
-两入口都先验证完整性。外部引用缺模板、贴图或文件摘要改变时拒绝使用，不搜索其他目录。原始 PMM 的资源清单可用 [inspect](Pmm/README.md) 读取。两个入口都构建后，可运行下列 [跨入口检查](sample/reopen.py)，使用空闲的输出目录。
+两入口都先验证完整性。外部引用缺模板、贴图或文件摘要改变时拒绝使用，不搜索其他目录。原始 PMM 的资源清单可用 [inspect](Pmm/README.md) 读取。模型缺失时用 [assets 和 --pmx](Pmm/RELINK.md) 排查并显式重绑定。两个入口都构建后，可运行下列 [跨入口检查](sample/reopen.py)，使用空闲的输出目录。
 
 ```powershell
 python -B sample/reopen.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll reopen-result
