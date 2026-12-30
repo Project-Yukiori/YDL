@@ -7,6 +7,7 @@ sealed class SplicePartition
 {
     readonly PmmKeyframe[] rows;
     readonly Dictionary<int,(int Prev,int Next)> links=new();
+    readonly Dictionary<int,PmmBoneKeyframe> replaced=new();
     readonly int initial;
     readonly bool bones;
     public int Start { get; }
@@ -15,6 +16,9 @@ sealed class SplicePartition
     public object Report { get; }
 
     public SplicePartition(Template source,PmmModel model,bool bone,SpliceChange[] edits)
+        : this(source,model,bone,edits.Select(e=>(e.Before,e.After)).ToArray()) { }
+
+    internal SplicePartition(Template source,PmmModel model,bool bone,(PmmKeyframe[] Before,PmmKeyframe[] After)[] edits)
     {
         bones=bone;
         var old=Records(model);
@@ -27,29 +31,51 @@ sealed class SplicePartition
             : model.InitialModelKeyframe.Offset;
         Require(End==boundary && BinaryPrimitives.ReadInt32LittleEndian(source.Bytes.AsSpan(countAt))==old.Length-initial,
             "unknown splice partition layout");
-        var removed=new HashSet<PmmKeyframe>();
+        var deletedIds=new HashSet<int>();
         var added=new List<PmmKeyframe>();
         int max=old.Max(k=>k.ObjectIndex);
-        foreach (var edit in edits)
+        foreach (var (before,after) in edits)
         {
-            removed.UnionWith(edit.Before.Except(edit.After));
-            foreach (var k in edit.After.Where(k=>k.ObjectIndex<0))
+            var beforeById=before.ToDictionary(k=>k.ObjectIndex);
+            var afterIds=after.Where(k=>k.ObjectIndex>=0).Select(k=>k.ObjectIndex).ToHashSet();
+            foreach (var k in before)
+                if (!afterIds.Contains(k.ObjectIndex)) deletedIds.Add(k.ObjectIndex);
+            foreach (var k in after)
             {
-                k.ObjectIndex=checked(++max);
-                added.Add(k);
+                if (k.ObjectIndex<0)
+                {
+                    Require(k.Offset==0,"new key has source offset");
+                    k.ObjectIndex=checked(++max);
+                    added.Add(k);
+                    continue;
+                }
+                Require(beforeById.TryGetValue(k.ObjectIndex,out var prevKey),"unknown retained key");
+                if (!ReferenceEquals(k,prevKey))
+                {
+                    if (!bone || k is not PmmBoneKeyframe nextBone || prevKey is not PmmBoneKeyframe prevBone)
+                        throw new InvalidDataException("unexpected key replacement");
+                    Require(nextBone.RecordIndex>=initial && nextBone.Offset==prevBone.Offset &&
+                        nextBone.RecordIndex==prevBone.RecordIndex && nextBone.Frame==prevBone.Frame &&
+                        nextBone.Translation==prevBone.Translation && nextBone.Rotation==prevBone.Rotation &&
+                        nextBone.PhysicsDisabled==prevBone.PhysicsDisabled && nextBone.Selected==prevBone.Selected,
+                        "retained key fields changed");
+                    Require(nextBone.Interpolation.Count==16 && nextBone.Interpolation.All(b=>b<=127),
+                        "invalid interpolation");
+                    replaced.Add(nextBone.ObjectIndex,nextBone);
+                }
             }
-            for (int i=0;i<edit.After.Length;i++)
+            for (int i=0;i<after.Length;i++)
             {
-                var lane=edit.After;
-                links.Add(lane[i].ObjectIndex,(i==0 ? lane[i].PreviousIndex : lane[i-1].ObjectIndex,
-                    i+1==lane.Length ? 0 : lane[i+1].ObjectIndex));
+                links.Add(after[i].ObjectIndex,(i==0 ? after[i].PreviousIndex : after[i-1].ObjectIndex,
+                    i+1==after.Length ? 0 : after[i+1].ObjectIndex));
             }
         }
         // Root previous fields are preserved verbatim, including those on untouched lanes.
-        var deletedIds=removed.Select(k=>k.ObjectIndex).ToHashSet();
         Require(!old.Take(initial).Any(k=>deletedIds.Contains(k.PreviousIndex)),
             "splice would orphan initial previous id");
-        rows=old.Where(k=>!removed.Contains(k)).Concat(added).ToArray();
+        rows=old.Where(k=>!deletedIds.Contains(k.ObjectIndex))
+            .Select(k=>replaced.TryGetValue(k.ObjectIndex,out var r) ? (PmmKeyframe)r : k)
+            .Concat(added).ToArray();
         byte[] data=new byte[checked(End-Start+(rows.Length-old.Length)*size)];
         using var writer=new BinaryWriter(new MemoryStream(data));
         for (int i=0;i<rows.Length;i++)
@@ -70,15 +96,20 @@ sealed class SplicePartition
             int link=pos+(extra ? 8 : 4);
             if (extra) BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(link),pair.Prev);
             BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(link+4),pair.Next);
+            if (replaced.TryGetValue(k.ObjectIndex,out var updatedBone))
+            {
+                Require(extra,"cannot update initial key interpolation");
+                for (int b=0;b<16;b++) data[pos+16+b]=updatedBone.Interpolation[b];
+            }
         }
         if (rows.Length==initial) writer.Write(0);
         Require(writer.BaseStream.Position==data.Length,"splice length mismatch");
         Data=data;
-        var ordinals=rows.Select((k,i)=>(k,i)).ToDictionary(p=>p.k,p=>p.i);
+        var ordinals=rows.Select((k,i)=>(k.ObjectIndex,i)).ToDictionary(p=>p.ObjectIndex,p=>p.i);
         Report=new { partition=bone ? "bone" : "morph",initial,oldCount=old.Length,newCount=rows.Length,
             mapping=old.Concat(added).Select(k=>new { k.ObjectIndex,k.Frame,
                 from=k.Offset==0 ? (int?)null : k.RecordIndex,
-                to=ordinals.TryGetValue(k,out int n) ? (int?)n : null }) };
+                to=ordinals.TryGetValue(k.ObjectIndex,out int n) ? (int?)n : null }) };
     }
 
     PmmKeyframe[] Records(PmmModel model) => bones ?
@@ -101,8 +132,19 @@ sealed class SplicePartition
             if (k.Offset==0) continue;
             int header=i<initial ? 12 : 16;
             int payload=bones ? 46 : 5;
-            Require(source.AsSpan((int)k.Offset+header,payload).SequenceEqual(output.AsSpan((int)check.Offset+header,payload)),
-                "retained key payload changed");
+            if (replaced.TryGetValue(k.ObjectIndex,out var updatedBone))
+            {
+                Require(i>=initial && check is PmmBoneKeyframe actualBone &&
+                    actualBone.Interpolation.SequenceEqual(updatedBone.Interpolation),
+                    "updated interpolation mismatch");
+                Require(source.AsSpan((int)k.Offset+32,30).SequenceEqual(output.AsSpan((int)check.Offset+32,30)),
+                    "retained key payload changed");
+            }
+            else
+            {
+                Require(source.AsSpan((int)k.Offset+header,payload).SequenceEqual(output.AsSpan((int)check.Offset+header,payload)),
+                    "retained key payload changed");
+            }
         }
     }
 

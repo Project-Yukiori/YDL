@@ -13,7 +13,7 @@ static class Workspace
     };
     public static System.Text.Json.Nodes.JsonNode Schema<T>() =>
         System.Text.Json.Schema.JsonSchemaExporter.GetJsonSchemaAsNode(Json,typeof(T),new() { TreatNullObliviousAsNonNullable=true });
-    public static T Load<T>(string path)
+    public static T Load<T>(string path, string emptyMessage = "empty JSON input")
     {
         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));
         using var file = File.OpenRead(path);
@@ -25,7 +25,9 @@ static class Workspace
             file.Position = 0;
         }
         using var reader = new StreamReader(file);
-        return JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json)!;
+        var value = JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json);
+        if (value is null) throw new InvalidDataException(emptyMessage);
+        return value;
     }
     public static T Decode<T>(JsonElement element) => element.Deserialize<T>(Json)!;
     public static byte[] Encode(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
@@ -70,9 +72,11 @@ static class Workspace
         Require(Hash(current.Bytes) == book.Original, "changed template");
         Plan.Validate(current, book.Scope);
         var scope = book.Scope;
+        if (book.History == null) throw new InvalidDataException("invalid history");
         for (int i=0;i<book.History.Length;i++)
         {
             var step=book.History[i];
+            if (step==null) throw new InvalidDataException("invalid history step");
             if (step.Keys is {} splice)
             {
                 var prior=book with { History=book.History[..i] };
@@ -90,6 +94,18 @@ static class Workspace
                 var prior=book with { History=book.History[..i] };
                 current=Grip.Apply(current,scope,Hash(Encode(prior)),grip.Grip).Scene;
                 Require(Hash(current.Bytes)==grip.Output,"grip replay differs");
+            }
+            else if (step.Bake is {} bake)
+            {
+                if (bake.Bake==null || bake.Edits==null || bake.Edits.Length==0 ||
+                    bake.Edits.Any(e=>e==null || string.IsNullOrEmpty(e.Track) || string.IsNullOrEmpty(e.Action) || e.Values==null) ||
+                    string.IsNullOrEmpty(bake.Output))
+                    throw new InvalidDataException("invalid bake step");
+                var prior=book with { History=book.History[..i] };
+                var (baked,_,addedKeys)=Splice.Bake(current,scope,Hash(Encode(prior)),bake.Bake);
+                Require(addedKeys>0,"invalid bake step");
+                current=baked.Rebuild(Plan.Apply(baked,scope,bake.Edits).Data);
+                Require(Hash(current.Bytes)==bake.Output,"bake replay differs");
             }
             else if (step.Transfer is {} keys) current = keys.Apply(current,scope).Scene;
             else if (step.Timing is { } timing)

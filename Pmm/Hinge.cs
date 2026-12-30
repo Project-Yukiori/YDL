@@ -75,3 +75,210 @@ static class Hinge
         return angle;
     }
 }
+
+// Absolute factorized local Euler composition/decomposition for 2 or 3 orthogonal
+// cardinal axes on a single free bone: q = Q(u_{m-1}, a_{m-1}) * ... * Q(u_0, a_0).
+static class MultiAxis
+{
+    public const float HalfTurnDot = 1e-5f;
+
+    readonly record struct QuatD(double X, double Y, double Z, double W);
+
+    static QuatD AxisQuat(Vector3 axis, double degrees)
+    {
+        Require(double.IsFinite(degrees) && degrees is > -180 and < 180, "invalid hinge angle");
+        double half = degrees * Math.PI / 360.0;
+        double s = Math.Sin(half), c = Math.Cos(half);
+        return new(axis.X * s, axis.Y * s, axis.Z * s, c);
+    }
+
+    static QuatD Mul(QuatD a, QuatD b) => new(
+        a.W * b.X + a.X * b.W + a.Y * b.Z - a.Z * b.Y,
+        a.W * b.Y - a.X * b.Z + a.Y * b.W + a.Z * b.X,
+        a.W * b.Z + a.X * b.Y - a.Y * b.X + a.Z * b.W,
+        a.W * b.W - a.X * b.X - a.Y * b.Y - a.Z * b.Z);
+
+    static QuatD Conj(QuatD q) => new(-q.X, -q.Y, -q.Z, q.W);
+
+    static (double X, double Y, double Z) RotateDouble(QuatD q, Vector3 v)
+    {
+        var r = Mul(Mul(q, new(v.X, v.Y, v.Z, 0.0)), Conj(q));
+        return (r.X, r.Y, r.Z);
+    }
+
+    static double Dot((double X, double Y, double Z) a, Vector3 b) =>
+        a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+    static double Wrap180(double degrees)
+    {
+        double w = Math.IEEERemainder(degrees, 360.0);
+        if (w <= -180.0) w += 360.0;
+        if (w > 180.0) w -= 360.0;
+        return w;
+    }
+
+    static double ChordDistance(Quaternion a, Quaternion b)
+    {
+        double dx = (double)a.X - b.X, dy = (double)a.Y - b.Y, dz = (double)a.Z - b.Z, dw = (double)a.W - b.W;
+        double d1 = Math.Sqrt(dx * dx + dy * dy + dz * dz + dw * dw);
+        double sx = (double)a.X + b.X, sy = (double)a.Y + b.Y, sz = (double)a.Z + b.Z, sw = (double)a.W + b.W;
+        double d2 = Math.Sqrt(sx * sx + sy * sy + sz * sz + sw * sw);
+        return Math.Min(d1, d2);
+    }
+
+    static bool InLimits(double[] angles, JointLimit[] limits)
+    {
+        for (int i = 0; i < angles.Length; i++)
+            if (angles[i] < limits[i].Min || angles[i] > limits[i].Max) return false;
+        return true;
+    }
+
+    static double[] SnapEndpoints(Quaternion q, Vector3[] axes, double[] angles, JointLimit[]? limits)
+    {
+        if (limits == null) return angles;
+        var clamped = (double[])angles.Clone();
+        bool changed = false;
+        for (int i = 0; i < angles.Length; i++)
+        {
+            if (angles[i] < limits[i].Min && limits[i].Min - angles[i] <= 1e-4)
+            {
+                clamped[i] = limits[i].Min;
+                changed = true;
+            }
+            else if (angles[i] > limits[i].Max && angles[i] - limits[i].Max <= 1e-4)
+            {
+                clamped[i] = limits[i].Max;
+                changed = true;
+            }
+        }
+        if (!changed || !clamped.All(a => double.IsFinite(a) && a is > -180 and < 180)) return angles;
+        var recomposed = Compose(axes, clamped, q);
+        return ChordDistance(recomposed, q) <= 2e-6 ? clamped : angles;
+    }
+
+    static QuatD NormalizeInput(Quaternion q, bool strict)
+    {
+        Require(float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W),
+            "requires normalized multi-axis FK keys");
+        double lenSq = (double)q.X * q.X + (double)q.Y * q.Y + (double)q.Z * q.Z + (double)q.W * q.W;
+        Require(double.IsFinite(lenSq) && Math.Abs(lenSq - 1.0) < 1e-6, "requires normalized multi-axis FK keys");
+        if (strict) Require(Math.Abs(q.W) > HalfTurnDot, "requires normalized multi-axis FK keys");
+        double len = Math.Sqrt(lenSq);
+        return new(q.X / len, q.Y / len, q.Z / len, q.W / len);
+    }
+
+    public static Vector3[] Axes(Template scene, int actor, string track, string[] names)
+    {
+        Require(names.Length is 2 or 3, "invalid multi-axis group " + track);
+        var bone = scene.Models[actor].Model.Bones[scene.Bound(track).PmxIndex];
+        const PmxBoneFlags required = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl;
+        const PmxBoneFlags unsupported = PmxBoneFlags.FixedAxis | PmxBoneFlags.LocalAxis | PmxBoneFlags.Ik |
+            PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate | PmxBoneFlags.DeformOuterParent |
+            PmxBoneFlags.DeformAfterPhysics;
+        Require((bone.Flags & required) == required && (bone.Flags & unsupported) == 0,
+            "unsupported local rotation controls " + track);
+        var axes = new Vector3[names.Length];
+        for (int i = 0; i < names.Length; i++)
+        {
+            axes[i] = names[i] switch
+            {
+                "X" => Vector3.UnitX,
+                "Y" => Vector3.UnitY,
+                "Z" => Vector3.UnitZ,
+                _ => throw new InvalidDataException("unknown hinge axis")
+            };
+        }
+        return axes;
+    }
+
+    public static Quaternion Compose(Vector3[] axes, double[] degrees, Quaternion reference)
+    {
+        Require(axes.Length is 2 or 3 && degrees.Length == axes.Length, "invalid multi-axis composition");
+        var acc = new QuatD(0.0, 0.0, 0.0, 1.0);
+        for (int i = axes.Length - 1; i >= 0; i--)
+            acc = Mul(acc, AxisQuat(axes[i], degrees[i]));
+        double len = Math.Sqrt(acc.X * acc.X + acc.Y * acc.Y + acc.Z * acc.Z + acc.W * acc.W);
+        Require(double.IsFinite(len) && len > 0.0, "invalid multi-axis rotation");
+        var q = Quaternion.Normalize(new Quaternion((float)(acc.X / len), (float)(acc.Y / len), (float)(acc.Z / len), (float)(acc.W / len)));
+        if (Quaternion.Dot(reference, q) < 0f) q = -q;
+        return q;
+    }
+
+    static double[] Decode(Quaternion q, Vector3[] axes, JointLimit[]? limits, bool strict)
+    {
+        Require(axes.Length is 2 or 3, "invalid multi-axis decomposition");
+        var qd = NormalizeInput(q, strict);
+        double[] chosen;
+        if (axes.Length == 2)
+        {
+            var u0 = axes[0];
+            var u1 = axes[1];
+            var u2 = Vector3.Cross(u1, u0);
+            var v = (qd.X, qd.Y, qd.Z);
+            double q0 = Dot(v, u0), q1 = Dot(v, u1), q2 = Dot(v, u2), qw = qd.W;
+            if (strict)
+                Require(Math.Abs(qw * q2 - q0 * q1) <= 1e-4, "requires normalized multi-axis FK keys");
+            double t0 = Math.Atan2(2.0 * (qw * q0 + q1 * q2), qw * qw - q0 * q0 + q1 * q1 - q2 * q2) * 180.0 / Math.PI;
+            double t1 = Math.Atan2(2.0 * (qw * q1 + q0 * q2), qw * qw + q0 * q0 - q1 * q1 - q2 * q2) * 180.0 / Math.PI;
+            chosen = SnapEndpoints(q, axes, [t0, t1], limits);
+        }
+        else
+        {
+            double s = Vector3.Dot(Vector3.Cross(axes[0], axes[1]), axes[2]);
+            var r0 = RotateDouble(qd, axes[0]);
+            var r1 = RotateDouble(qd, axes[1]);
+            var r2 = RotateDouble(qd, axes[2]);
+            double r00 = Dot(r0, axes[0]), r01 = Dot(r0, axes[1]), r02 = Dot(r0, axes[2]);
+            double r12 = Dot(r1, axes[2]), r22 = Dot(r2, axes[2]);
+            double cos1 = Math.Sqrt(r00 * r00 + r01 * r01);
+            if (cos1 <= 1e-3) throw new SolveFailure("gimbal singularity", new { cos1 });
+            double t1 = Math.Atan2(-s * r02, cos1) * 180.0 / Math.PI;
+            double t2 = Math.Atan2(s * r01, r00) * 180.0 / Math.PI;
+            double t0 = Math.Atan2(s * r12, r22) * 180.0 / Math.PI;
+            chosen = SnapEndpoints(q, axes, [t0, t1, t2], limits);
+            if (limits != null && !InLimits(chosen, limits))
+            {
+                double[] alt = SnapEndpoints(q, axes, [Wrap180(t0 + 180.0), Wrap180(180.0 - t1), Wrap180(t2 + 180.0)], limits);
+                if (InLimits(alt, limits)) chosen = alt;
+            }
+        }
+        if (strict)
+        {
+            Require(chosen.All(a => double.IsFinite(a) && a is > -180 and < 180), "requires normalized multi-axis FK keys");
+            var recomposed = Compose(axes, chosen, q);
+            Require(ChordDistance(recomposed, q) <= 1e-4, "requires normalized multi-axis FK keys");
+        }
+        return chosen;
+    }
+
+    public static double[] Angles(Quaternion q, Vector3[] axes, JointLimit[]? limits = null) =>
+        Decode(q, axes, limits, strict: true);
+
+    public static double[] SampleAngles(Quaternion q, Vector3[] axes, JointLimit[]? limits = null) =>
+        Decode(q, axes, limits, strict: false);
+
+    public static Vector3[] WorldAxes(Matrix4x4 world, Quaternion storedQuat, Vector3[] axes, double[] origAngles)
+    {
+        var rotMat = world;
+        rotMat.Translation = Vector3.Zero;
+        var qWorld = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(rotMat));
+        var qOrig = Quaternion.Normalize(storedQuat);
+        var qWorldD = new QuatD(qWorld.X, qWorld.Y, qWorld.Z, qWorld.W);
+        var qOrigD = new QuatD(qOrig.X, qOrig.Y, qOrig.Z, qOrig.W);
+        var qParent = Mul(qWorldD, Conj(qOrigD));
+        double pLen = Math.Sqrt(qParent.X * qParent.X + qParent.Y * qParent.Y + qParent.Z * qParent.Z + qParent.W * qParent.W);
+        qParent = new(qParent.X / pLen, qParent.Y / pLen, qParent.Z / pLen, qParent.W / pLen);
+
+        var result = new Vector3[axes.Length];
+        for (int k = 0; k < axes.Length; k++)
+        {
+            var qAbove = new QuatD(0.0, 0.0, 0.0, 1.0);
+            for (int j = axes.Length - 1; j > k; j--)
+                qAbove = Mul(qAbove, AxisQuat(axes[j], origAngles[j]));
+            var frame = Mul(qParent, qAbove);
+            var w = RotateDouble(frame, axes[k]);
+            result[k] = Vector3.Normalize(new Vector3((float)w.X, (float)w.Y, (float)w.Z));
+        }
+        return result;
+    }
+}

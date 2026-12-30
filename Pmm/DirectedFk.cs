@@ -36,16 +36,8 @@ sealed class DirectedFk
 
     static Vector3 V(ContactPoint p) => new((float)p.X,(float)p.Y,(float)p.Z);
 
-    IEnumerable<Edit> Edits(int f, Candidate choice)
-    {
-        for (int i = 0; i < joints.Length; i++)
-        {
-            var joint = joints[i];
-            double angle = choice.Angles[i];
-            if (angle == joint.Angle(f) || joint.Keys[f].Rotation == Hinge.Rotation(joint.Axis,angle)) continue;
-            yield return new(joint.Limit.Track,f,"hinge"+joint.Limit.Axis,[angle]);
-        }
-    }
+    IEnumerable<Edit> Edits(int f, Candidate choice) =>
+        FkSolve.BuildEdits(joints, f, choice.Angles);
 
     public void Propose(PmmProjectPlayback playback, ContactFrame contact, FkSearch.Pivot[] pivots, List<object> trials)
     {
@@ -54,16 +46,28 @@ sealed class DirectedFk
         baseline.Add(m);
         if (m.Target == null || m.Desired == null || m.Axis == null || m.Target != contact.Target)
             throw new SolveFailure("unknown pose direction or conflicting contact reference",new { frame,m.Target,contactTarget = contact.Target,m.Desired });
+        double distanceLimit = Math.Min(request.MaxError, intent.Limits!.Position ?? request.MaxError);
+        double angleLimit = intent.Limits.FacingDegrees!.Value;
         var search = FkPoseSearch.Find(new(V(m.Anchor),V(m.Axis.Value)),
             new(V(contact.Target),V(m.Desired.Value)),pivots,
-            Math.Min(request.MaxError,intent.Limits!.Position ?? request.MaxError),
-            intent.Limits.FacingDegrees!.Value,request.Iterations);
+            distanceLimit, angleLimit, request.Iterations);
         var feasible = new List<Candidate>();
         var considered = new List<object>();
-        foreach (var choice in search.Choices)
+
+        void Evaluate(Candidate choice)
         {
-            var edits = Edits(frame,choice).ToArray();
-            var scene = edits.Length == 0 ? source : source.Rebuild(Plan.Apply(source,scope,edits).Data);
+            Edit[] edits;
+            Template scene;
+            try
+            {
+                edits = Edits(frame, choice).ToArray();
+                scene = edits.Length == 0 ? source : source.Rebuild(Plan.Apply(source, scope, edits).Data);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or SolveFailure)
+            {
+                considered.Add(new { choice, error = ex.Message, eligible = false });
+                return;
+            }
             using var p = scene.Playback(Observation.ForPlayback(scene.Doc),bonesOnly:true);
             p.Seek(frame);
             var reader = Bind(scene);
@@ -93,6 +97,25 @@ sealed class DirectedFk
                 measured.BendDegrees, hit.Range, protection, eligible = ok });
             if (ok) feasible.Add(choice);
         }
+
+        if (joints.Length <= 4)
+        {
+            foreach (var choice in search.Choices) Evaluate(choice);
+        }
+        else
+        {
+            bool PredictedFeasible(Candidate c) => c.Distance <= distanceLimit && c.Degrees <= angleLimit;
+            double ResidualScore(Candidate c) =>
+                (c.Distance / Math.Max(distanceLimit, 1e-6)) + (c.Degrees / Math.Max(angleLimit, 1e-6));
+            foreach (var choice in search.Choices.Where(PredictedFeasible)) Evaluate(choice);
+            if (feasible.Count == 0)
+                foreach (var choice in search.Choices.Where(c => !PredictedFeasible(c))
+                    .OrderBy(ResidualScore)
+                    .ThenBy(c => c.Distance)
+                    .ThenBy(c => c.Degrees)
+                    .Take(16))
+                    Evaluate(choice);
+        }
         trials.Add(new { frame, before = m.FacingDegrees, search.Tested, considered });
         if (feasible.Count == 0)
             throw new SolveFailure("no verified pose in bounded search",new { frame,trials });
@@ -101,13 +124,22 @@ sealed class DirectedFk
 
     public IEnumerable<Edit> Select(List<object> trials, PmmProjectPlayback playback)
     {
-        double[] Values(int f) => joints.Select(j => j.Angle(f)).ToArray();
+        double[] Values(int f)
+        {
+            var values = new double[joints.Length];
+            foreach (var g in FkSolve.Groups(joints))
+            {
+                var a = g.Angles(f);
+                for (int k = 0; k < g.JointIndices.Length; k++) values[g.JointIndices[k]] = a[k];
+            }
+            return values;
+        }
         var clip = new Lazy<MotionClip>(() => MmdBoneMotionAdapter.Convert(
             playback.Plan.Models.Single(m => m.Source.Index == request.Actor).Motion));
         double[]? before = request.Start > 0
-            ? joints.Select(j => FkAudit.Neighbor(source, j, request.Start - 1, clip)).ToArray() : null;
+            ? FkAudit.Neighbors(source, joints, request.Start - 1, clip) : null;
         double[]? after = request.End <= playback.DurationFrames
-            ? joints.Select(j => FkAudit.Neighbor(source, j, request.End, clip)).ToArray() : null;
+            ? FkAudit.Neighbors(source, joints, request.End, clip) : null;
         var selected = FkPosePath.Select(rows.ToArray(), Values(request.Start), Values(request.End - 1),
             request.MaxStep, request.MaxAcceleration, before, after);
         if (selected == null)

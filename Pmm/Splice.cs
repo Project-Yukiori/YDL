@@ -102,4 +102,54 @@ static class Splice
             units="integer and half frames, local degrees, PMX units, morph weight",
             unknown=new[]{"between samples","world IK, parenting, physics and contact","final image"} });
     }
+
+    public static (Template Scene,object Report,int AddedKeys) Bake(Template source,Scope scope,string revision,BakeKeys request)
+    {
+        int actor=scope.Actor;
+        if (request==null) throw new InvalidDataException("stale bake or actor binding");
+        Require(revision==request.Revision && request.Actor==actor &&
+            request.ModelSha256==ModelProfile.ModelHash(source,actor),"stale bake or actor binding");
+        if (request.Tracks==null || request.Tracks.Length==0 ||
+            request.Tracks.Any(t=>t==null || string.IsNullOrEmpty(t.Track)) ||
+            request.Tracks.Select(t=>t.Track).Distinct().Count()!=request.Tracks.Length)
+            throw new InvalidDataException("invalid bake tracks");
+        int last=Validate(source);
+        var model=source.Doc.Models.Single(m=>m.Index==actor);
+
+        var plans=new List<SpliceBake>(request.Tracks.Length);
+        foreach (var spec in request.Tracks)
+            plans.Add(SpliceBake.PlanTrack(source,model,scope,spec,last));
+
+        int totalAdded=plans.Sum(p=>p.InsertedFrames.Length);
+        Require(totalAdded>0,"no missing keys to bake");
+
+        var parts=new[]{ new SplicePartition(source,model,bone:true,plans.Select(p=>(p.Before,p.After)).ToArray()) };
+        var ends=Clock.Tracks(source).Where(p=>p.Key.StartsWith($"m{actor}/",StringComparison.Ordinal))
+            .ToDictionary(p=>p.Key,p=>p.Value[^1].Frame);
+        int oldEnd=ends.Values.Max();
+        Require(model.LastFrame>=oldEnd,"model last frame before keys");
+        foreach (var plan in plans) ends[plan.Track]=plan.After[^1].Frame;
+        int newEnd=Math.Max(model.LastFrame,ends.Values.Max());
+
+        using var buffer=new MemoryStream();
+        int cursor=0;
+        foreach (var part in parts)
+        {
+            buffer.Write(source.Bytes,cursor,part.Start-cursor);
+            buffer.Write(part.Data);
+            cursor=part.End;
+        }
+        buffer.Write(source.Bytes,cursor,source.Bytes.Length-cursor);
+        var bytes=buffer.ToArray();
+        var marker=Clock.Markers(source.Doc).Single(m=>m.Track==$"m{actor}/last");
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(checked((int)marker.Offset)),newEnd);
+        var scene=source.Rebuild(bytes);
+        var updated=scene.Doc.Models.Single(m=>m.Index==actor);
+        Require(updated.LastFrame==newEnd && Validate(scene)==last,"project end would change");
+        VerifyCopy(source.Bytes,scene.Bytes,(int)marker.Offset,parts);
+        foreach (var part in parts) part.Verify(updated,source.Bytes,scene.Bytes);
+        Require(source.Doc.UnknownTail.SequenceEqual(scene.Doc.UnknownTail),"unknown tail changed");
+        var tracks=plans.Select(p=>p.Check(scene,last)).ToArray();
+        return (scene,new { actor,addedKeys=totalAdded,oldModelEnd=model.LastFrame,newModelEnd=newEnd,tracks },totalAdded);
+    }
 }

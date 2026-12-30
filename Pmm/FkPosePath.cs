@@ -4,10 +4,13 @@ using Candidate = FkPoseSearch.Candidate;
 // endpoints and any available neighbors are fixed, never proposed edits.
 static class FkPosePath
 {
-    sealed record State(State? Prior, double[] Angles, Candidate? Choice, int Changes, double Travel, double Margin)
+    sealed record State(State? Prior, double[] Angles, Candidate? Choice, int ChangedBones, int Changes, double Travel, double Margin)
     {
-        public bool BetterThan(State other) => Changes != other.Changes ? Changes < other.Changes :
-            Travel != other.Travel ? Travel < other.Travel : Margin > other.Margin;
+        public bool BetterThan(State other) =>
+            ChangedBones != other.ChangedBones ? ChangedBones < other.ChangedBones :
+            Changes != other.Changes ? Changes < other.Changes :
+            Travel != other.Travel ? Travel < other.Travel :
+            Margin > other.Margin;
     }
 
     static bool Connect(State from, double[] to, double? step, double acceleration)
@@ -25,7 +28,7 @@ static class FkPosePath
     public static Candidate[]? Select(Candidate[][] rows, double[] first, double[] last,
         double maxStep, double maxAcceleration, double[]? before = null, double[]? after = null)
     {
-        static State Guard(State? prior, double[] angles) => new(prior,angles,null,0,0,double.PositiveInfinity);
+        static State Guard(State? prior, double[] angles) => new(prior,angles,null,0,0,0,double.PositiveInfinity);
         State start = Guard(before == null ? null : Guard(null,before),first);
         IEnumerable<State> frontier = [start];
         foreach (var row in rows)
@@ -39,6 +42,7 @@ static class FkPosePath
                 if (!Connect(previous,candidate.Angles,maxStep,maxAcceleration)) continue;
                 var key = (previous.Choice,candidate);
                 var state = new State(previous,candidate.Angles,candidate,
+                    previous.ChangedBones+(candidate.ChangedBones ?? candidate.Changed),
                     previous.Changes+candidate.Changed, previous.Travel+candidate.Travel,
                     Math.Min(previous.Margin,candidate.Margin));
                 if (!next.TryGetValue(key,out var old) || state.BetterThan(old)) next[key] = state;

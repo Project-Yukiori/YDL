@@ -6,7 +6,9 @@ static class FkPoseSearch
 {
     internal readonly record struct End(Vector3 Point, Vector3 Direction);
     internal record Candidate(double[] Angles, double Distance, double Degrees,
-        int Changed, double Travel, double Margin);
+        int Changed, double Travel, double Margin,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        int? ChangedBones = null);
     internal record Search(Candidate[] Choices, int Tested);
 
     static End Turn(End value, Pivot p, double delta)
@@ -27,7 +29,7 @@ static class FkPoseSearch
     public static Search Find(End initial, End goal, Pivot[] chain,
         double distanceLimit, double angleLimit, int iterations)
     {
-        Template.Require(chain.Length is >= 1 and <= 4 && iterations > 0 &&
+        Template.Require(chain.Length is >= 1 and <= 6 && iterations > 0 &&
             double.IsFinite(distanceLimit) && distanceLimit >= 0 && angleLimit is >= 0 and <= 180,
             "invalid pose search bounds");
         static Vector3 Unit(Vector3 v)
@@ -60,7 +62,10 @@ static class FkPoseSearch
             Template.Require(double.IsFinite(distance) && double.IsFinite(degrees), "invalid pose geometry");
             var deltas = angles.Zip(original,(a,b) => Math.Abs(a-b)).ToArray();
             var margin = chain.Select((p,i) => Math.Min(angles[i]-p.Limit.Min,p.Limit.Max-angles[i])).Min();
-            choices.Add(new(angles.ToArray(),distance,degrees,deltas.Count(d => d != 0),deltas.Sum(),margin));
+            var changedTracks = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < chain.Length; i++)
+                if (deltas[i] != 0) changedTracks.Add(chain[i].Limit.Track);
+            choices.Add(new(angles.ToArray(),distance,degrees,deltas.Count(d => d != 0),deltas.Sum(),margin,changedTracks.Count));
         }
 
         // Normalize the direction chord into model units using this chain's reach.
@@ -118,7 +123,23 @@ static class FkPoseSearch
                 Refine(i,chain[i].Limit.Max);
             }
         }
-        return new(choices.OrderByDescending(c => c.Distance <= distanceLimit && c.Degrees <= angleLimit)
-            .ThenBy(c => c.Changed).ThenBy(c => c.Travel).ThenByDescending(c => c.Margin).ToArray(),tested);
+        bool Feasible(Candidate c) => c.Distance <= distanceLimit && c.Degrees <= angleLimit;
+        double ResidualScore(Candidate c) =>
+            (c.Distance / Math.Max(distanceLimit, 1e-6)) + (c.Degrees / Math.Max(angleLimit, 1e-6));
+        var ordered = choices.Where(Feasible)
+            .OrderBy(c => c.ChangedBones ?? c.Changed)
+            .ThenBy(c => c.Changed)
+            .ThenBy(c => c.Travel)
+            .ThenByDescending(c => c.Margin)
+            .Concat(choices.Where(c => !Feasible(c))
+                .OrderBy(ResidualScore)
+                .ThenBy(c => c.Distance)
+                .ThenBy(c => c.Degrees)
+                .ThenBy(c => c.ChangedBones ?? c.Changed)
+                .ThenBy(c => c.Changed)
+                .ThenBy(c => c.Travel)
+                .ThenByDescending(c => c.Margin))
+            .ToArray();
+        return new(ordered, tested);
     }
 }

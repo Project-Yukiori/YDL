@@ -32,9 +32,16 @@ static class MotionLibrary
 
     public static FkSolve.Joint[] Chain(Template t,Scope scope,SolveRequest r)
     {
+        if (r == null || r.Goal == null)
+            throw new InvalidDataException("requires one accessory contact");
         Require(r.Start>=0 && r.End>r.Start && r.End-r.Start>=3 && r.Mode=="contact" &&
             r.Goal.Accessory.HasValue && r.Goal.TargetBone==null && r.Goal.Vertex==null &&
             (r.Protect==null || r.Protect.Length==0),"requires one accessory contact");
+        Require(r.BakeSparse != true, "motion clips require dense native keys");
+        if (r.Joints == null || r.Joints.Any(j => j == null || string.IsNullOrEmpty(j.Track)))
+            throw new InvalidDataException("invalid distal chain");
+        Require(r.Joints.Select(j=>j.Track).Distinct().Count()==r.Joints.Length,
+            "motion clips require one hinge per bone");
         foreach (var j in r.Joints)
         {
             Require(t.Tracks.ContainsKey(j.Track) && j.Track.StartsWith($"m{r.Actor}/b",StringComparison.Ordinal),

@@ -9,7 +9,9 @@ record SolveRequest(string Revision, int Actor, int Start, int End, string Mode,
     JointLimit[] Joints, int Iterations, double MaxError, double MaxStep, double MaxAcceleration,
     ContactRequest[]? Protect = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    PoseIntentRequest? PoseIntent = null);
+    PoseIntentRequest? PoseIntent = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    bool? BakeSparse = null);
 sealed class SolveFailure(string message, object evidence) : Exception(message)
 {
     public object Evidence { get; } = evidence;
@@ -17,15 +19,150 @@ sealed class SolveFailure(string message, object evidence) : Exception(message)
 
 static class FkSolve
 {
-    internal record Joint(JointLimit Limit, Vector3 Axis, Func<PmmProjectPlayback, Pose> Read,
+    sealed record GroupSpec(string Track, int PmxIndex, JointLimit[] Limits, Vector3[] Axes, int[] JointIndices);
+
+    sealed record SolveReport(
+        string Revision,
+        string Token,
+        string NextRevision,
+        SolveRequest Request,
+        List<object> Changes,
+        List<object> Trials,
+        object Audit,
+        bool SubstitutedSavedLight,
+        string? Warning,
+        string PmIn,
+        string PmOut,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        object? Bake = null);
+
+    internal sealed record BoneGroup(
+        string Track,
+        int PmxIndex,
+        JointLimit[] Limits,
+        Vector3[] Axes,
+        int[] JointIndices,
+        Func<PmmProjectPlayback, Pose> Read,
         Dictionary<int, PmmBoneKeyframe> Keys)
     {
-        public double Angle(int f) => Hinge.Angle(Keys[f].Rotation, Axis, Limit);
+        public bool IsMulti => Axes.Length > 1;
+        public double[] Angles(int f) => IsMulti
+            ? MultiAxis.Angles(Keys[f].Rotation, Axes, Limits)
+            : [Hinge.Angle(Keys[f].Rotation, Axes[0], Limits[0])];
+    }
+
+    internal record Joint(JointLimit Limit, Vector3 Axis, Func<PmmProjectPlayback, Pose> Read,
+        Dictionary<int, PmmBoneKeyframe> Keys, BoneGroup? Group = null, int AxisIndex = 0)
+    {
+        public double Angle(int f) => Group is { IsMulti: true } g
+            ? g.Angles(f)[AxisIndex]
+            : Hinge.Angle(Keys[f].Rotation, Axis, Limit);
+
         public FkSearch.Pivot Pivot(PmmProjectPlayback playback, int f)
         {
             var world = Read(playback).World!.Value;
+            if (Group is { IsMulti: true } g)
+            {
+                var angles = g.Angles(f);
+                var worldAxes = MultiAxis.WorldAxes(world, Keys[f].Rotation, g.Axes, angles);
+                return new(world.Translation, worldAxes[AxisIndex], angles[AxisIndex], Limit);
+            }
             return new(world.Translation, Vector3.Normalize(Vector3.TransformNormal(Axis, world)), Angle(f), Limit);
         }
+    }
+
+    internal static BoneGroup[] Groups(Joint[] joints)
+    {
+        var result = new List<BoneGroup>();
+        var seen = new HashSet<BoneGroup>();
+        for (int i = 0; i < joints.Length; i++)
+        {
+            var j = joints[i];
+            if (j.Group != null)
+            {
+                if (seen.Add(j.Group)) result.Add(j.Group);
+            }
+            else
+            {
+                result.Add(new(j.Limit.Track, j.Limit.PmxIndex, [j.Limit], [j.Axis], [i], j.Read, j.Keys));
+            }
+        }
+        return result.ToArray();
+    }
+
+    internal static FkSearch.Pivot[] Pivots(Joint[] joints, PmmProjectPlayback playback, int f)
+    {
+        var pivots = new FkSearch.Pivot[joints.Length];
+        foreach (var group in Groups(joints))
+        {
+            var world = group.Read(playback).World!.Value;
+            if (group.IsMulti)
+            {
+                var angles = group.Angles(f);
+                var worldAxes = MultiAxis.WorldAxes(world, group.Keys[f].Rotation, group.Axes, angles);
+                for (int k = 0; k < group.JointIndices.Length; k++)
+                    pivots[group.JointIndices[k]] = new(world.Translation, worldAxes[k], angles[k], group.Limits[k]);
+            }
+            else
+            {
+                int idx = group.JointIndices[0];
+                var joint = joints[idx];
+                pivots[idx] = new(world.Translation, Vector3.Normalize(Vector3.TransformNormal(joint.Axis, world)),
+                    joint.Angle(f), joint.Limit);
+            }
+        }
+        return pivots;
+    }
+
+    internal static IEnumerable<Edit> BuildEdits(Joint[] joints, int f, double[] targetAngles)
+    {
+        var edits = new List<Edit>();
+        foreach (var group in Groups(joints))
+        {
+            if (!group.IsMulti)
+            {
+                int idx = group.JointIndices[0];
+                var joint = joints[idx];
+                double angle = targetAngles[idx];
+                if (angle == joint.Angle(f) || joint.Keys[f].Rotation == Hinge.Rotation(joint.Axis, angle)) continue;
+                edits.Add(new(joint.Limit.Track, f, "hinge" + joint.Limit.Axis, [angle]));
+                continue;
+            }
+            var origAngles = group.Angles(f);
+            var groupAngles = new double[group.JointIndices.Length];
+            bool anyDiff = false;
+            for (int k = 0; k < group.JointIndices.Length; k++)
+            {
+                groupAngles[k] = targetAngles[group.JointIndices[k]];
+                if (groupAngles[k] != origAngles[k]) anyDiff = true;
+            }
+            if (!anyDiff) continue;
+            var stored = group.Keys[f].Rotation;
+            var origQuat = Quaternion.Normalize(stored);
+            var qNew = MultiAxis.Compose(group.Axes, groupAngles, origQuat);
+            if ((qNew - origQuat).LengthSquared() <= 1e-12f || qNew == stored) continue;
+            if (MathF.Abs(qNew.W) <= MultiAxis.HalfTurnDot ||
+                MathF.Abs(Quaternion.Dot(origQuat, qNew)) <= MultiAxis.HalfTurnDot)
+                throw new SolveFailure("ambiguous half turn " + group.Track,
+                    new { frame = f, track = group.Track, angles = groupAngles });
+            double[] verify;
+            try { verify = MultiAxis.Angles(qNew, group.Axes, group.Limits); }
+            catch (InvalidDataException ex)
+            {
+                throw new SolveFailure(ex.Message, new { frame = f, track = group.Track, angles = groupAngles });
+            }
+            for (int k = 0; k < group.Limits.Length; k++)
+                if (verify[k] < group.Limits[k].Min || verify[k] > group.Limits[k].Max)
+                    throw new SolveFailure("FK range or continuity budget",
+                        new { frame = f, limit = group.Limits[k], angle = verify[k], angles = verify });
+            edits.Add(new(group.Track, f, "localQuaternion", [
+                Plan.CanonicalScalar(qNew.X),
+                Plan.CanonicalScalar(qNew.Y),
+                Plan.CanonicalScalar(qNew.Z),
+                Plan.CanonicalScalar(qNew.W)
+            ]));
+        }
+        return edits;
     }
 
     internal static void RequireIndependent(Template scene,int actor)
@@ -39,45 +176,267 @@ static class FkSolve
             model.Morphs.All(m => m.Type != PmxMorphType.Bone), "requires independent FK rig");
     }
 
-    internal static Joint[] Bind(Template scene, Scope scope, SolveRequest r)
+    internal static void RequireIndependent(Template scene, SolveRequest r)
+    {
+        Require(scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported outside parents or physics");
+        var model = scene.Models[r.Actor].Model;
+        var pmmModel = scene.Doc.Models.Single(m => m.Index == r.Actor);
+        int boneCount = model.Bones.Count;
+
+        bool HitsAny(int boneIdx, HashSet<int> targets)
+        {
+            var visited = new HashSet<int>();
+            int cur = boneIdx;
+            while ((uint)cur < (uint)boneCount && visited.Add(cur))
+            {
+                if (targets.Contains(cur)) return true;
+                cur = model.Bones[cur].ParentIndex;
+            }
+            return false;
+        }
+
+        void AddActorTrackSeed(string? id, HashSet<int> target)
+        {
+            if (string.IsNullOrEmpty(id) ||
+                !id.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) ||
+                !scene.Tracks.TryGetValue(id, out var track) ||
+                track.Length == 0 || track[0] is not PmmBoneKeyframe)
+                return;
+            int pmxIdx = scene.Bound(id).PmxIndex;
+            if ((uint)pmxIdx < (uint)boneCount) target.Add(pmxIdx);
+        }
+
+        void AddVertexSkinSeeds(int vertexIndex, HashSet<int> target)
+        {
+            if ((uint)vertexIndex >= (uint)model.Vertices.Count) return;
+            var v = model.Vertices[vertexIndex];
+            int slots = v.WeightType switch
+            {
+                PmxVertexWeightType.Bdef1 => 1,
+                PmxVertexWeightType.Bdef4 or PmxVertexWeightType.Qdef => 4,
+                _ => 2
+            };
+            int count = Math.Min(slots, Math.Min(v.BoneIndices.Count, v.BoneWeights.Count));
+            int firstValidBone = -1;
+            bool added = false;
+            for (int i = 0; i < count; i++)
+            {
+                int bi = v.BoneIndices[i];
+                if ((uint)bi < (uint)boneCount)
+                {
+                    if (firstValidBone < 0) firstValidBone = bi;
+                    if (v.BoneWeights[i] > 0f)
+                    {
+                        target.Add(bi);
+                        added = true;
+                    }
+                }
+            }
+            if (!added && boneCount > 0)
+                target.Add(firstValidBone >= 0 ? firstValidBone : 0);
+        }
+
+        var solvedJoints = r.Joints.Select(j => j.PmxIndex).ToHashSet();
+        var descendants = new HashSet<int>();
+        for (int i = 0; i < boneCount; i++)
+            if (HitsAny(i, solvedJoints)) descendants.Add(i);
+
+        var seeds = new HashSet<int>(solvedJoints);
+        AddActorTrackSeed(r.Goal.Source, seeds);
+        if (r.Goal.Vertex is int gv) AddVertexSkinSeeds(gv, seeds);
+        foreach (var p in r.Protect ?? [])
+        {
+            if (p == null) throw new InvalidDataException("invalid protected probe");
+            AddActorTrackSeed(p.Source, seeds);
+            if (p.Vertex is int pv) AddVertexSkinSeeds(pv, seeds);
+        }
+        if (r.PoseIntent is { } pi)
+        {
+            AddActorTrackSeed(pi.Source, seeds);
+            AddActorTrackSeed(pi.Target?.Frame, seeds);
+            AddActorTrackSeed(pi.Facing?.Frame, seeds);
+            foreach (int v in pi.Vertices ?? []) AddVertexSkinSeeds(v, seeds);
+        }
+
+        var closure = new HashSet<int>();
+        foreach (int seed in seeds)
+        {
+            int cur = seed;
+            while ((uint)cur < (uint)boneCount && closure.Add(cur))
+                cur = model.Bones[cur].ParentIndex;
+        }
+
+        const PmxBoneFlags appendFlags = PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate;
+        var localChanged = new HashSet<int>(solvedJoints);
+        bool grew;
+        do
+        {
+            grew = false;
+            for (int i = 0; i < boneCount; i++)
+            {
+                var b = model.Bones[i];
+                if ((b.Flags & appendFlags) != 0 && localChanged.Contains(b.AppendBoneIndex) && localChanged.Add(i))
+                    grew = true;
+            }
+        } while (grew);
+
+        var affected = new HashSet<int>();
+        for (int i = 0; i < boneCount; i++)
+            if (HitsAny(i, localChanged)) affected.Add(i);
+
+        const PmxBoneFlags unsupported = PmxBoneFlags.Ik | PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate |
+            PmxBoneFlags.DeformOuterParent | PmxBoneFlags.DeformAfterPhysics;
+        foreach (int i in closure)
+            Require((model.Bones[i].Flags & unsupported) == 0, "requires independent FK rig");
+
+        for (int b = 0; b < boneCount; b++)
+        {
+            var bone = model.Bones[b];
+            if ((bone.Flags & appendFlags) != 0 && localChanged.Contains(bone.AppendBoneIndex) && !descendants.Contains(b))
+                throw new InvalidDataException("requires independent FK rig");
+        }
+
+        for (int c = 0; c < boneCount; c++)
+        {
+            var bone = model.Bones[c];
+            if ((bone.Flags & PmxBoneFlags.Ik) == 0) continue;
+            bool Touches(int idx) => (uint)idx < (uint)boneCount &&
+                (closure.Contains(idx) || descendants.Contains(idx) || affected.Contains(idx));
+            if (Touches(c) || Touches(bone.IkTargetBoneIndex) || bone.IkLinks.Any(link => Touches(link.BoneIndex)))
+                throw new InvalidDataException("requires independent FK rig");
+        }
+
+        foreach (var morph in model.Morphs)
+            if (morph.Type == PmxMorphType.Bone && morph.BoneOffsets.Any(o => closure.Contains(o.BoneIndex)))
+                throw new InvalidDataException("requires independent FK rig");
+
+        foreach (int subj in pmmModel.OutsideParentSubjectBoneIndices)
+        {
+            Require(subj >= 0 && (uint)subj < (uint)pmmModel.BoneNames.Count, "unsupported outside parents or physics");
+            int pmxIdx = scene.Bound($"m{r.Actor}/b{subj}").PmxIndex;
+            Require(!closure.Contains(pmxIdx) && !descendants.Contains(pmxIdx) && !affected.Contains(pmxIdx),
+                "unsupported outside parents or physics");
+        }
+
+        void CheckOutsideParent(PmmOutsideParent op)
+        {
+            if (op.ModelIndex != r.Actor) return;
+            Require(op.BoneIndex >= 0 && (uint)op.BoneIndex < (uint)pmmModel.BoneNames.Count,
+                "unsupported outside parents or physics");
+            int pmxIdx = scene.Bound($"m{r.Actor}/b{op.BoneIndex}").PmxIndex;
+            Require(!affected.Contains(pmxIdx), "unsupported outside parents or physics");
+        }
+
+        foreach (var m in scene.Doc.Models)
+        {
+            foreach (var op in m.InitialModelKeyframe.OutsideParents) CheckOutsideParent(op);
+            foreach (var k in m.ModelKeyframes)
+                foreach (var op in k.OutsideParents) CheckOutsideParent(op);
+            foreach (var s in m.OutsideParentStates) CheckOutsideParent(s.Parent);
+        }
+    }
+
+    static GroupSpec[] ValidateStructure(Template scene, Scope scope, SolveRequest r)
     {
         Require(scope.Actor == r.Actor && r.Start >= scope.Start && r.End <= scope.End &&
             r.End-r.Start >= 3 && r.Start >= 0 && r.End > r.Start, "invalid solve window or actor");
         Require(r.Mode is "contact" or "gaze" && r.Iterations > 0 &&
             new[] { r.MaxError, r.MaxStep, r.MaxAcceleration }.All(n => double.IsFinite(n) && n >= 0),
             "invalid solve budget");
-        Require(r.Joints.Length is >= 1 and <= 4 && r.Joints[0].Track == r.Goal.Source, "invalid distal chain");
+        if (r.Goal == null || r.Joints == null || r.Joints.Any(j => j == null))
+            throw new InvalidDataException("invalid distal chain");
+        Require(r.Joints.Length is >= 1 and <= 6 &&
+            r.Joints.Select(j => j.Track).Distinct().Count() is >= 1 and <= 4 &&
+            r.Joints[0].Track == r.Goal.Source, "invalid distal chain");
         if (r.Mode == "gaze")
-            Require(r.Joints.Length == 1 && r.Goal.Point.All(v => v == 0) && r.Goal.Vertex == null &&
+            Require(r.Joints.All(j => j.Track == r.Goal.Source) && r.Joints.Length <= 3 &&
+                r.Goal.Point != null && r.Goal.Point.All(v => v == 0) && r.Goal.Vertex == null &&
                 r.MaxError < 180, "gaze requires a single pivot at its origin");
         else Require(r.MaxError <= r.Goal.Tolerance, "contact error exceeds contact band");
-        RequireIndependent(scene,r.Actor);
+
         var model = scene.Models[r.Actor].Model;
-        var joints = new List<Joint>();
-        foreach (var limit in r.Joints)
+        var seenBones = new HashSet<int>();
+        var usedAxesOnBone = new HashSet<string>(StringComparer.Ordinal);
+        var rawGroups = new List<(string Track, int PmxIndex, List<JointLimit> Limits, List<int> Indices)>();
+        for (int i = 0; i < r.Joints.Length; i++)
         {
+            var limit = r.Joints[i];
             string track = limit.Track;
-            Require(scope.Tracks.Contains(track) && scene.Tracks[track][0] is PmmBoneKeyframe &&
+            Require(scope.Tracks.Contains(track) && scene.Tracks.TryGetValue(track, out var rawTrack) &&
+                rawTrack.Length > 0 && rawTrack[0] is PmmBoneKeyframe &&
                 scene.Bound(track).PmxIndex == limit.PmxIndex, "unauthorized or stale joint " + track);
             Require(limit.Min > -180 && limit.Max < 180 && limit.Min < limit.Max, "invalid limits " + track);
             var bone = model.Bones[limit.PmxIndex];
-            Require(bone.ParentIndex >= 0 && (joints.Count == 0 ||
-                model.Bones[joints[^1].Limit.PmxIndex].ParentIndex == limit.PmxIndex), "invalid joint order " + track);
-            var keys = scene.Tracks[track].Cast<PmmBoneKeyframe>().Where(k => k.Frame >= r.Start && k.Frame < r.End)
+            Require(bone.ParentIndex >= 0, "invalid joint order " + track);
+            if (i == 0)
+            {
+                seenBones.Add(limit.PmxIndex);
+                usedAxesOnBone.Add(limit.Axis);
+                rawGroups.Add((track, limit.PmxIndex, [limit], [i]));
+            }
+            else
+            {
+                var prev = r.Joints[i - 1];
+                if (limit.Track == prev.Track && limit.PmxIndex == prev.PmxIndex)
+                {
+                    Require(usedAxesOnBone.Add(limit.Axis), "invalid joint order " + track);
+                    rawGroups[^1].Limits.Add(limit);
+                    rawGroups[^1].Indices.Add(i);
+                }
+                else
+                {
+                    Require(model.Bones[prev.PmxIndex].ParentIndex == limit.PmxIndex &&
+                        seenBones.Add(limit.PmxIndex), "invalid joint order " + track);
+                    usedAxesOnBone.Clear();
+                    usedAxesOnBone.Add(limit.Axis);
+                    rawGroups.Add((track, limit.PmxIndex, [limit], [i]));
+                }
+            }
+        }
+
+        RequireIndependent(scene, r);
+
+        var specs = new GroupSpec[rawGroups.Count];
+        for (int g = 0; g < rawGroups.Count; g++)
+        {
+            var (track, pmxIndex, limits, indices) = rawGroups[g];
+            var limArr = limits.ToArray();
+            var axes = limArr.Length == 1
+                ? [Hinge.Axis(scene, track, limArr[0].Axis)]
+                : MultiAxis.Axes(scene, r.Actor, track, limArr.Select(l => l.Axis).ToArray());
+            specs[g] = new(track, pmxIndex, limArr, axes, indices.ToArray());
+        }
+        return specs;
+    }
+
+    internal static Joint[] Bind(Template scene, Scope scope, SolveRequest r)
+    {
+        var specs = ValidateStructure(scene, scope, r);
+        var joints = new Joint[r.Joints.Length];
+        foreach (var spec in specs)
+        {
+            var keys = scene.Tracks[spec.Track].Cast<PmmBoneKeyframe>().Where(k => k.Frame >= r.Start && k.Frame < r.End)
                 .ToDictionary(k => k.Frame);
-            Require(keys.Count == r.End-r.Start, "missing FK key or boundary guard " + track);
-            var joint = new Joint(limit, Hinge.Axis(scene,track,limit.Axis), Observation.Bone(scene,track), keys);
-            double? last = null;
+            Require(keys.Count == r.End - r.Start, "missing FK key or boundary guard " + spec.Track);
+            var group = new BoneGroup(spec.Track, spec.PmxIndex, spec.Limits, spec.Axes, spec.JointIndices,
+                Observation.Bone(scene, spec.Track), keys);
+            var last = new double?[spec.Limits.Length];
             foreach (int f in keys.Keys.Order())
             {
-                double angle = joint.Angle(f);
-                Require(angle >= limit.Min && angle <= limit.Max, "original outside limits " + track);
-                Require(last == null || Math.Abs(angle-last.Value) < 180, "ambiguous FK turn " + track);
-                last = angle;
+                var angles = group.Angles(f);
+                for (int k = 0; k < spec.Limits.Length; k++)
+                {
+                    var limit = spec.Limits[k];
+                    double angle = angles[k];
+                    Require(angle >= limit.Min && angle <= limit.Max, "original outside limits " + spec.Track);
+                    Require(last[k] == null || Math.Abs(angle - last[k]!.Value) < 180, "ambiguous FK turn " + spec.Track);
+                    last[k] = angle;
+                }
             }
-            joints.Add(joint);
+            for (int k = 0; k < spec.Limits.Length; k++)
+                joints[spec.JointIndices[k]] = new(spec.Limits[k], spec.Axes[k], group.Read, keys, group, k);
         }
-        return joints.ToArray();
+        return joints;
     }
 
     internal static Contact Probe(Template scene, SolveRequest r, ContactRequest goal)
@@ -96,14 +455,43 @@ static class FkSolve
         var (book, scene, scope, revision) = Open(args[1], selection);
         var r = Load<SolveRequest>(args[2]);
         Require(r.Revision == revision, "stale solve revision");
-        var joints = Bind(scene,scope,r);
-        var probe = Probe(scene,r,r.Goal);
-        var directed = r.PoseIntent == null ? null : new DirectedFk(scene,scope,r,joints,r.PoseIntent);
+
+        Template workScene = scene;
+        BakeKeys? bakeKeys = null;
+        object? bakeReport = null;
+        int addedKeys = 0;
+        if (r.BakeSparse == true)
+        {
+            var specs = ValidateStructure(scene, scope, r);
+            var bakeTracks = new List<BakeTrack>();
+            int bakeStart = Math.Max(1, r.Start);
+            foreach (var spec in specs)
+            {
+                var trackKeys = scene.Tracks[spec.Track].Cast<PmmBoneKeyframe>().ToArray();
+                Require(trackKeys.Length > 0 && trackKeys[0].Frame == 0, "unsupported initial key");
+                var existing = trackKeys.Select(k => k.Frame).ToHashSet();
+                var missing = new List<int>();
+                for (int f = bakeStart; f < r.End; f++)
+                    if (!existing.Contains(f)) missing.Add(f);
+                if (missing.Count > 0)
+                    bakeTracks.Add(new(spec.Track, missing.ToArray()));
+            }
+            if (bakeTracks.Count > 0)
+            {
+                bakeKeys = new BakeKeys(revision, r.Actor, ModelProfile.ModelHash(scene, r.Actor), bakeTracks.ToArray());
+                (workScene, bakeReport, addedKeys) = Splice.Bake(scene, scope, revision, bakeKeys);
+                if (addedKeys == 0) bakeReport = null;
+            }
+        }
+
+        var joints = Bind(workScene, scope, r);
+        var probe = Probe(workScene, r, r.Goal);
+        var directed = r.PoseIntent == null ? null : new DirectedFk(workScene, scope, r, joints, r.PoseIntent);
         var edits = new List<Edit>();
         var trials = new List<object>();
         var original = new Dictionary<int,ContactFrame>();
-        var doc = Observation.ForPlayback(scene.Doc);
-        using (var playback = scene.Playback(doc, bonesOnly:true))
+        var doc = Observation.ForPlayback(workScene.Doc);
+        using (var playback = workScene.Playback(doc, bonesOnly:true))
         {
             Require(r.End-1 <= playback.DurationFrames, "solve exceeds playback");
             for (int f = r.Start+1; f < r.End-1; f++)
@@ -114,7 +502,7 @@ static class FkSolve
                 double initial = Residual(r, measurement);
                 if (r.Goal.Accessory is int prop)
                 {
-                    var pose = Yukiori.Application.MotionEditing.PmmTrackSampling.AccessoryAt(scene.Doc, prop, f);
+                    var pose = Yukiori.Application.MotionEditing.PmmTrackSampling.AccessoryAt(workScene.Doc, prop, f);
                     Require(pose.ParentModelIndex != r.Actor, "goal depends on solving actor");
                 }
                 Require(measurement.Faces > 0 && measurement.Degenerate == 0, "missing or degenerate target geometry");
@@ -122,7 +510,7 @@ static class FkSolve
                     if (scope.Locks.Any(g => g.Track == joint.Limit.Track && g.Start <= f && f < g.End))
                         throw new SolveFailure("manual lock " + joint.Limit.Track,
                             new { frame = f, bestMeasured = initial, blocked = joint.Limit, tested = 1 });
-                var pivots = joints.Select(j => j.Pivot(playback,f)).ToArray();
+                var pivots = Pivots(joints, playback, f);
                 if (directed != null)
                 {
                     directed.Propose(playback,measurement,pivots,trials);
@@ -130,13 +518,7 @@ static class FkSolve
                 }
                 var result = FkSearch.Find(measurement, pivots, r);
                 trials.Add(new { frame = f, result });
-                for (int i = 0; i < joints.Length; i++)
-                {
-                    var joint = joints[i];
-                    double angle = result.Angles[i];
-                    if (angle == joint.Angle(f) || joint.Keys[f].Rotation == Hinge.Rotation(joint.Axis,angle)) continue;
-                    edits.Add(new(joint.Limit.Track, f, "hinge"+joint.Limit.Axis, [angle]));
-                }
+                edits.AddRange(BuildEdits(joints, f, result.Angles));
             }
             if (directed != null) edits.AddRange(directed.Select(trials, playback));
         }
@@ -147,17 +529,27 @@ static class FkSolve
             throw new SolveFailure(Residual(r,worst) > r.MaxError ? "target not reached" : "no FK change",
                 new { worst.Frame, bestMeasured = Residual(r,worst), limits = r.Joints, trials });
         }
-        var (data,changes) = Plan.Apply(scene,scope,edits.ToArray());
-        var candidate = scene.Rebuild(data);
-        var audit = FkAudit.Check(scene,candidate,r,joints,original,trials);
-        directed?.Verify(candidate,trials);
-        var next = book with { History = [..book.History, new Step(edits.ToArray(),null)] };
+        (byte[] Data, List<object> Changes) applied;
+        try { applied = Plan.Apply(workScene, scope, edits.ToArray()); }
+        catch (InvalidDataException ex) when (ex.Message is "ambiguous half turn" or "ambiguous rotation arc")
+        {
+            throw new SolveFailure(ex.Message, new { edits, trials });
+        }
+        var (data, changes) = applied;
+        var candidate = workScene.Rebuild(data);
+        var audit = FkAudit.Check(workScene, candidate, r, joints, original, trials);
+        directed?.Verify(candidate, trials);
+        var step = addedKeys > 0
+            ? new Step(null, null, Bake: new BakeStep(bakeKeys!, edits.ToArray(), Hash(data)))
+            : new Step(edits.ToArray(), null);
+        var next = book with { History = [..book.History, step] };
         string nextRevision = Hash(Encode(next));
         string token = Hash(Encode(new { revision, request = r, nextRevision }));
-        var report = Encode(new { revision, token, nextRevision, request = r, changes, trials, audit,
-            substitutedSavedLight = doc != scene.Doc,
-            warning = doc == scene.Doc ? null : Observation.StartupLightWarning,
-            pmIn = Hash(scene.Bytes), pmOut = Hash(data) });
+        var report = Encode(new SolveReport(revision, token, nextRevision, r, changes, trials, audit,
+            doc != workScene.Doc,
+            doc == workScene.Doc ? null : Observation.StartupLightWarning,
+            Hash(scene.Bytes), Hash(data),
+            addedKeys > 0 ? bakeReport : null));
         if (args[0] == "solve-apply")
         {
             Require(args[3] == token, "stale solve preview");

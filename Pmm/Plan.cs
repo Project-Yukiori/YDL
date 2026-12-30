@@ -14,7 +14,8 @@ record Book(string Format, string TemplateName, int Page, string Original, Dicti
 
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
 [JsonConverter(typeof(StepConverter))]
-record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null, SpliceStep? Keys = null, DetachStep? Detach = null, GripStep? Grip = null);
+record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null,
+    SpliceStep? Keys = null, DetachStep? Detach = null, GripStep? Grip = null, BakeStep? Bake = null);
 
 sealed class StepConverter : JsonConverter<Step>
 {
@@ -30,6 +31,8 @@ sealed class StepConverter : JsonConverter<Step>
                 return new(null,null,Detach:root.Deserialize<DetachStep>(options)!);
             if (root.TryGetProperty("grip",out _))
                 return new(null,null,Grip:root.Deserialize<GripStep>(options)!);
+            if (root.TryGetProperty("bake",out _))
+                return new(null,null,Bake:root.Deserialize<BakeStep>(options) ?? throw new JsonException("invalid bake step"));
             if (root.TryGetProperty("clip",out _))
             {
                 var reuse = root.Deserialize<Reuse>(options)!;
@@ -49,6 +52,7 @@ sealed class StepConverter : JsonConverter<Step>
         if (step.Keys != null) JsonSerializer.Serialize(writer,step.Keys,options);
         else if (step.Detach != null) JsonSerializer.Serialize(writer,step.Detach,options);
         else if (step.Grip != null) JsonSerializer.Serialize(writer,step.Grip,options);
+        else if (step.Bake != null) JsonSerializer.Serialize(writer,step.Bake,options);
         else if (step.Clip != null) JsonSerializer.Serialize(writer,step.Clip,options);
         else if (step.Transfer != null) JsonSerializer.Serialize(writer,step.Transfer,options);
         else if (step.Edits != null) JsonSerializer.Serialize(writer, step.Edits, options);
@@ -194,7 +198,9 @@ static class Plan
 
     static (byte[] Data, List<object> Changes) Compile(Template t, Scope scope, Edit[] edits, List<Edit>? translations)
     {
+        if (edits == null) throw new InvalidDataException("invalid edit");
         Require(edits.Length > 0, "empty plan");
+        Require(edits.All(e => e != null && !string.IsNullOrEmpty(e.Track) && !string.IsNullOrEmpty(e.Action) && e.Values != null), "invalid edit");
         var result = t.Bytes.ToArray();
         var report = new List<object>();
         var arcs = new List<(PmmBoneKeyframe Left, PmmBoneKeyframe Right)>();

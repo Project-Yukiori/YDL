@@ -51,7 +51,7 @@ sealed class ExternalPmx
                 AssetPathSafety.RejectReparsePoints(fullMap);
                 Require(new FileInfo(fullMap).Length <= Package.MetadataLimit, "external PMX map exceeds 4 MiB");
                 cli?.At("binding", 1, jsonInput: true);
-                var manifest = Workspace.Load<PmxMapManifest>(fullMap);
+                var manifest = Workspace.Load<PmxMapManifest>(fullMap, "empty external PMX map");
                 cli?.At("binding", 1);
                 if (manifest is not { Actors: { Length: > 0 } actors })
                     throw new InvalidDataException("empty external PMX map");

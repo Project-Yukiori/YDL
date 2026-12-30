@@ -146,3 +146,5 @@ jobs:
         run: python -B sample/channels.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll channels-result
       - name: Verify --pmx-map and full external PMX workflow coverage
         run: python -B sample/external_workflow.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll external-workflow-result
+      - name: Verify dependency-scoped FK, multi-axis co-solving, sparse baking and external PMX parity
+        run: python -B sample/solve_multiaxis.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-multiaxis-result

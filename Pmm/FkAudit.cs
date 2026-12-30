@@ -8,13 +8,43 @@ static class FkAudit
 {
     // Keep the stored quaternion when keyed. Otherwise evaluate the same
     // local track as playback, without a world/parent inverse round trip.
+    internal static double[] GroupNeighbor(Template scene, FkSolve.BoneGroup group, int f, Lazy<MotionClip> clip)
+    {
+        var track = scene.Tracks[group.Track].Cast<PmmBoneKeyframe>();
+        var key = track.SingleOrDefault(k => k.Frame == f);
+        if (!group.IsMulti)
+        {
+            var axis = group.Axes[0];
+            var limit = group.Limits[0];
+            if (key != null) return [Hinge.Angle(key.Rotation, axis, limit)];
+            // Validate both source keys before interpolation can hide a small
+            // swing. The interpolated sample itself is never written to PMM.
+            var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
+            var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
+            if (left != null) Hinge.Angle(left.Rotation, axis);
+            if (right != null) Hinge.Angle(right.Rotation, axis);
+            var name = scene.Bound(group.Track).PmxName;
+            var local = clip.Value.Tracks.Single(t => t.BoneName == name);
+            var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
+            return [Hinge.SampleAngle(pose.Rotation, axis, limit)];
+        }
+        if (key != null) return MultiAxis.Angles(key.Rotation, group.Axes, group.Limits);
+        var mLeft = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
+        var mRight = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
+        if (mLeft != null) MultiAxis.Angles(mLeft.Rotation, group.Axes, group.Limits);
+        if (mRight != null) MultiAxis.Angles(mRight.Rotation, group.Axes, group.Limits);
+        var mName = scene.Bound(group.Track).PmxName;
+        var mLocal = clip.Value.Tracks.Single(t => t.BoneName == mName);
+        var mPose = CharacterAnimator.EvaluateTrack(mLocal, f, clip.Value.CurveOwnership, null);
+        return MultiAxis.SampleAngles(mPose.Rotation, group.Axes, group.Limits);
+    }
+
     internal static double Neighbor(Template scene, FkSolve.Joint joint, int f, Lazy<MotionClip> clip)
     {
+        if (joint.Group is { IsMulti: true } g) return GroupNeighbor(scene, g, f, clip)[joint.AxisIndex];
         var track = scene.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>();
         var key = track.SingleOrDefault(k => k.Frame == f);
         if (key != null) return Hinge.Angle(key.Rotation, joint.Axis, joint.Limit);
-        // Validate both source keys before interpolation can hide a small
-        // swing. The interpolated sample itself is never written to PMM.
         var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
         var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
         if (left != null) Hinge.Angle(left.Rotation, joint.Axis);
@@ -25,41 +55,81 @@ static class FkAudit
         return Hinge.SampleAngle(pose.Rotation, joint.Axis, joint.Limit);
     }
 
-    static object Motion(Template after, FkSolve.Joint joint, SolveRequest r, uint duration, Lazy<MotionClip> clip)
+    internal static double[] Neighbors(Template scene, FkSolve.Joint[] joints, int f, Lazy<MotionClip> clip)
     {
-        var track = after.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>();
-        var keys = track.Where(k => k.Frame >= r.Start && k.Frame < r.End).ToArray();
-        double[] angles = keys.Select(k => Hinge.Angle(k.Rotation,joint.Axis,joint.Limit)).ToArray();
-        var original = keys.Select(k => joint.Angle(k.Frame)).ToArray();
-        // Include the adjacent unchanged steps in both boundary accelerations.
-        double NeighborAt(int f) => Neighbor(after, joint, f, clip);
-        double[] Diff(double[] a) => a.Zip(a.Skip(1), (x,y) => y-x).ToArray();
-        double Peak(double[] a) => a.Max(x => Math.Abs(x));
+        var values = new double[joints.Length];
+        foreach (var group in FkSolve.Groups(joints))
+        {
+            var sample = GroupNeighbor(scene, group, f, clip);
+            for (int k = 0; k < group.JointIndices.Length; k++)
+                values[group.JointIndices[k]] = sample[k];
+        }
+        return values;
+    }
+
+    static object AxisMotion(JointLimit limit, System.Numerics.Vector3 axis, double[] original, double[] angles,
+        double? prevNeighbor, double? nextNeighbor, SolveRequest r)
+    {
+        static double[] Diff(double[] a) => a.Zip(a.Skip(1), (x, y) => y - x).ToArray();
+        static double Peak(double[] a) => a.Max(x => Math.Abs(x));
         var velocity = Diff(angles);
         var beforeSteps = Diff(original);
         var whole = velocity;
-        if (r.Start > 0)
+        if (prevNeighbor is double before)
         {
-            double entry = angles[0]-NeighborAt(r.Start-1);
+            double entry = angles[0] - before;
             whole = [entry, ..whole];
             beforeSteps = [entry, ..beforeSteps];
         }
-        if (r.End <= duration)
+        if (nextNeighbor is double after)
         {
-            double exit = NeighborAt(r.End)-angles[^1];
+            double exit = after - angles[^1];
             whole = [..whole, exit];
             beforeSteps = [..beforeSteps, exit];
         }
         double step = Peak(velocity), acceleration = Peak(Diff(whole));
-        if (angles.Any(a => a < joint.Limit.Min || a > joint.Limit.Max) || step >= 180 ||
+        if (angles.Any(a => a < limit.Min || a > limit.Max) || step >= 180 ||
             step > r.MaxStep || acceleration > r.MaxAcceleration)
-            throw new SolveFailure("FK range or continuity budget", new { joint.Limit, step, acceleration, angles });
+            throw new SolveFailure("FK range or continuity budget", new { Limit = limit, step, acceleration, angles });
         return new
         {
-            joint.Limit.Track, basis = ModelProfile.V(joint.Axis), original, angles,
+            limit.Track, basis = ModelProfile.V(axis), original, angles,
             stepBefore = Peak(Diff(original)), step, accelerationBefore = Peak(Diff(beforeSteps)), acceleration,
             stepsWithNeighbors = whole, accelerationSeries = Diff(whole)
         };
+    }
+
+    static object[] Motions(Template after, FkSolve.Joint[] joints, SolveRequest r, uint duration, Lazy<MotionClip> clip)
+    {
+        var result = new object[joints.Length];
+        foreach (var group in FkSolve.Groups(joints))
+        {
+            var track = after.Tracks[group.Track].Cast<PmmBoneKeyframe>();
+            var keys = track.Where(k => k.Frame >= r.Start && k.Frame < r.End).ToArray();
+            double[]? prevNeighbor = r.Start > 0 ? GroupNeighbor(after, group, r.Start - 1, clip) : null;
+            double[]? nextNeighbor = r.End <= duration ? GroupNeighbor(after, group, r.End, clip) : null;
+            if (!group.IsMulti)
+            {
+                int idx = group.JointIndices[0];
+                var joint = joints[idx];
+                double[] angles = keys.Select(k => Hinge.Angle(k.Rotation, joint.Axis, joint.Limit)).ToArray();
+                double[] original = keys.Select(k => joint.Angle(k.Frame)).ToArray();
+                result[idx] = AxisMotion(joint.Limit, joint.Axis, original, angles,
+                    prevNeighbor?[0], nextNeighbor?[0], r);
+                continue;
+            }
+            var afterByFrame = keys.Select(k => MultiAxis.Angles(k.Rotation, group.Axes, group.Limits)).ToArray();
+            var origByFrame = keys.Select(k => group.Angles(k.Frame)).ToArray();
+            for (int k = 0; k < group.JointIndices.Length; k++)
+            {
+                int idx = group.JointIndices[k];
+                double[] angles = afterByFrame.Select(a => a[k]).ToArray();
+                double[] original = origByFrame.Select(a => a[k]).ToArray();
+                result[idx] = AxisMotion(group.Limits[k], group.Axes[k], original, angles,
+                    prevNeighbor?[k], nextNeighbor?[k], r);
+            }
+        }
+        return result;
     }
 
     internal static object Watch(ContactFrame a, ContactFrame b, ContactRequest request)
@@ -152,7 +222,7 @@ static class FkAudit
         }
         var clip = new Lazy<MotionClip>(() => MmdBoneMotionAdapter.Convert(
             b.Plan.Models.Single(m => m.Source.Index == r.Actor).Motion));
-        var motion = joints.Select(j => Motion(after,j,r,b.DurationFrames,clip)).ToArray();
+        var motion = Motions(after, joints, r, b.DurationFrames, clip);
         return new
         {
             motion, review, peakError, changedWorldBones = changed, unchangedGuards = outside,
