@@ -30,7 +30,7 @@ static class BlendCommand
         }).ToArray();
     }
 
-    static bool Adjacent(PmxTriangle a,PmxTriangle b)
+    internal static bool Adjacent(PmxTriangle a,PmxTriangle b)
     {
         bool Shared(int i) => i==a.A || i==a.B || i==a.C;
         return Shared(b.A) || Shared(b.B) || Shared(b.C);

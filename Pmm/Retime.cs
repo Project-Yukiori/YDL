@@ -1,14 +1,22 @@
 using System.Buffers.Binary;
+using System.Text.Json.Serialization;
 using Yukiori.Formats;
 using static Template;
 
 static class Retime
 {
-    public sealed record Result(Template Updated, Scope Scope, object Report, FrameMap Mapping, int Last, int NewLast);
+    public sealed record Result(Template Updated, Scope Scope, object Report, bool Allowed, FrameMap Mapping, int Last, int NewLast);
     record Change(string Track, int Frame, int TargetFrame, int ObjectIndex,
         int[] Impact, long Offset, object Error, object? State);
 
-    public static Result Apply(Template source, Scope scope, RetimeRequest request)
+    sealed record TimingReport(object Mapping, int Last, int NewLast, List<Change> Changes, List<object> Markers,
+        object[] Anchors, IEnumerable<object> MorphSamples, IEnumerable<object> Cuts,
+        Guard[] LocksBefore, Guard[] LocksAfter, long[] PhysicsRecompute, object Audio,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TimingProtection.Evidence? Protection,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TimingSurface.Evidence? Surface,
+        string Limits);
+
+    public static Result Apply(Template source, Scope scope, RetimeRequest request, bool preview = false)
     {
         var tracks = Clock.Tracks(source);
         int last = Clock.Last(source.Doc, tracks);
@@ -85,16 +93,30 @@ static class Retime
                 $"marker mismatch {a.Track}@{a.Frame}");
         int newLast = Clock.Last(check.Doc, after);
         Require(newLast == map.At(last), "project last frame mismatch");
-        return new(check, mappedScope, new
+        var protection = request.Protection?.Check(source, check, map, last, newLast);
+        var surface = request.Surface?.Check(source, check, scope, map, last, newLast);
+        bool protectionOk = protection?.Passed ?? true;
+        bool surfaceOk = surface?.Passed ?? true;
+        bool allowed = protectionOk && surfaceOk;
+        if (!preview)
         {
-            mapping = map.Summary, last, newLast, changes, markers, anchors,
-            morphSamples = MorphTiming.Compare(source, check),
-            cuts = cuts.Select(a => new { from = new[] { a, a + 1 }, to = new[] { map.At(a), map.At(a + 1) } }),
-            locksBefore = scope.Locks, locksAfter = mappedScope.Locks,
-            physicsRecompute = new long[] { 0, (long)newLast + 1 },
-            audio = new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
-            limits = "Physics requires replay from rest. Foot sliding, contacts, penetration and rendered expression onset before/after unknown. Only event timing and scalar morph weights evaluated."
-        }, map, last, newLast);
+            Require(protectionOk, "timing protection failed");
+            Require(surfaceOk, "timing surface protection failed");
+        }
+        string limits = (protection != null, surface != null) switch
+        {
+            (true, true) => "Only declared support/contact probes and selected triangle pairs at integer frames. Physics, continuous contact, other surfaces and rendered results unknown.",
+            (true, false) => "Only declared probes at integer frames. Physics, continuous contact, other surfaces and rendered results unknown.",
+            (false, true) => "Selected triangle pairs at integer frames only. Physics, contact and continuous motion unknown.",
+            (false, false) => "Physics requires replay from rest. Foot sliding, contacts, penetration and rendered expression onset before/after unknown. Only event timing and scalar morph weights evaluated."
+        };
+        var report = new TimingReport(map.Summary, last, newLast, changes, markers, anchors,
+            MorphTiming.Compare(source, check),
+            cuts.Select(a => new { from = new[] { a, a + 1 }, to = new[] { map.At(a), map.At(a + 1) } }),
+            scope.Locks, mappedScope.Locks, [0, (long)newLast + 1],
+            new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
+            protection, surface, limits);
+        return new(check, mappedScope, report, allowed, map, last, newLast);
     }
 
     static void Patch(byte[] data, long offset, int frame, int target, string track)

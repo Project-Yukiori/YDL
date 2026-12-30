@@ -7,10 +7,9 @@ using static Template;
 
 record BlendSurface(string Pose,ContactPoint[] Vertices,ContactTriangle[] Faces)
 {
-    static BlendSurface Read(PmmProjectPlayback play,PmmModel actor,int[] faces,int[] vertices)
+    internal static ContactTriangle[] PublishedFaces(PmmProjectPlayback play,
+        (int Vertex,int Index,PmxModel Model) slice,int[] faces)
     {
-        int id=actor.Index;
-        var slice=ContactGeometry.Slice(play,id) ?? throw new InvalidDataException("hidden blend actor");
         var mesh=play.Frame.Surface.Snapshot;
         ContactPoint At(int v) => ContactPoint.From(Vector3.Transform(mesh.Vertices[slice.Vertex+v].Position,mesh.World));
         var triangles=new ContactTriangle[faces.Length];
@@ -24,6 +23,16 @@ record BlendSurface(string Pose,ContactPoint[] Vertices,ContactTriangle[] Faces)
             Require(i==original.A && j==original.B && k==original.C,"unexpected published face order");
             triangles[n]=new(index,i,j,k,At(i),At(j),At(k));
         }
+        return triangles;
+    }
+
+    static BlendSurface Read(PmmProjectPlayback play,PmmModel actor,int[] faces,int[] vertices)
+    {
+        int id=actor.Index;
+        var slice=ContactGeometry.Slice(play,id) ?? throw new InvalidDataException("hidden blend actor");
+        var mesh=play.Frame.Surface.Snapshot;
+        ContactPoint At(int v) => ContactPoint.From(Vector3.Transform(mesh.Vertices[slice.Vertex+v].Position,mesh.World));
+        var triangles=PublishedFaces(play,slice,faces);
         var matrices=new Matrix4x4[actor.BoneNames.Count+1];
         matrices[0]=mesh.World;
         for (int i=0;i<actor.BoneNames.Count;i++) matrices[i+1]=play.GetBoneWorldTransform(id,i);

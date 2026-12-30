@@ -15,6 +15,10 @@ __pycache__/
 /reopen-result/
 /vmd-result/
 /timing-result/
+/timing-contact-result/
+/timing-surface-result/
+/timing-combined-result/
+/timing-expression-result/
 /retime-compare-result/
 /retime-cut-result/
 /retime-pmx-result/

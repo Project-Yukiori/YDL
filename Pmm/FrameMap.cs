@@ -2,7 +2,11 @@ using static Template;
 
 // Omit both endpoints for the entire project. Speed is playback numerator/denominator.
 record RetimeRequest(int? Start = null, int? End = null, int[]? Speed = null,
-    int? Length = null, int[]? AudioAnchors = null);
+    int? Length = null, int[]? AudioAnchors = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    TimingProtection? Protection = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    TimingSurface? Surface = null);
 
 sealed class FrameMap
 {

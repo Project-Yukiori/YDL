@@ -1,5 +1,6 @@
 """Sparse PMM timing oracle. Compare time fields and all untouched bytes independently."""
 from fractions import Fraction
+from hashlib import sha256
 import json
 from pathlib import Path
 import struct
@@ -103,9 +104,21 @@ fast = save("fast", dict(start=420, end=480, speed=[9, 5], audioAnchors=[432, 45
 
 def retime(book, request, label, raw, timing, start, end, ratio, cut=True):
     preview = cli("retime-preview", book, request)
+    # Reconstruct the original five-field history independently, including the writer's line endings.
+    assert "protection" not in preview["report"]
+    raw_book = book.read_bytes()
+    legacy = json.loads(raw_book)
+    plan = json.loads(request.read_bytes())
+    fields = ("start", "end", "speed", "length", "audioAnchors")
+    legacy["history"].append({key: plan.get(key) for key in fields})
+    encoded = json.dumps(legacy, ensure_ascii=False, indent=2).encode()
+    if b"\r\n" in raw_book:
+        encoded = encoded.replace(b"\n", b"\r\n")
+    assert preview["token"] == sha256(encoded).hexdigest().upper()
     save(label+"-preview", preview)
     result = out/(label+".ydlp")
     assert cli("retime-apply", book, request, preview["token"], result) == preview
+    assert result.read_bytes() == encoded
     assert cli("info", result)["revision"] == preview["token"]
     copy = out/(label+".pmm")
     exported = cli("export", result, copy)
