@@ -77,6 +77,12 @@ static class Workspace
                 current=Splice.Apply(current,scope,Hash(Encode(prior)),splice.Splice).Scene;
                 Require(Hash(current.Bytes)==splice.Output,"splice replay differs");
             }
+            else if (step.Detach is {} detach)
+            {
+                var prior=book with { History=book.History[..i] };
+                Require(detach.Detach.Revision==Hash(Encode(prior)),"stale detach history");
+                current=detach.Replay(current,scope);
+            }
             else if (step.Grip is {} grip)
             {
                 var prior=book with { History=book.History[..i] };
