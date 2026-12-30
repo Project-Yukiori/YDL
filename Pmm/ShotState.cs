@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Application.MotionEditing;
 using Yukiori.Formats;
@@ -9,7 +10,8 @@ record CastMember(string Id, int Actor, string ModelSha256, string? Center = nul
     string[]? EyeTracks = null, string? BlinkTrack = null, ContactRequest[]? Contacts = null);
 record Plant(string Track, int Start, int End, double Tolerance);
 record Shot(string Revision, string Scene, string Name, string Summary, int Start, int End, int PrerollStart,
-    CastMember[] Cast, string[] Pending, Plant[] Plants);
+    CastMember[] Cast, string[] Pending, Plant[] Plants,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShotAuditRequest? Audit = null);
 record WorldPose(float[] Position, float[] Rotation);
 record FaceValue(float Weight, int Previous, int? Next, int? HoldFrom, int? HoldThrough);
 record ShotFrame(int Frame, Dictionary<string,WorldPose> World, Dictionary<string,FaceValue> Expressions,
@@ -17,6 +19,12 @@ record ShotFrame(int Frame, Dictionary<string,WorldPose> World, Dictionary<strin
 
 sealed class ShotState
 {
+    internal sealed record FrameExtras(
+        Dictionary<int, float[]?> Gaze,
+        Dictionary<int, ContactFrame[]> Contacts,
+        Dictionary<int, PmmModelKeyframe> ModelStates,
+        Dictionary<int, PmmAccessoryPose> Accessories);
+
     readonly Template scene;
     readonly Shot shot;
     readonly Dictionary<string,Func<PmmProjectPlayback,Pose>> bones = new();
@@ -27,7 +35,8 @@ sealed class ShotState
     {
         this.scene = scene;
         this.shot = shot;
-        var cast = shot.Cast;
+        Require(shot.Cast != null && shot.Cast.All(c => c != null), "incomplete or duplicate cast");
+        var cast = shot.Cast!;
         Require(cast.Length==scene.Doc.Models.Count && cast.Select(c=>c.Id).Distinct().Count()==cast.Length &&
             cast.Select(c=>c.Actor).Distinct().Count()==cast.Length,"incomplete or duplicate cast");
         foreach (var c in cast)
@@ -45,18 +54,98 @@ sealed class ShotState
             foreach (var track in new[]{c.Center,c.Gaze})
                 Require(track==null || tracks.Contains(track) && bones.ContainsKey(track),"invalid proxy");
             var eyes = c.EyeTracks ?? [];
-            Require((c.BlinkTrack==null || eyes.Contains(c.BlinkTrack)) && eyes.Distinct().Count()==eyes.Length &&
+            Require(eyes.All(k => k != null) && (c.BlinkTrack==null || eyes.Contains(c.BlinkTrack)) &&
+                eyes.Distinct().Count()==eyes.Length &&
                 eyes.All(k=>tracks.Contains(k) && faces.ContainsKey(k)),
                 "invalid eye tracks");
+            var contacts = c.Contacts ?? [];
+            foreach (var cq in contacts)
+                Require(cq != null && cq.Source != null && cq.Point != null && cq.Axis != null && cq.TargetPoint != null,
+                    "invalid arguments");
             var window = new ObservationRequest(c.Actor,tracks,shot.Start,shot.End);
-            probes.Add(c.Actor,(c.Contacts ?? []).Select(q=>new Contact(scene,window,q)).ToArray());
+            probes.Add(c.Actor,contacts.Select(q=>new Contact(scene,window,q)).ToArray());
         }
-        foreach (var p in shot.Plants)
-            Require(bones.ContainsKey(p.Track) && p.Start>=shot.Start && p.End>p.Start && p.End<=shot.End &&
+        Require(shot.Plants != null, "invalid planting window");
+        foreach (var p in shot.Plants!)
+            Require(p != null && p.Track != null && bones.ContainsKey(p.Track) && p.Start>=shot.Start && p.End>p.Start && p.End<=shot.End &&
                 double.IsFinite(p.Tolerance) && p.Tolerance>=0,"invalid planting window");
     }
 
     public Vector3 Position(PmmProjectPlayback play, string track) => bones[track](play).World!.Value.Translation;
+    internal Matrix4x4 WorldMatrix(PmmProjectPlayback play, string track) => bones[track](play).World!.Value;
+
+    internal static PmmDocument KinematicCopy(PmmDocument doc) => new()
+    {
+        Version = doc.Version,
+        AnsiCodePage = doc.AnsiCodePage,
+        HeaderBytes = doc.HeaderBytes,
+        OutputWidth = doc.OutputWidth,
+        OutputHeight = doc.OutputHeight,
+        TimelineWidth = doc.TimelineWidth,
+        CameraFov = doc.CameraFov,
+        PanelStates = doc.PanelStates,
+        SelectedModelIndex = doc.SelectedModelIndex,
+        Models = doc.Models,
+        V1ModelNames = doc.V1ModelNames,
+        Camera = doc.Camera,
+        Light = doc.Light,
+        SelectedAccessoryIndex = doc.SelectedAccessoryIndex,
+        AccessoryHorizontalScroll = doc.AccessoryHorizontalScroll,
+        AccessoryNames = doc.AccessoryNames,
+        Accessories = doc.Accessories,
+        CurrentFrame = doc.CurrentFrame,
+        Settings = new()
+        {
+            Offset = doc.Settings.Offset,
+            HorizontalScroll = doc.Settings.HorizontalScroll,
+            HorizontalScrollThumb = doc.Settings.HorizontalScrollThumb,
+            EditingMode = doc.Settings.EditingMode,
+            CameraLookMode = doc.Settings.CameraLookMode,
+            LoopEnabled = doc.Settings.LoopEnabled,
+            BeginFrameEnabled = doc.Settings.BeginFrameEnabled,
+            EndFrameEnabled = doc.Settings.EndFrameEnabled,
+            BeginFrame = doc.Settings.BeginFrame,
+            EndFrame = doc.Settings.EndFrame,
+            AudioEnabled = doc.Settings.AudioEnabled,
+            AudioPath = doc.Settings.AudioPath,
+            VideoOffsetX = doc.Settings.VideoOffsetX,
+            VideoOffsetY = doc.Settings.VideoOffsetY,
+            VideoScale = doc.Settings.VideoScale,
+            VideoPath = doc.Settings.VideoPath,
+            VideoEnabledRaw = doc.Settings.VideoEnabledRaw,
+            ImageOffsetX = doc.Settings.ImageOffsetX,
+            ImageOffsetY = doc.Settings.ImageOffsetY,
+            ImageScale = doc.Settings.ImageScale,
+            ImagePath = doc.Settings.ImagePath,
+            ImageEnabled = doc.Settings.ImageEnabled,
+            InformationShown = doc.Settings.InformationShown,
+            GridAndAxisShown = doc.Settings.GridAndAxisShown,
+            GroundShadowShown = doc.Settings.GroundShadowShown,
+            PreferredFps = doc.Settings.PreferredFps,
+            ScreenCaptureMode = doc.Settings.ScreenCaptureMode,
+            AccessoryIndexAfterModels = doc.Settings.AccessoryIndexAfterModels,
+            GroundShadowBrightness = doc.Settings.GroundShadowBrightness,
+            TranslucentGroundShadowEnabled = doc.Settings.TranslucentGroundShadowEnabled,
+            PhysicsSimulationMode = 0,
+            EdgeColorRgb = doc.Settings.EdgeColorRgb,
+            BlackBackgroundEnabled = doc.Settings.BlackBackgroundEnabled,
+            CameraLookAtModelIndex = doc.Settings.CameraLookAtModelIndex,
+            CameraLookAtBoneIndex = doc.Settings.CameraLookAtBoneIndex,
+            UnknownMatrix = doc.Settings.UnknownMatrix,
+            FollowingLookAtRaw = doc.Settings.FollowingLookAtRaw,
+            UnknownBooleanRaw = doc.Settings.UnknownBooleanRaw,
+            PhysicsGroundEnabled = doc.Settings.PhysicsGroundEnabled,
+            CurrentFrameText = doc.Settings.CurrentFrameText,
+            SelectionTrailerFlag = doc.Settings.SelectionTrailerFlag,
+            ModelSelections = doc.Settings.ModelSelections,
+        },
+        Gravity = doc.Gravity,
+        SelfShadow = doc.SelfShadow,
+        ParsedLength = doc.ParsedLength,
+        BytesConsumed = doc.BytesConsumed,
+        UnknownTail = doc.UnknownTail,
+        Diagnostics = doc.Diagnostics,
+    };
 
     FaceValue Expression(string track, int f)
     {
@@ -78,32 +167,45 @@ sealed class ShotState
         return new(V(position),[q.X,q.Y,q.Z,q.W]);
     }
 
-    public ShotFrame Sample(PmmProjectPlayback play)
+    public ShotFrame Sample(PmmProjectPlayback play) => SampleDetailed(play).Frame;
+
+    internal (ShotFrame Frame, FrameExtras Extras) SampleDetailed(PmmProjectPlayback play)
     {
         int f = (int)play.CurrentFrame;
         var world = bones.ToDictionary(k=>k.Key,k=>World(k.Value(play).World!.Value));
         var bindings = new Dictionary<string,object>();
         var proxies = new Dictionary<string,object>();
+        var gazeMap = new Dictionary<int, float[]?>();
+        var contactMap = new Dictionary<int, ContactFrame[]>();
+        var modelStateMap = new Dictionary<int, PmmModelKeyframe>();
+        var accessoryMap = new Dictionary<int, PmmAccessoryPose>();
+
         foreach (var role in shot.Cast)
         {
             var m = scene.Doc.Models.Single(m=>m.Index==role.Actor);
             var active = PmmMotionAdapter.EvaluateDiscreteKeyframe(m.InitialModelKeyframe,m.ModelKeyframes,(uint)f);
+            modelStateMap[role.Actor] = active;
             bindings[$"m{role.Actor}"] = new { m.ConstraintBoneIndices, m.OutsideParentSubjectBoneIndices,
                 state = Clock.Event(active) };
+            float[]? gaze = role.Gaze==null ? null : V(Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitZ,
+                bones[role.Gaze](play).World!.Value)));
+            var contacts = probes[role.Actor].Select(p=>p.Sample(play)).ToArray();
+            gazeMap[role.Actor] = gaze;
+            contactMap[role.Actor] = contacts;
             proxies[role.Id] = new
             {
                 center = role.Center==null ? null : world[role.Center].Position,
-                gaze = role.Gaze==null ? null : V(Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitZ,
-                    bones[role.Gaze](play).World!.Value))),
+                gaze,
                 supports = shot.Plants.Where(p=>p.Track.StartsWith($"m{role.Actor}/",StringComparison.Ordinal) &&
                     p.Start<=f && f<p.End).Select(p=>p.Track).ToArray(),
-                contacts = probes[role.Actor].Select(p=>p.Sample(play)).ToArray()
+                contacts
             };
         }
         foreach (var a in scene.Doc.Accessories)
         {
             string id = $"a{a.Index}";
             var pose = PmmTrackSampling.AccessoryAt(scene.Doc,a.Index,f);
+            accessoryMap[a.Index] = pose;
             var parent = pose.ParentModelIndex<0 ? Matrix4x4.Identity :
                 play.GetBoneWorldTransform(pose.ParentModelIndex,pose.ParentBoneIndex);
             world[id] = World(PmmAccessoryScene.WorldTransform(pose,parent));
@@ -113,8 +215,9 @@ sealed class ShotState
         world["camera"] = World(Observation.Camera(play).World!.Value);
         var camera = play.CameraPose;
         bindings["camera"] = new { camera.ParentModelIndex,camera.ParentBoneIndex,camera.IgnoreParentRotation };
-        return new(f,world,faces.Keys.ToDictionary(k=>k,k=>Expression(k,f)),bindings,proxies,
+        var frame = new ShotFrame(f,world,faces.Keys.ToDictionary(k=>k,k=>Expression(k,f)),bindings,proxies,
             new { camera.Fov,camera.Distance,camera.Perspective,play.Camera.OrthographicHeight,
                 play.Camera.Near,play.Camera.Far,play.Plan.OutputWidth,play.Plan.OutputHeight });
+        return (frame, new(gazeMap, contactMap, modelStateMap, accessoryMap));
     }
 }

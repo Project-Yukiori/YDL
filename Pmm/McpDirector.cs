@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
@@ -19,7 +20,8 @@ internal sealed class McpDirector : IMcpBridge
         int? PrerollStart = null,
         CastMember[]? Cast = null,
         string[]? Pending = null,
-        Plant[]? Plants = null);
+        Plant[]? Plants = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ShotAuditRequest? Audit = null);
     record PatchPreviewArgs(Edit[] Edits, string? Revision = null);
     record RetimePreviewArgs(RetimeRequest Request);
     record SolvePreviewArgs(SolveRequest Request);
@@ -183,6 +185,9 @@ internal sealed class McpDirector : IMcpBridge
         if (req.Plants != null)
             foreach (var p in req.Plants)
                 Arg(p != null && p.Track != null);
+        if (req.Audit?.BlinkCandidates != null)
+            foreach (var b in req.Audit.BlinkCandidates)
+                Arg(b != null && b.Track != null);
     }
 
     static void ValidateRetime(RetimeRequest? req)
@@ -380,7 +385,11 @@ internal sealed class McpDirector : IMcpBridge
                 }
                 else
                 {
-                    using var play = scene.Playback(Observation.ForPlayback(scene.Doc), bonesOnly: true);
+                    var playbackBase = scene.Doc.Settings.PhysicsSimulationMode != 0 &&
+                        req.Audit?.AllowKinematicWithoutPhysics == true
+                        ? ShotState.KinematicCopy(scene.Doc)
+                        : scene.Doc;
+                    using var play = scene.Playback(Observation.ForPlayback(playbackBase), bonesOnly: true);
                     int maxEnd = play.DurationFrames >= int.MaxValue ? int.MaxValue : checked((int)play.DurationFrames + 1);
                     end = Math.Min(scope.End, maxEnd);
                     if (req.Start is null && start >= end)
@@ -400,7 +409,8 @@ internal sealed class McpDirector : IMcpBridge
                     prerollStart,
                     cast,
                     req.Pending ?? [],
-                    req.Plants ?? []);
+                    req.Plants ?? [],
+                    req.Audit);
                 return ShotSnapshot.Capture(scene, scope, revision, shot).Summary();
             }
 
@@ -651,6 +661,11 @@ internal sealed class McpDirector : IMcpBridge
             "invalid proxy" => "invalid proxy",
             "invalid eye tracks" => "invalid eye tracks",
             "invalid planting window" => "invalid planting window",
+            "undeclared blink" => "undeclared blink",
+            "invalid blink candidate" => "invalid blink candidate",
+            "declare seam intent" => "declare seam intent",
+            "invalid budgets" => "invalid budgets",
+            "preview does not simulate physics" => "preview does not simulate physics",
             string s when s.StartsWith("manual lock ", StringComparison.Ordinal) => "manual lock",
             string s when s.StartsWith("outside selection ", StringComparison.Ordinal) => "outside selection",
             string s when s.StartsWith("ambiguous half turn ", StringComparison.Ordinal) => "ambiguous half turn",

@@ -7,6 +7,8 @@ record ShotPatch(string Snapshot, Edit[] Edits, Blink[] Blinks)
 {
     Edit[] Compile(Template scene, Shot shot, Scope scope)
     {
+        if (Edits is null || Edits.Any(e => e is null)) throw new InvalidDataException("invalid edit");
+        if (Blinks is null || Blinks.Any(b => b is null)) throw new InvalidDataException("invalid blink");
         var role = shot.Cast.Single(c=>c.Actor==scope.Actor);
         var eyes = role.EyeTracks ?? [];
         Require(!Edits.Any(e=>eyes.Contains(e.Track)),"use blink for declared eye tracks");
@@ -40,6 +42,7 @@ record ShotPatch(string Snapshot, Edit[] Edits, Blink[] Blinks)
 
     public static void Run(string[] args, Book book, Template scene, ShotSnapshot before)
     {
+        Require(scene.Doc.Settings.PhysicsSimulationMode == 0, "preview does not simulate physics");
         var patch = Load<ShotPatch>(args[3]);
         Require(patch.Snapshot==before.Digest(),"stale shot patch");
         var shot = before.Request;
