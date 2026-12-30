@@ -6,10 +6,30 @@ using static Workspace;
 if (args is ["mcp",..]) return McpServer.Run(args[1..]);
 if (args is ["feedback",..]) return FeedbackCli.Run(args[1..]);
 
+var cli = CliReport.Take(ref args, "Ydl.Pmm");
 bool external = args is ["--pmx" or "assets" or "bindings" or "legacy-inspect", ..];
 try
 {
-    var selection = ExternalPmx.Read(ref args);
+    var selection = ExternalPmx.Read(ref args, cli);
+    cli?.Select(args, "import-vmd", "export-vmd", "assets", "inspect", "import", "info",
+        "diagnose", "preview", "apply", "compare", "undo", "export");
+
+    int Page(string page)
+    {
+        cli?.At("arguments", 2);
+        int value = int.Parse(page);
+        cli?.At("open", 1);
+        return value;
+    }
+
+    void Inspect(Template template)
+    {
+        var inspection = template.Inspect();
+        if (cli == null) Print(inspection);
+        else cli.Success(new { sha256 = Hash(template.Bytes), actorCount = template.Doc.Models.Count,
+            trackCount = template.Tracks.Count, codePage = template.Doc.AnsiCodePage });
+    }
+
     switch (args)
     {
         case ["vmd-draft", var project, var motion, var draftRequest, var output]:
@@ -21,11 +41,11 @@ try
             break;
         case ["import-vmd", _, _]:
         case ["import-vmd", _, _, _]:
-            Exchange.ImportFile(args[1], args[2], args.Length == 4 ? args[3] : null);
+            Exchange.ImportFile(args[1], args[2], args.Length == 4 ? args[3] : null, cli);
             break;
         case ["export-vmd", _, _]:
         case ["export-vmd", _, _, "--motion-only"]:
-            Exchange.ExportFile(args[1], args[2], args.Length == 4);
+            Exchange.ExportFile(args[1], args[2], args.Length == 4, cli);
             break;
         case ["splice-preview", _, _]:
         case ["splice-apply", _, _, _, _]:
@@ -108,18 +128,24 @@ try
             Print(BindingAudit.Report(input, int.Parse(page), selection));
             break;
         case ["assets", var input, var page]:
-            Print(ExternalPmx.Inventory(input, int.Parse(page), selection));
+            var inventory = ExternalPmx.Inventory(input, Page(page), selection, cli != null);
+            if (cli == null) Print(inventory);
+            else cli.Success(inventory);
             break;
         case ["inspect", var input, var page]:
-            Print(new Template(input, int.Parse(page), selection: selection).Inspect());
+            Inspect(new Template(input, Page(page), selection: selection));
             break;
         case ["import", var input, var page, var policy, var output]:
+            cli?.At("arguments", 1);
             Require(Path.GetExtension(input).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
-            var source = new Template(input, int.Parse(page), selection: selection);
+            var source = new Template(input, Page(page), selection: selection);
+            cli?.At("scope", 3, jsonInput: true);
             var scope = Load<Scope>(policy);
+            cli?.At("scope", 3);
             Plan.Validate(source, scope);
+            cli?.At("save", 4);
             Save(input, output, new(Format, Path.GetFileName(input), source.Doc.AnsiCodePage, Hash(source.Bytes), source.Files, scope, []));
-            Print(source.Inspect());
+            Inspect(source);
             break;
         case ["advise", var project, var intent, var destination]:
             var take = Open(project, selection);
@@ -139,7 +165,13 @@ try
             Print(Observation.Read(observed.Current, observed.Scope, observed.Revision, Load<ObservationRequest>(requestPath)));
             break;
         case ["info", var project]:
-            var opened = Open(project, selection);
+            var opened = Open(project, selection, cli);
+            if (cli != null)
+            {
+                cli.Success(new { format = Format, revision = opened.Revision, actor = opened.Scope.Actor,
+                    dependencyCount = opened.Book.Files.Count, stepCount = opened.Book.History.Length });
+                break;
+            }
             Print(new
             {
                 opened.Book.Format, mode = "external", opened.Revision,
@@ -152,7 +184,14 @@ try
             Print(CurveSeam.Review(project, Load<SeamRequest>(requestPath), selection));
             break;
         case ["diagnose", var project]:
-            var session = Open(project, selection);
+            var session = Open(project, selection, cli);
+            if (cli != null)
+            {
+                cli.At("diagnose");
+                cli.Success(new { revision = session.Revision, actor = session.Scope.Actor,
+                    keyCount = Plan.Diagnose(session.Current, session.Scope).Count() });
+                break;
+            }
             Print(new { session.Revision, session.Scope, tracks = Plan.Diagnose(session.Current, session.Scope), info = session.Current.Inspect() });
             break;
         case ["solve-preview", _, _]:
@@ -188,8 +227,10 @@ try
         case ["preview", _, _]:
         case ["apply", _, _, _, _]:
         case ["compare", _, _, _, _, _]:
-            var loaded = Open(args[1], selection);
+            var loaded = Open(args[1], selection, cli);
+            cli?.At("patch", 2, jsonInput: true);
             var edits = Load<Edit[]>(args[2]);
+            cli?.At("plan", 2);
             var (data, changes) = Plan.Apply(loaded.Current, loaded.Scope, edits);
             var next = loaded.Book with { History = [.. loaded.Book.History, new Step(edits, null)] };
             string token = Hash(Encode(next));
@@ -202,30 +243,50 @@ try
             }
             if (args[0] != "preview")
             {
+                cli?.At("approval", 3);
                 Require(token == args[3], "stale preview");
-                if (args[0] == "apply") Save(args[1], args[4], next);
-                else Compare(loaded.Current, data, args[4], args[5]);
+                if (args[0] == "apply")
+                {
+                    cli?.At("save", 4);
+                    Save(args[1], args[4], next);
+                }
+                else Compare(loaded.Current, data, args[4], args[5], report: cli);
             }
-            Print(new { loaded.Revision, loaded.Book.Original, loaded.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
+            if (cli == null)
+                Print(new { loaded.Revision, loaded.Book.Original, loaded.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
+            else cli.Success(new { revision = loaded.Revision, token, editCount = changes.Count,
+                pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
             break;
         case ["undo", var project, var revision, var output]:
-            var checkedBook = Open(project, selection);
+            var checkedBook = Open(project, selection, cli);
+            cli?.At("approval", 2);
             Require(checkedBook.Revision == revision && checkedBook.Book.History.Length > 0, "undo mismatch");
-            Save(project, output, checkedBook.Book with { History = checkedBook.Book.History[..^1] });
+            var prior = checkedBook.Book with { History = checkedBook.Book.History[..^1] };
+            cli?.At("save", 3);
+            Save(project, output, prior);
+            cli?.Success(new { revision = Hash(Encode(prior)) });
             break;
         case ["export", var project, var output]:
-            var saved = Open(project, selection);
+            var saved = Open(project, selection, cli);
+            cli?.At("save", 2);
             SameFolder(project, output, ".pmm");
+            cli?.At("encode");
             var bytes = PmmWriter.ToBytes(saved.Current.Doc);
             Require(bytes.AsSpan().SequenceEqual(saved.Current.Bytes), "writer changed template");
             Parse(bytes, saved.Book.Page);
+            cli?.At("save", 2);
             Publish(output, bytes);
+            cli?.At("readback", 2);
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
-            Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
+            Inspect(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files));
             break;
         default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json | vmd-copy project request.json token --accept-loss new.vmd | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
+}
+catch (Exception ex) when (cli != null)
+{
+    return cli.Fail(ex);
 }
 catch (Exception) when (args is ["retime-expression", ..])
 {

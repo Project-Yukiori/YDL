@@ -13,7 +13,7 @@ record Delivery(string Snapshot,Hand From,Hand To,int Prop,int Frame,int Root,do
     public static Delivery Parse(string file)
     {
         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(file));
-        var lines = File.ReadAllLines(file).Where(s=>!string.IsNullOrWhiteSpace(s))
+        var lines = ScriptHeader.Body(File.ReadAllLines(file), "handoff").Where(s=>!string.IsNullOrWhiteSpace(s))
             .Select(s=>s.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).ToArray();
         string[] Line(int i,string verb,int n)
         {

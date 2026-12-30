@@ -42,10 +42,12 @@ __pycache__/
 /layers-result/
 /feedback-result/
 /bridge-result/
+/cli-report-result/
 /quaternion-result/
 /keys-result/
 /bindings-result/
 /relink-result/
+/script-version-result/
 /vmd-curves-result/
 /capacity-result/
 /motion-copy-result/

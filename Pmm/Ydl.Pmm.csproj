@@ -13,7 +13,7 @@
   <ItemGroup>
     <Compile Remove="Checks/**/*.cs" />
     <InternalsVisibleTo Include="Ydl.RasterChecks" />
-    <Compile Include="../Scene.cs;../Package.cs" />
+    <Compile Include="../Scene.cs;../Package.cs;../ScriptHeader.cs;../CliReport.cs" />
     <None Update="review.template" CopyToOutputDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <Compile Condition="Exists('$(Src)/Yukiori.Formats/PmmReader.cs')" Include="$(Src)/Yukiori.Core/**/*.cs;$(Src)/Yukiori.Animation/**/*.cs;$(Src)/Yukiori.Formats/**/*.cs;$(Src)/Yukiori.Application/**/*.cs;$(Src)/Yukiori.Physics/**/*.cs;$(Src)/Yukiori.Rendering.D3D12/**/*.cs" Exclude="$(Src)/**/obj/**;$(Src)/**/bin/**"/>

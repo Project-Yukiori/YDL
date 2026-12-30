@@ -22,9 +22,9 @@ static partial class Scene
         return Package.Hash(Encoding.ASCII.GetBytes(string.Join('\n',parts)));
     }
 
-    public static (Package Result,JsonObject Report) Prepare(Package original,string script)
+    public static (Package Result,JsonObject Report) Prepare(Package original,string script,CliReport? cli = null,int input = 2)
     {
-        var (bytes,report,scriptBytes) = Edit(original.Source,script);
+        var (bytes,report,scriptBytes) = Edit(original.Source,script,cli,input);
         var result = original with {
             Source=bytes,
             Manifest=original.Manifest with {SourceSha256=Package.Hash(bytes)}

@@ -6,26 +6,32 @@ using static Template;
 // Constructed only by the CLI. Neither a PMM path nor a saved digest is read authority.
 sealed class ExternalPmx
 {
-    private ExternalPmx() { }
+    readonly CliReport? report;
+    private ExternalPmx(CliReport? report) => this.report = report;
 
-    readonly Dictionary<byte, (string Record, string File)> selected = new();
+    readonly Dictionary<byte, (string Record, string File, int Word)> selected = new();
     public const string Notice = "External PMX selection is valid for this command only. The native PMM keeps " +
         "its original references. Check them before opening separately and reselect the models if needed.";
 
-    public static ExternalPmx? Read(ref string[] args)
+    public static ExternalPmx? Read(ref string[] args, CliReport? cli = null)
     {
         if (args is not ["--pmx", ..]) return null;
-        var result = new ExternalPmx();
+        var result = new ExternalPmx(cli);
         while (args is ["--pmx", ..])
         {
+            cli?.At("binding", 0);
             Require(args.Length >= 4, "expected --pmx actor record absolute-file.pmx");
+            cli?.At("binding", 3);
             var path = args[3];
             Require(AssetPathSafety.TryValidatePath(path, false, out _) && Path.IsPathFullyQualified(path) &&
                 Path.GetExtension(path).Equals(".pmx", StringComparison.OrdinalIgnoreCase), "invalid external PMX path");
-            Require(byte.TryParse(args[1], out var actor) && result.selected.TryAdd(actor, (args[2], Path.GetFullPath(path))),
+            cli?.At("binding", 1);
+            Require(byte.TryParse(args[1], out var actor) && result.selected.TryAdd(actor, (args[2], Path.GetFullPath(path), result.selected.Count * 4)),
                 "invalid or duplicate external PMX actor");
             args = args[4..];
+            cli?.Bound();
         }
+        cli?.At("arguments");
         Require(args is ["assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
             "retime-preview" or "retime-expression" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "impact" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
         if (args is ["advise", _, _, var proposal]) Workspace.SameFolder(args[1], proposal, ".json");
@@ -45,10 +51,17 @@ sealed class ExternalPmx
         foreach (var (index, choice) in selected)
         {
             var model = doc.Models.SingleOrDefault(m => m.Index == index);
-            Require(model != null && Record(model) == choice.Record, "unknown actor or stale PMM record");
+            if (model == null || Record(model) != choice.Record)
+            {
+                report?.BindingFailure(choice.Word + (model == null ? 1 : 2));
+                throw new InvalidDataException("unknown actor or stale PMM record");
+            }
             string library = Path.GetDirectoryName(choice.File)!;
-            Require(!AssetPathSafety.IsPathWithinDirectory(project, library),
-                "keep the project outside the model directory");
+            if (AssetPathSafety.IsPathWithinDirectory(project, library))
+            {
+                report?.BindingFailure(choice.Word + 3);
+                throw new InvalidDataException("keep the project outside the model directory");
+            }
         }
     }
 
@@ -113,7 +126,7 @@ sealed class ExternalPmx
         return (doc, folder);
     }
 
-    public static object Inventory(string input, int page, ExternalPmx? selection)
+    public static object Inventory(string input, int page, ExternalPmx? selection, bool summary = false)
     {
         var (doc, folder) = OpenTemplate(input, page, selection);
         var actors = doc.Models.Select(m =>
@@ -123,6 +136,7 @@ sealed class ExternalPmx
             return new { m.Index, name = m.Name.Value, record = Record(m), file = Path.GetFileName(m.Path.Value),
                 native = Status(native), external = chosen != null, candidate = Candidate(chosen ?? native, chosen != null) };
         }).ToArray();
+        if (summary) return new { actors = actors.Select(a => new { index = a.Index, a.record, a.native, a.external }) };
         var other = doc.Accessories.Select(a => a.Path)
             .Concat([doc.Settings.AudioPath, doc.Settings.VideoPath, doc.Settings.ImagePath])
             .Where(p => p.Value.Length != 0)

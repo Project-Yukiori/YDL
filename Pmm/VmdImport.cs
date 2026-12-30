@@ -36,25 +36,32 @@ static class Exchange
         return original;
     }
 
-    public static void ImportFile(string source, string target, string? policy)
+    public static void ImportFile(string source, string target, string? policy, CliReport? cli = null)
     {
+        cli?.At("open", 1);
         var original = ReadSource(source);
+        if (policy != null) cli?.At("locks", 3, jsonInput: true);
         JsonElement locks = policy == null ? NoLocks
             : Workspace.Load<JsonElement>(policy);
+        cli?.At("decode");
         var data = Import(original, locks);
         var package = new Package(data, new Header(1, "embedded", Package.Hash(data), []), new());
+        cli?.At("save", 2);
         package.Save(target);
-        Report(data, original, "import-vmd");
+        Report(data, original, "import-vmd", cli);
     }
 
-    public static void ExportFile(string source, string target, bool motionOnly)
+    public static void ExportFile(string source, string target, bool motionOnly, CliReport? cli = null)
     {
+        cli?.At("open", 1);
         var package = Package.Open(source);
+        cli?.At("encode", 1);
         var bytes = ExportMotion(package.Source, motionOnly);
         // Re-read before publication so every output meets the same byte contract as import.
         VerifyCopy(bytes);
+        cli?.At("save", 2);
         Workspace.Publish(target, bytes);
-        Report(package.Source, bytes, "export-vmd");
+        Report(package.Source, bytes, "export-vmd", cli);
     }
 
     internal static void CheckRecordCount(long count) =>
@@ -66,7 +73,7 @@ static class Exchange
         Import(bytes, NoLocks);
     }
 
-    static void Report(byte[] data, byte[] bytes, string command)
+    static void Report(byte[] data, byte[] bytes, string command, CliReport? cli)
     {
         using var scene = JsonDocument.Parse(data.AsMemory(data.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0));
         var root = scene.RootElement;
@@ -78,6 +85,13 @@ static class Exchange
         }).ToArray();
         bool camera = tracks.Any(t => t.kind == "camera");
         bool actor = tracks.Any(t => t.kind != "camera");
+        if (cli != null)
+        {
+            cli.Success(new { version = "0002", codePage = 932, fps = 30, sha256 = Package.Hash(bytes),
+                trackCount = tracks.Length, projectLocks = root.GetProperty("locks").GetArrayLength(),
+                projectResources = root.GetProperty("resources").GetArrayLength() });
+            return;
+        }
         Workspace.Print(new
         {
             command,

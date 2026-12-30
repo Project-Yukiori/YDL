@@ -4,18 +4,25 @@ using J = System.Text.Json.JsonElement;
 
 static partial class Scene
 {
-    public static (byte[] Bytes, byte[] Report, Package.Usage ScriptBytes) Edit(byte[] source,string script)
+    public static (byte[] Bytes, byte[] Report, Package.Usage ScriptBytes) Edit(byte[] source,string script,CliReport? cli = null,int input = 2)
     {
+        cli?.At("script", input);
         using var file = Package.Input(script);
         var (data, scriptBytes) = ReadScript(file);
         string text = new UTF8Encoding(false,true).GetString(WithoutBom(data));
+        cli?.At("project");
         var view = Expand(source);
         var tracks = Index(view.ProjectRoot,"tracks");
         var fields = new Dictionary<J,byte[]>();
         var curves = new CurvePlan();
         var shifted = new Dictionary<string,int>();
-        foreach (string line in text.Split('\n'))
+        cli?.At("script", input);
+        var body = ScriptHeader.Body(text.Split('\n'), "shot", out int skippedLines, n => cli?.ScriptLine(n));
+        int lineNumber = skippedLines;
+        foreach (string line in body)
         {
+            lineNumber++;
+            cli?.ScriptLine(lineNumber);
             var tokens = line.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
             if (tokens.Length == 0) continue;
             Require(tokens.Length >= 2 && tracks.ContainsKey(tokens[1]),"unknown track or syntax: "+line);
@@ -64,6 +71,7 @@ static partial class Scene
                 default: throw new InvalidDataException("syntax: "+line);
             }
         }
+        cli?.At("plan");
         curves.Finish(view,fields);
         byte[] result = Rewrite(source,view,fields);
         var next = Expand(result);

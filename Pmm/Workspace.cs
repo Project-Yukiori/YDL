@@ -21,7 +21,7 @@ static class Workspace
         {
             Span<byte> magic = stackalloc byte[5];
             file.ReadExactly(magic);
-            Require(!magic.SequenceEqual("YDLP1"u8), "YDLP1 embedded package. Use Ydl info or Ydl show");
+            Require(!magic.SequenceEqual("YDLP1"u8), "YDLP1 embedded package. Use Ydl info or Ydl show (byte 0). Select a YDL-PMM/1 project for PMM scripts");
             file.Position = 0;
         }
         using var reader = new StreamReader(file);
@@ -56,9 +56,11 @@ static class Workspace
         Publish(output, Encode(book));
     }
 
-    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path, ExternalPmx? selection = null)
+    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path, ExternalPmx? selection = null, CliReport? cli = null)
     {
+        cli?.At("open", 1, jsonInput: true);
         var book = Load<Book>(path);
+        cli?.At("open", 1);
         Require(book.Files != null && book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
             && book.TemplateName.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase), "invalid template reference");
         var file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, book.TemplateName);
@@ -101,20 +103,23 @@ static class Workspace
         return (book, current, scope, Hash(Encode(book)));
     }
 
-    public static void Compare(Template source, byte[] proposal, string output, string list, Stage? stage=null)
+    public static void Compare(Template source, byte[] proposal, string output, string list, Stage? stage=null, CliReport? report=null)
     {
+        report?.At("arguments", 5);
         int[] frames = list.Split(',').Select(int.Parse).ToArray();
         Require(frames.All(f => f >= 0) && frames.Distinct().Count() == frames.Length, "invalid frame selection");
-        PublishReview(source,proposal,output,frames.Select(f => new ReviewPair(f,f)).ToArray(),stage);
+        PublishReview(source,proposal,output,frames.Select(f => new ReviewPair(f,f)).ToArray(),stage,report: report);
     }
 
     // One staging directory and one renderer per attempt, including both sides of every pair.
     public static void PublishReview(Template source, byte[] proposal, string output, ReviewPair[] pairs,
-        Stage? stage, object? timeline = null)
+        Stage? stage, object? timeline = null, CliReport? report = null)
     {
+        report?.At("save", 4);
         string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
         AssetPathSafety.RejectReparsePoints(path);
         Require(!Path.Exists(path) && Directory.Exists(Path.GetDirectoryName(path)), "need new review directory under existing parent");
+        report?.At("compare");
         string mode = Environment.GetEnvironmentVariable("YDL_RENDERER") ?? "auto";
         try { Attempt(null); }
         catch (BackendUnavailable ex) when (mode == "auto") { Attempt(ex.Message); }
