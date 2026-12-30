@@ -8,7 +8,7 @@ record BlendPair(int A,int B);
 record BlendRequest(string Revision,int Actor,string ModelSha256,int Start,int End,BlendWeight[] Weights,
     long MaxVertices,long MaxPairs,int[]? Faces=null,Region? Region=null,BlendPair[]? Allow=null,long? MaxFaces=null);
 
-static class Blend
+static class BlendCommand
 {
     static int[] Select(PmxModel model,BlendRequest r)
     {

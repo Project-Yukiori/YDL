@@ -7,32 +7,6 @@ static class FeedbackCli
 {
     const string Protocol = "YDL-FEEDBACK/1";
 
-    // Publish the review as a unit. No partially drawn directory at the requested name.
-    static void Review(Template scene,byte[] bytes,string output,int[] frames)
-    {
-        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
-        AssetPathSafety.RejectReparsePoints(path);
-        Require(!Path.Exists(path) && Directory.Exists(Path.GetDirectoryName(path)),"need new review directory under existing parent");
-        string staging = path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        Require(!Path.Exists(staging),"review staging exists");
-        try
-        {
-            Compare(scene,bytes,staging,string.Join(",",frames),new Stage(scene));
-            Directory.Move(staging,path);
-        }
-        finally
-        {
-            if (Directory.Exists(staging))
-            {
-                AssetPathSafety.RejectReparsePoints(staging);
-                foreach (var file in frames.SelectMany(f=>new[]{ $"a{f}.png",$"b{f}.png" })
-                    .Concat(["world.json","compare.json","index.html"]))
-                    File.Delete(Path.Combine(staging,file));
-                Directory.Delete(staging);
-            }
-        }
-    }
-
     public static int Run(string[] args)
     {
         var operation = args.FirstOrDefault() ?? "";
@@ -84,7 +58,7 @@ static class FeedbackCli
                         Require(Observation.ForPlayback(scene.Doc)==scene.Doc,"numeric only with substituted light");
                         Require((long)scene.Doc.OutputWidth*Raster.Height==(long)scene.Doc.OutputHeight*Raster.Width,
                             "numeric only for other aspect ratios");
-                        Review(scene,outcome.Bytes,args[5],review.Frames);
+                        Compare(scene,outcome.Bytes,args[5],string.Join(",",review.Frames),new Stage(scene));
                     }
                     data = outcome.Response(operation=="confirm",operation=="preview" && args.Length==6);
                     break;

@@ -36,15 +36,15 @@ Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根�
 
 ```powershell
 git init upstream
-git -C upstream remote add origin https://github.com/Project-Yukiori/Yukiori.git
-git -C upstream fetch --no-tags --depth=1 --filter=blob:none origin 086996059c6784acc15ce3f3b404fac3ac403a06
-git -C upstream sparse-checkout set src/Yukiori.Core src/Yukiori.Formats src/Yukiori.Animation src/Yukiori.Application src/Yukiori.Physics
+git -C upstream remote add origin https://github.com/Project-Yukiori/miku-dance-advance.git
+git -C upstream fetch --no-tags --depth=1 --filter=blob:none origin 59a721e02cf63bcb44e0ed27ecc97b58fcf83158
+git -C upstream sparse-checkout set src/Yukiori.Core src/Yukiori.Formats src/Yukiori.Animation src/Yukiori.Application src/Yukiori.Physics src/Yukiori.Rendering.D3D12 native/Mmd.Modern.Mikktspace third_party/fsr1 third_party/smaa third_party/fsr-api third_party/xess-api tools/dxc
 git -C upstream checkout --detach FETCH_HEAD
 ./Pmm/build.ps1 -YukioriRoot upstream
 python -B sample/pmm/verify.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pmm-result
 ```
 
-[构建脚本](build.ps1) 核对 [Yukiori 固定提交](https://github.com/Project-Yukiori/Yukiori/tree/086996059c6784acc15ce3f3b404fac3ac403a06) 和干净的 src。为访问内部轨道解析、导入及路径检查接口，直接把上述五个模块的 C# 文件与 CP932 资源编入同一程序集。源码仅在构建时读取。请保留上游 [MPL-2.0 与第三方许可说明](https://github.com/Project-Yukiori/Yukiori/blob/086996059c6784acc15ce3f3b404fac3ac403a06/LICENSING.md) 及模块内声明。其 Formats 模块使用 [SharpZipLib 1.4.2](https://www.nuget.org/packages/SharpZipLib/1.4.2)（MIT）。已有相同版本的本地 NuGet 源可通过 -Source 指定。WPF 用于读贴图和编码 PNG。升级时同步核对构建脚本与 CI 版本、许可和内部接口，并复验原包摘要、PMM 字节预言和保护区间。
+[构建脚本](build.ps1) 核对 [Yukiori 固定提交](https://github.com/Project-Yukiori/miku-dance-advance/tree/59a721e02cf63bcb44e0ed27ecc97b58fcf83158) 及其源码、着色器、第三方资源和 DXC 清单。为访问内部轨道解析、导入及路径检查接口，直接把上述六个模块的 C# 文件、着色器与 CP932 资源编入同一程序集。源码仅在构建时读取。请保留上游 [MPL-2.0 与第三方许可说明](https://github.com/Project-Yukiori/miku-dance-advance/blob/59a721e02cf63bcb44e0ed27ecc97b58fcf83158/LICENSING.md) 及模块内声明。其 Formats 模块使用 [SharpZipLib 1.4.2](https://www.nuget.org/packages/SharpZipLib/1.4.2)（MIT）。渲染器还使用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0。已有相同版本的本地 NuGet 源可通过 -Source 指定。首次构建需联网获取微软 DXC v1.8.2505.1 的 x64 压缩包。脚本使用上游 tools/dxc/manifest.json 校验压缩包、三个运行文件与许可的 SHA-256，缓存到构建目录。保留输出中的 dxc 目录及第三方声明。WPF 用于读贴图和编码 PNG。升级时同步核对构建脚本与 CI 版本、许可和内部接口，并复验原包摘要、PMM 字节预言和保护区间。
 
 ## 先看自制工程
 
@@ -104,11 +104,24 @@ inspect 中的 actor index 是 PMM 角色号。每个轨道保留原名 name 和
 
 仅支持可逐字节往返的 PMM 0002、可完整绑定的 PMX 和本地素材。默认仅解析项目内的相对引用。原始工程只读，导出直接按模板修改并回读，未经过 VMD。模型贴图须位于模型目录内。附件和媒体只检查直接引用，不展开附件依赖，不播放声音。保留保存姿势、IK 和物理标志，不编辑这些信息。未验证外部创作软件的实际播放。
 
-同帧对照使用 Yukiori 求值和 CPU 离屏网格光栅，固定 800×600、2 倍线性超采样，使用深度和贴图。compare 和 feedback 的 CPU 审片均按当前帧材质开关和双面规则处理。单面材质只画朝向相机的三角形，同位置反绕序的内衬不会覆盖正面。投影后屏幕 Y 朝下，左手相机保留正有符号面积，右手相机保留负有符号面积，零面积始终跳过。PMM 入口使用左手相机，右手相机仅在光栅层测试。适合本例透视镜头，不保证其他画幅、透明排序、描边、阴影或效果器与实际成片一致。遇到已启用的物理模拟、可见附件、背景图片或视频，以及越过深度裁剪面的网格时拒绝对照。调优规则仅针对指定趋势段的平面旋转，不自动判断表演意图。
+数值 preview 不启动设备。compare 和反馈审片使用相同的 800×600 离屏入口。通过进程环境变量 `YDL_RENDERER` 选择后端，选择不写入工程或确认令牌。
 
-用两个新目录复验 CPU 预览。第一条直接检查两个相机手性下的深度、单双面、透明孔和半透明混合。第二条在自制双人 PMM 中交换正反面材质顺序和机位，解码 PNG 核对两位角色的可见区域，并比较同一补丁在两种审片入口的图像。
+- `auto` 为默认值，优先使用真实 D3D12 设备上的 Yukiori Modern V2，4× MSAA。遇到 WARP、缺失编译器、设备能力不足或渲染管线回退，整套改用 CPU 重绘。
+- `modern-v2` 要求每张图都在硬件上激活 Modern V2，失败返回非零且不发布对照目录。
+- `cpu` 使用 CPU 网格光栅、深度、贴图和 2 倍线性超采样，无需初始化显卡。
+
+运行 `python -B sample/portraits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll portraits-result` 可复核自制角色单人、同模、异模、反排、显隐和保存重开。改用新目录并追加 `--hardware` 可在支持的设备验证真实渲染。同模双人使用默认 auto，要求实际激活 Modern V2，其他布局强制硬件。发丝和眉睫分属不同角色时不应共同激活眼部模板。
+
+打开对照目录的 `renderer.json` 查看请求、实际后端、设备、激活状态和回退原因。GPU 逐图记录阴影、发影预处理和绘制统计。
+
+compare 和 feedback 的 CPU 审片均按当前帧材质开关和双面规则处理。单面材质只画朝向相机的三角形，同位置反绕序的内衬不会覆盖正面。投影后屏幕 Y 朝下，左手相机保留正有符号面积，右手相机保留负有符号面积，零面积始终跳过。PMM 入口使用左手相机，右手相机仅在光栅层测试。适合本例透视镜头，不保证其他画幅、透明排序、描边、阴影或效果器与实际成片一致。遇到已启用的物理模拟、可见附件、背景图片或视频，以及越过深度裁剪面的网格时拒绝对照。调优规则仅针对指定趋势段的平面旋转，不自动判断表演意图。
+
+每个 PMM 播放实例的脸、头发和眉睫使用 Yukiori 发布的同一角色组。多个实例即使使用相同模型或共享灯光接收器也分别分组。组标识只在本次播放内有效。保存重开后，按对象类型和 PMM 存储编号重新核对材质归属，灯光接收选择仍由原场景决定。
+
+用两个新目录复验 CPU 预览。第一条复用上述 portraits-result，检查角色分组、共享接收器和两个相机手性下的深度、单双面、透明孔和半透明混合。第二条在自制双人 PMM 中交换正反面材质顺序和机位，解码 PNG 核对两位角色的可见区域，并比较同一补丁在两种审片入口的图像。
 
 ~~~powershell
-./Pmm/Checks/run.ps1 -PmmDll $dll -Output cull-matrix
+$env:YDL_RENDERER = 'cpu'
+./Pmm/Checks/run.ps1 -PmmDll $dll -Output cull-matrix -Portraits portraits-result
 python -B sample/cull.py $dll cull-result
 ~~~
