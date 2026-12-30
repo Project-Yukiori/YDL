@@ -14,7 +14,10 @@ record ObservationRequest(int Actor, string[] Tracks, int Start, int End, bool D
 static class Observation
 {
     // Playback addresses PMM slots. A PMX parent may have no PMM binding.
-    internal static Func<PmmProjectPlayback, Pose> Bone(Template scene, string id)
+    internal static Func<PmmProjectPlayback, Pose> Bone(Template scene, string id) =>
+        Bone(scene,id,out _);
+
+    internal static Func<PmmProjectPlayback, Pose> Bone(Template scene, string id,out int? parentSlot)
     {
         var model = scene.Doc.Models.Single(m => id.StartsWith($"m{m.Index}/b", StringComparison.Ordinal));
         int index = int.Parse(id.AsSpan(id.IndexOf('b') + 1));
@@ -22,6 +25,7 @@ static class Observation
         int parent = scene.Models[actor].Model.Bones[scene.Bound(id).PmxIndex].ParentIndex;
         int? slot = parent < 0 ? null : Enumerable.Range(0, model.BoneNames.Count)
             .Where(i => scene.Bound($"m{actor}/b{i}").PmxIndex == parent).Cast<int?>().SingleOrDefault();
+        parentSlot=slot;
         return p =>
         {
             var world = p.GetBoneWorldTransform(actor, index);

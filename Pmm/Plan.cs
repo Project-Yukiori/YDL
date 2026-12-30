@@ -7,13 +7,14 @@ record Guard(string Track, int Start, int End,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Pin = null);
 record Scope(int Actor, int Start, int End, string[] Tracks, Guard[] Locks,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Cuts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Accessories = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Accessories = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? OutsideParentSlots = null);
 record Edit(string Track, int Frame, string Action, double[] Values);
 record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Step[] History);
 
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
 [JsonConverter(typeof(StepConverter))]
-record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null, SpliceStep? Keys = null);
+record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null, SpliceStep? Keys = null, DetachStep? Detach = null);
 
 sealed class StepConverter : JsonConverter<Step>
 {
@@ -25,6 +26,8 @@ sealed class StepConverter : JsonConverter<Step>
             var root = doc.RootElement;
             if (root.TryGetProperty("splice",out _))
                 return new(null,null,Keys:root.Deserialize<SpliceStep>(options)!);
+            if (root.TryGetProperty("detach",out _))
+                return new(null,null,Detach:root.Deserialize<DetachStep>(options)!);
             if (root.TryGetProperty("clip",out _))
             {
                 var reuse = root.Deserialize<Reuse>(options)!;
@@ -42,6 +45,7 @@ sealed class StepConverter : JsonConverter<Step>
     public override void Write(Utf8JsonWriter writer, Step step, JsonSerializerOptions options)
     {
         if (step.Keys != null) JsonSerializer.Serialize(writer,step.Keys,options);
+        else if (step.Detach != null) JsonSerializer.Serialize(writer,step.Detach,options);
         else if (step.Clip != null) JsonSerializer.Serialize(writer,step.Clip,options);
         else if (step.Transfer != null) JsonSerializer.Serialize(writer,step.Transfer,options);
         else if (step.Edits != null) JsonSerializer.Serialize(writer, step.Edits, options);
@@ -58,6 +62,9 @@ static class Plan
         Require(scope.Tracks.Length > 0 && scope.Tracks.Distinct().Count() == scope.Tracks.Length, "track selection");
         foreach (var id in scope.Tracks)
             Require(t.Tracks.ContainsKey(id) && (id == "camera" || id.StartsWith($"m{scope.Actor}/", StringComparison.Ordinal)), "outside actor " + id);
+        foreach (int slot in scope.OutsideParentSlots ?? [])
+            Require((uint)slot<t.Doc.Models.Single(m=>m.Index==scope.Actor).OutsideParentSubjectBoneIndices.Count,
+                "unknown outside parent slot");
         foreach (int id in scope.Accessories ?? [])
             Require(t.Doc.Accessories.Any(a=>a.Index==id),"unknown accessory authorization");
         var known = Clock.Tracks(t).Select(pair => pair.Key).ToHashSet();
