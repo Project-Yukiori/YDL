@@ -138,7 +138,7 @@ sealed class PoseIntent
     }
 
     record Run(int Start, int End);
-    public void Add(Measurement m, bool cut)
+    public IReadOnlyDictionary<string,bool?> Add(Measurement m, bool cut)
     {
         var limits = request.Limits;
         var issues = new List<string>();
@@ -184,6 +184,7 @@ sealed class PoseIntent
             m.FacingDegrees, m.BendDegrees, m.TwistDegrees, m.CameraDegrees, m.AnchorFraming, m.View,
             cut, travel, worldStep, jointStep, pose = m.Pose.Describe(null), checks, issues });
         previous = m;
+        return checks;
     }
 
     public object Report() => new

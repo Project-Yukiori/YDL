@@ -67,3 +67,22 @@ dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
 角度范围含两端。PMM 用单精度四元数存储旋转。仅当读回角度越过端点且四元数与该端点写入的值逐分量相等时，按端点角度检查。相邻的其他可表示值仍按实测角度检查。连续性检查对窗外邻帧优先读取原生键，没有键时直接采样同一局部轨道和插值曲线，避免父骨旋转影响单轴判断。
 
 从仓库根运行 `python -B sample/fk_limits.py $cli limits-result`，用新目录复验正负限位、单精度相邻值、旋转父级下的稀疏与逐帧键及非单轴拒绝。
+
+## 同时约束作用位置与方向
+
+在已有 contact 求解请求中加入可选的 poseIntent，字段和单位沿用[姿态观测](OBSERVE.md)。省略时仍走原求解。先用自制样例生成请求，再核对编辑结果。
+
+~~~powershell
+python -B sample/solve.py $cli solve-result
+python -B sample/pose_solve.py $cli solve-result pose-solve-result
+$book = 'pose-solve-result/pair.ydlp'
+$plan = 'pose-solve-result/directed.json'
+$p = dotnet $cli solve-preview $book $plan | ConvertFrom-Json
+$p.trials | ConvertTo-Json -Depth 60
+~~~
+
+- poseIntent.revision 与外层 revision 都取当前工程修订。modelSha256 绑定求解角色。source 和 point 必须与 goal 的骨轨及局部点一致，target 必须逐帧与 contact 的世界目标一致。按骨或附件引用时附上对应模型或附件摘要。不能用随修正一起移动的参照制造达标。
+- intent 说明作者意图，axis 为有方向的局部作用轴，facing 给出参考系和局部方向或瞄准点。limits.facingDegrees 是必填的角度上限。位置误差同时受 maxError、接触带和已声明的 limits.position 约束。需要弯折或扭转检查时标定 twistAxis。需要 clearRays 时给出表面 vertices。腕心投影只说明构图。必要测量未知时不给确认令牌。
+- 窗口起止保护键不动，位置、朝向、弯折、扭转和射线要求施加在内部帧。帧间量包括与两端保护键的连接，观测的帧间量按已声明的硬切分段，关节运动预算仍按原规则检查。报告也列出保护键观测，便于比较边界。每个关节仍为一个标定轴，不同关节可使用不同轴。
+- trials 列出每帧参与比较的候选、距离和方向误差、关节余量及读回检查。选择时先少改键，再少改角度，最后比较最低关节余量。整段仍须通过接触、保护点、连续性、实际回读和独立跳帧验证。有限搜索或最终复核失败只说明本次未得到可确认的结果，不能证明全局不可达。
+- 审核 changes 和 trials 后再用 solve-apply 以同一请求和 token 另存。工程保存普通可编辑的 FK 键。需要再次 observe 时更新 poseIntent.revision 为新工程修订。样例用普通 preview 和 compare 重现相同修订并核对第 17 至 19 帧，另含跟随另一角色、非共轴补偿和真实掌面遮挡对照。几何通过不等于作者认可表演。

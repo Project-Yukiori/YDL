@@ -1,6 +1,12 @@
 using System.Numerics;
 using Yukiori.Core;
 
+if (args is ["--fk-pose"])
+{
+    FkPoseChecks.Run();
+    return;
+}
+
 if (args is ["--vmd-curves", var motionPath])
 {
     using var input = File.OpenRead(motionPath);

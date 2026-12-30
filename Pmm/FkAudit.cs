@@ -6,6 +6,25 @@ using static Template;
 
 static class FkAudit
 {
+    // Keep the stored quaternion when keyed. Otherwise evaluate the same
+    // local track as playback, without a world/parent inverse round trip.
+    internal static double Neighbor(Template scene, FkSolve.Joint joint, int f, Lazy<MotionClip> clip)
+    {
+        var track = scene.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>();
+        var key = track.SingleOrDefault(k => k.Frame == f);
+        if (key != null) return Hinge.Angle(key.Rotation, joint.Axis, joint.Limit);
+        // Validate both source keys before interpolation can hide a small
+        // swing. The interpolated sample itself is never written to PMM.
+        var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
+        var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
+        if (left != null) Hinge.Angle(left.Rotation, joint.Axis);
+        if (right != null) Hinge.Angle(right.Rotation, joint.Axis);
+        var name = scene.Bound(joint.Limit.Track).PmxName;
+        var local = clip.Value.Tracks.Single(t => t.BoneName == name);
+        var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
+        return Hinge.SampleAngle(pose.Rotation, joint.Axis, joint.Limit);
+    }
+
     static object Motion(Template after, FkSolve.Joint joint, SolveRequest r, uint duration, Lazy<MotionClip> clip)
     {
         var track = after.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>();
@@ -13,23 +32,7 @@ static class FkAudit
         double[] angles = keys.Select(k => Hinge.Angle(k.Rotation,joint.Axis,joint.Limit)).ToArray();
         var original = keys.Select(k => joint.Angle(k.Frame)).ToArray();
         // Include the adjacent unchanged steps in both boundary accelerations.
-        double Neighbor(int f)
-        {
-            // Keep the stored quaternion when keyed. Otherwise evaluate the same
-            // local track as playback, without a world/parent inverse round trip.
-            var key = track.SingleOrDefault(k => k.Frame == f);
-            if (key != null) return Hinge.Angle(key.Rotation,joint.Axis,joint.Limit);
-            // Validate both source keys before interpolation can hide a small
-            // swing. The interpolated sample itself is never written to PMM.
-            var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
-            var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
-            if (left != null) Hinge.Angle(left.Rotation,joint.Axis);
-            if (right != null) Hinge.Angle(right.Rotation,joint.Axis);
-            var name = after.Bound(joint.Limit.Track).PmxName;
-            var local = clip.Value.Tracks.Single(t => t.BoneName == name);
-            var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
-            return Hinge.SampleAngle(pose.Rotation,joint.Axis,joint.Limit);
-        }
+        double NeighborAt(int f) => Neighbor(after, joint, f, clip);
         double[] Diff(double[] a) => a.Zip(a.Skip(1), (x,y) => y-x).ToArray();
         double Peak(double[] a) => a.Max(x => Math.Abs(x));
         var velocity = Diff(angles);
@@ -37,13 +40,13 @@ static class FkAudit
         var whole = velocity;
         if (r.Start > 0)
         {
-            double entry = angles[0]-Neighbor(r.Start-1);
+            double entry = angles[0]-NeighborAt(r.Start-1);
             whole = [entry, ..whole];
             beforeSteps = [entry, ..beforeSteps];
         }
         if (r.End <= duration)
         {
-            double exit = Neighbor(r.End)-angles[^1];
+            double exit = NeighborAt(r.End)-angles[^1];
             whole = [..whole, exit];
             beforeSteps = [..beforeSteps, exit];
         }
@@ -72,6 +75,13 @@ static class FkAudit
             old.Penetrating != null && current.Penetrating == null)
             throw new SolveFailure("protected point regression", new { a.Frame, request, drift, old, current });
         return new { request.Source, request.Vertex, drift, before = old, after = current };
+    }
+
+    internal static bool MeetsGoal(SolveRequest r, ContactFrame current, double error)
+    {
+        bool missedVertex = r.Goal.Vertex != null && (current.VertexHit?.NearSurface != true ||
+            current.Vertex == null || (current.Vertex.Value-current.Target).Length() > r.Goal.Tolerance);
+        return error <= r.MaxError && (r.Mode != "contact" || current.AnchorHit?.NearSurface == true && !missedVertex);
     }
 
     public static object Check(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
@@ -131,9 +141,7 @@ static class FkAudit
             Require(current.Target == old.Target, "moving target changed by candidate");
             double error = FkSolve.Residual(r,current);
             peakError = Math.Max(peakError,error);
-            bool missedVertex = r.Goal.Vertex != null && (current.VertexHit?.NearSurface != true ||
-                current.Vertex == null || (current.Vertex.Value - current.Target).Length() > r.Goal.Tolerance);
-            if (error > r.MaxError || r.Mode == "contact" && (current.AnchorHit?.NearSurface != true || missedVertex))
+            if (!MeetsGoal(r,current,error))
                 throw new SolveFailure("target not reached", new
                 {
                     frame = t, bestMeasured = Math.Min(FkSolve.Residual(r,old),error), error,

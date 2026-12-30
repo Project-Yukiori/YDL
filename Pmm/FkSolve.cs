@@ -7,7 +7,9 @@ using static Workspace;
 record JointLimit(string Track, int PmxIndex, string Axis, double Min, double Max);
 record SolveRequest(string Revision, int Actor, int Start, int End, string Mode, ContactRequest Goal,
     JointLimit[] Joints, int Iterations, double MaxError, double MaxStep, double MaxAcceleration,
-    ContactRequest[]? Protect = null);
+    ContactRequest[]? Protect = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    PoseIntentRequest? PoseIntent = null);
 sealed class SolveFailure(string message, object evidence) : Exception(message)
 {
     public object Evidence { get; } = evidence;
@@ -96,6 +98,7 @@ static class FkSolve
         Require(r.Revision == revision, "stale solve revision");
         var joints = Bind(scene,scope,r);
         var probe = Probe(scene,r,r.Goal);
+        var directed = r.PoseIntent == null ? null : new DirectedFk(scene,scope,r,joints,r.PoseIntent);
         var edits = new List<Edit>();
         var trials = new List<object>();
         var original = new Dictionary<int,ContactFrame>();
@@ -119,7 +122,13 @@ static class FkSolve
                     if (scope.Locks.Any(g => g.Track == joint.Limit.Track && g.Start <= f && f < g.End))
                         throw new SolveFailure("manual lock " + joint.Limit.Track,
                             new { frame = f, bestMeasured = initial, blocked = joint.Limit, tested = 1 });
-                var result = FkSearch.Find(measurement, joints.Select(j => j.Pivot(playback,f)).ToArray(), r);
+                var pivots = joints.Select(j => j.Pivot(playback,f)).ToArray();
+                if (directed != null)
+                {
+                    directed.Propose(playback,measurement,pivots,trials);
+                    continue;
+                }
+                var result = FkSearch.Find(measurement, pivots, r);
                 trials.Add(new { frame = f, result });
                 for (int i = 0; i < joints.Length; i++)
                 {
@@ -129,6 +138,7 @@ static class FkSolve
                     edits.Add(new(joint.Limit.Track, f, "hinge"+joint.Limit.Axis, [angle]));
                 }
             }
+            if (directed != null) edits.AddRange(directed.Select(trials, playback));
         }
 
         if (edits.Count == 0)
@@ -140,6 +150,7 @@ static class FkSolve
         var (data,changes) = Plan.Apply(scene,scope,edits.ToArray());
         var candidate = new Template(scene.FileName,book.Page,data);
         var audit = FkAudit.Check(scene,candidate,r,joints,original,trials);
+        directed?.Verify(candidate,trials);
         var next = book with { History = [..book.History, new Step(edits.ToArray(),null)] };
         string nextRevision = Hash(Encode(next));
         string token = Hash(Encode(new { revision, request = r, nextRevision }));
