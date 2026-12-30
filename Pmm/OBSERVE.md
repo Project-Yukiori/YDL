@@ -86,7 +86,9 @@ dotnet $cli observe $take pose-intent-result/give-request.json
 
 ### 读图与复看
 
-view.points 的 margins 依次为距左、上、右、下边界的归一化距离。framing 只表示构图。visibility 与 hits 来自近裁剪面到目标点的有限射线，计入已发布模型、道具、单面、透明孔与缺失信息。画外不发射，缺场景信息时不能仅凭入框判定可见。射线畅通也不证明整片掌面可读。结合 cameraDegrees 和选中的多个掌面顶点复看。未验证连续时间、物理、最终渲染或表演效果。
+anchorFraming 只投影局部作用点，不向骨内原点发射遮挡射线。view.points 只列作者指定的表面顶点，同角色其他表面和前景物体均可遮挡。显式要求 clearRays 时，checks.clearRays 在任一顶点被挡时为 false，全部射线畅通时为 true。未选顶点、射线未投或信息不足且无已知遮挡时为 null，报告 rays unknown。未声明时仅提示复看，不判限值。
+
+anchorFraming 与 view.points 的 margins 依次为距左、上、右、下边界的归一化距离。framing 只表示构图。visibility 与 hits 来自近裁剪面到目标点的有限射线，计入已发布模型、道具、单面、透明孔与缺失信息。画外不发射，缺场景信息时不能仅凭入框判定可见。射线畅通也不证明整片掌面可读。结合 cameraDegrees 和选中的多个掌面顶点复看。未验证连续时间、物理、最终渲染或表演效果。
 
 - 挥手对照第 16 至 20 帧。腕心不动，第 17、18 帧绕 Y 轴分别转正负 90 度。side 用同一帧改为作者声明的侧手方向。reverse 改为反向机位，occluded 增加前景挡板。mirror 和 other-axis 更换接收方向或局部标定轴。
 - 递物对照第 31 至 33 帧。道具随另一角色移动，接手腕心跟随目标，第 32 帧刻意改变方向。支撑对照第 4、5 帧，同时请求 contact 判断桌面距离。两帧作用点相同，局部作用轴朝向相反。uncalibrated 省略轴时距离证据仍在，正反未知。

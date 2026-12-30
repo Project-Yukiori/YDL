@@ -147,10 +147,43 @@ a = observe("toward",toward,16,17)["samples"][0]
 b = observe("reverse",toward,16,17,scene("rear",rear=True))["samples"][0]
 assert a["facingDegrees"] < 10 and b["facingDegrees"] > 170
 close(a["cameraDegrees"],a["facingDegrees"])
-center = a["view"]["points"][0]
+center = a["anchorFraming"]
+assert center["name"]=="anchor" and center["framing"]=="inside"
+assert center["visibility"]=="not cast" and not center["hits"]
 close(center["margins"][0],.5-.5*2.205/(26*math.tan(math.radians(35)/2)*4/3))
-occluded = observe("occluded",toward,16,17,scene("wall",blocked=True))["samples"][0]
-assert len(occluded["view"]["points"])==4
+for clear in [rows[0],a]:
+    assert clear["view"]["state"]=="available"
+    assert [p["name"] for p in clear["view"]["points"]]==["v60","v64","v68"]
+    assert all(p["visibility"]=="clear" for p in clear["view"]["points"])
+    assert not clear["issues"]
+assert rows[0]["checks"]["clearRays"] is True and "clearRays" not in a["checks"]
+assert wave["intervals"]["required view blocked"]==[dict(start=17,end=21)]
+assert rows[1]["checks"]["clearRays"] is False
+assert any(p["visibility"]=="blocked" and any(h["id"]=="m7" and h["state"]=="opaque" for h in p["hits"])
+           for p in rows[1]["view"]["points"])
+print("PASS internal anchor only frames, clear surface and true self-occlusion",flush=True)
+
+required = dict(toward,intent="read surface",limits=dict(clearRays=True))
+for label,spec in [("no-points",required),("no-points-advice",toward)]:
+    unselected = dict(spec)
+    del unselected["vertices"]
+    empty = observe(label,unselected,16,17)["samples"][0]
+    assert empty["anchorFraming"]==center and empty["view"]["points"]==[]
+    assert empty["view"]["state"]=="unknown" and empty["issues"]==["rays unknown"]
+    assert empty["checks"]==({"clearRays":None} if spec is required else {})
+print("PASS no selected surface remains unknown with or without a limit",flush=True)
+
+wall = scene("wall",blocked=True)
+occluded = observe("occluded",toward,16,17,wall)["samples"][0]
+assert len(occluded["view"]["points"])==3
+assert occluded["issues"]==["review framing or obstruction"] and not occluded["checks"]
+declared = observe("wall-required",required,16,17,wall)["samples"][0]
+assert declared["view"]==occluded["view"] and declared["checks"]["clearRays"] is False
+assert declared["issues"]==["required view blocked"]
+off = observe("offset-anchor",dict(required,point=[100,0,0]),16,17)["samples"][0]
+assert off["anchorFraming"]["framing"]=="outside" and off["checks"]["clearRays"] is True
+assert off["issues"]==["review anchor framing"]
+print("PASS foreground limit and independent anchor framing",flush=True)
 for p in occluded["view"]["points"]:
     assert p["framing"]=="inside" and p["visibility"]=="blocked"
     assert any(h["id"]=="a2" and h["state"]=="opaque" for h in p["hits"])

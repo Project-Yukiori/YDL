@@ -62,7 +62,7 @@ sealed class PoseIntent
     internal record Measurement(int Frame, Pose Pose, Basis? TargetFrame, Basis? FacingFrame,
         ContactPoint Anchor, ContactPoint? Target,
         ContactPoint? Reference, ContactPoint? Axis, ContactPoint? Desired, double? PositionError,
-        double? FacingDegrees, double? BendDegrees, double? TwistDegrees, ViewSample? View,
+        double? FacingDegrees, double? BendDegrees, double? TwistDegrees, Sight? AnchorFraming, ViewSample? View,
         double? CameraDegrees);
 
     static double Angle(ContactPoint a, ContactPoint b) =>
@@ -113,23 +113,28 @@ sealed class PoseIntent
             ? ContactPoint.From(Vector3.TransformNormal(d,m)) : aimPoint-origin;
         expected = expected is { } e && e.Length() > 0 ? e.Unit() : null;
         ViewSample? view = null;
+        Sight? anchorFraming = null;
         if (ContactGeometry.Slice(p,actor) != null)
         {
-            var points = new Dictionary<string,Vector3> { ["anchor"] = anchor };
+            // A skeletal anchor can be inside the mesh. Only authored surface
+            // vertices are visibility probes, including for same-model occluders.
+            var camera = new CameraView(stage.Sample(p),p.Camera,p.Plan.OutputWidth,p.Plan.OutputHeight);
+            anchorFraming = camera.FramePoint("anchor",anchor,0);
+            var points = new Dictionary<string,Vector3>();
             foreach (int i in vertices)
             {
                 var a = ContactGeometry.Vertex(p,actor,i)!.Value;
                 points.Add($"v{i}",new((float)a.X,(float)a.Y,(float)a.Z));
             }
-            view = new CameraView(stage.Sample(p),p.Camera,p.Plan.OutputWidth,p.Plan.OutputHeight)
-                .Sample(p.CurrentFrame,null,null,points,0);
+            view = camera.Sample(p.CurrentFrame,null,null,points,0);
+            if (points.Count == 0 && view.State == "available") view = view with { State = "unknown" };
         }
         var towardEye = ContactPoint.From(p.Camera.VerticalFovDegrees == null
             ? p.Camera.Eye-p.Camera.Target : p.Camera.Eye-anchor);
         return new((int)p.CurrentFrame,pose,Basis.Read(goalFrame),Basis.Read(reference),
             origin,position,aimPoint,direction,expected,
             (position-origin)?.Length(), direction != null && expected != null ? Angle(direction.Value,expected.Value) : null,
-            bend,spin,view,direction != null && towardEye.Length()>0 ? Angle(direction.Value,towardEye) : null);
+            bend,spin,anchorFraming,view,direction != null && towardEye.Length()>0 ? Angle(direction.Value,towardEye) : null);
     }
 
     record Run(int Start, int End);
@@ -166,12 +171,17 @@ sealed class PoseIntent
         Check("facing",m.FacingDegrees,limits?.FacingDegrees);
         Check("bend",m.BendDegrees,limits?.BendDegrees);
         Check("twist",m.TwistDegrees is double t ? Math.Abs(t) : null,limits?.AbsoluteTwistDegrees);
-        if (m.View == null || m.View.Missing.Length > 0 ||
-            m.View.Points.Any(p => p.Visibility is "unknown" or "not cast")) Flag("rays unknown");
-        if (m.View?.State == "blocked") Flag(limits?.ClearRays == true ? "required view blocked" : "review framing or obstruction");
+        bool blocked = m.View?.Points.Any(p => p.Visibility == "blocked") == true;
+        bool unknown = m.View == null || m.View.Points.Length == 0 || m.View.Missing.Length > 0 ||
+            m.View.Points.Any(p => p.Visibility is "unknown" or "not cast");
+        if (limits?.ClearRays == true) checks["clearRays"] = blocked ? false : unknown ? null : true;
+        if (unknown) Flag("rays unknown");
+        if (m.AnchorFraming is { Framing: not "inside" }) Flag("review anchor framing");
+        if (blocked && limits?.ClearRays == true) Flag("required view blocked");
+        else if (m.View?.State == "blocked") Flag("review framing or obstruction");
         samples.Add(new { m.Frame, m.Anchor, m.Target, m.Reference, m.TargetFrame, m.FacingFrame,
             m.Axis, m.Desired, m.PositionError,
-            m.FacingDegrees, m.BendDegrees, m.TwistDegrees, m.CameraDegrees, m.View,
+            m.FacingDegrees, m.BendDegrees, m.TwistDegrees, m.CameraDegrees, m.AnchorFraming, m.View,
             cut, travel, worldStep, jointStep, pose = m.Pose.Describe(null), checks, issues });
         previous = m;
     }
