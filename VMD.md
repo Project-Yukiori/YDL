@@ -170,6 +170,12 @@ dotnet $io undo $next $check.revision "$d/restored.ydlp"
 
 - 只接受现有内部键。帧窗左闭右开，须在授权选区内，覆盖整个插值影响区间并避开手工锁。一次选择中的缺键、冲突、重复、原值未变或不可表示字段都会阻止整份草稿发布。
 - 角色 VMD 头须精确匹配目标 PMX 模型名。按稳定轨道对应的 PMX 名称、种类和帧号精确匹配。严格检查整份 VMD 的 CP932 和字节往返，同类不同名称在兼容归一化并去尾空白后重合则拒绝。保留原拼写和尾空格。VMD 不含可靠的角色身份，请手动核对来源。
-- 局部 X 原符号、原单位，`curveX` 使用该键的入段控制点 x1、y1、x2、y2。表情 `weight` 范围 0 到 1。只采用指定通道，不烘焙世界运动，不迁移骨骼旋转、物理或 IK。
-- 镜头单独生成草稿，头名须为 `カメラ・照明`，目标轨道不得有父级。沿用工程的角色与模型校验。取 `camera` 的 `distance` 有符号值。相邻帧切镜必须同时选取前后两态，示例见 `camera-request.json` 与 `shot.vmd`，对应完成角色修改后的 `actor.ydlp`。
+- 局部 X 原符号、原单位，`curveX` 使用该键的入段控制点 x1、y1、x2、y2。表情 `weight` 范围 0 到 1。默认模式（省略 `extended` 或为 `false`）仅采用上述通道，不迁移其余位移、旋转、曲线或镜头参数。
+- 镜头单独生成草稿，头名须为 `カメラ・照明`，目标轨道不得有父级。沿用工程的角色与模型校验。默认模式仅取 `camera` 的 `distance` 有符号值。相邻帧切镜必须同时选取前后两态，示例见 `camera-request.json` 与 `shot.vmd`，对应完成角色修改后的 `actor.ydlp`。
+- 在请求中显式指定 `"extended": true` 时，可按需提取全通道普通补丁（各动作偏移与约束见 [PMM 通道说明](Pmm/CHANNELS.md)，自制复验见 [channels.py](sample/channels.py)）：
+  - **骨骼**：`x`、`y`、`z`、`localQuaternion`（原生 XYZW 四元数，执行与 [局部四元数精修](Pmm/LOCAL_ROTATION.md) 相同的单位长度、半转、弧符号、控制标志及 IK/物理限制）、`curveX`、`curveY`、`curveZ`、`curveRotation`。此时 `unsupported.bone` 为 `["tail"]`（仍拒绝未映射字段名如 `rotation`）。
+  - **表情**：`weight`。
+  - **镜头**：`distance`、`lookX`、`lookY`、`lookZ`、`rotX`、`rotY`、`rotZ`、`fov`（1 至 179 整数）、`perspective`（VMD 字节 `0` 转为 `[1]` 透视，字节 `1` 转为 `[0]` 正交）、`easeX`、`easeY`、`easeZ`、`easeRotation`、`easeDistance`、`easeFov`。此时 `unsupported.camera` 为空数组 `[]`。
+  - **骨骼 64 字节曲线读取**：按固定版 Yukiori 的有效分片偏移 `16*ch + {0, 4, 8, 12}` 取值（`curveX`：`0,4,8,12`；`curveY`：`16,20,24,28`；`curveZ`：`32,36,40,44`；`curveRotation`：`48,52,56,60`），忽略首分片保留物理字节 `c[2]`/`c[3]`，不要求跨分片副本一致。所选曲线仍须满足 `[0, 127]` 整数且 `x1 <= x2`。
+  - **镜头 24 字节曲线重排**：VMD 各镜头通道按 `(x1, x2, y1, y2)` 存储，`vmd-draft` 转为 PMM 的 `(x1, y1, x2, y2)`（即 `[c[4*ch], c[4*ch+2], c[4*ch+1], c[4*ch+3]]`）。
 - 回执的 `records` 列出采纳字段、目标及排除字段，`unsupported` 列出不转入的通道，`changes` 列出前后值、偏移及影响区间。只有所选值写进草稿。草稿脱离来源后可以手改。普通预览令牌绑定当前工程和补丁，后续应用不会重读 VMD 或原请求。来源或映射变化时重新生成，工程或补丁变化时重新预览。保留母版与回执以便复核。

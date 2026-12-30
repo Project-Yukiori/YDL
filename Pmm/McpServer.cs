@@ -105,11 +105,11 @@ sealed class McpServer(McpBridge bridge)
         }
     }
 
-    public static int Run(string[] args)
+    public static int Run(string[] args, ExternalPmx? selection = null)
     {
         try
         {
-            var server=new McpServer(new McpBridge(args));
+            var server=new McpServer(new McpBridge(args, selection));
             server.Serve(Console.OpenStandardInput(),Console.OpenStandardOutput());
             return 0;
         }

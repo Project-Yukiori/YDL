@@ -26,7 +26,7 @@ sealed class CliReport(string tool)
         At("arguments");
     }
 
-    public void Bound() => prefix += 4;
+    public void Bound(int words = 4) => prefix += words;
 
     public void BindingFailure(int word)
     {

@@ -33,8 +33,7 @@ sealed class ShotState
         foreach (var c in cast)
         {
             Require(!string.IsNullOrWhiteSpace(c.Id) && scene.Models.ContainsKey(c.Actor),"invalid role");
-            var file = Path.GetRelativePath(Path.GetDirectoryName(scene.FileName)!,scene.Models[c.Actor].Path);
-            Require(scene.Files[file]==c.ModelSha256,"stale role model");
+            Require(ModelProfile.ModelHash(scene,c.Actor)==c.ModelSha256,"stale role model");
             string prefix = $"m{c.Actor}/";
             var tracks = scene.Tracks.Keys.Where(k=>k.StartsWith(prefix,StringComparison.Ordinal)).ToArray();
             foreach (string track in tracks)

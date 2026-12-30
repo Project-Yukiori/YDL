@@ -132,7 +132,9 @@ static class Plan
     internal static string Channel(string action) =>
         action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" or "localQuaternion" ? "turnZ" : action;
 
-    internal static bool IsCurve(string action) => action is "curveX" or "easeDistance" or "easeX" or "easeY" or "easeZ";
+    internal static bool IsCurve(string action) =>
+        action is "curveX" or "curveY" or "curveZ" or "curveRotation"
+            or "easeDistance" or "easeX" or "easeY" or "easeZ" or "easeRotation" or "easeFov";
 
     internal static byte[] Curve(double[] v)
     {
@@ -140,10 +142,19 @@ static class Plan
         return v.Select(n=>(byte)n).ToArray();
     }
 
-    // PMM 0002 camera keys have two parent indices before six incoming curves.
+    // PMM 0002 camera keys have two parent indices before six incoming curves, then perspective and int32 fov.
     internal static (int Offset,double[] Values) CameraField(PmmCameraKeyframe c,string action)
     {
-        int i = action switch { "easeX"=>0, "easeY"=>4, "easeZ"=>8, "easeDistance"=>16, _=>-1 };
+        int i = action switch
+        {
+            "easeX" => 0,
+            "easeY" => 4,
+            "easeZ" => 8,
+            "easeRotation" => 12,
+            "easeDistance" => 16,
+            "easeFov" => 20,
+            _ => -1
+        };
         if (i>=0) return (52+i,c.Interpolation.Skip(i).Take(4).Select(n=>(double)n).ToArray());
         return action switch
         {
@@ -151,6 +162,11 @@ static class Plan
             "lookX" => (20,[CanonicalScalar(c.LookAt.X)]),
             "lookY" => (24,[CanonicalScalar(c.LookAt.Y)]),
             "lookZ" => (28,[CanonicalScalar(c.LookAt.Z)]),
+            "rotX" => (32,[CanonicalScalar(c.Angle.X)]),
+            "rotY" => (36,[CanonicalScalar(c.Angle.Y)]),
+            "rotZ" => (40,[CanonicalScalar(c.Angle.Z)]),
+            "perspective" => (76,[c.Perspective ? 1 : 0]),
+            "fov" => (77,[c.Fov]),
             _ => throw new InvalidDataException("unsupported camera channel "+action)
         };
     }
@@ -243,8 +259,18 @@ static class Plan
                     if (translations!=null && b.Translation.X==BitConverter.ToSingle(bytes)) continue;
                     translations?.Add(e);
                     break;
-                case (PmmBoneKeyframe b, "curveX"):
-                    offset += 16; before = b.Interpolation.Take(4).Select(n => (int)n).ToArray(); bytes = Curve(v); break;
+                case (PmmBoneKeyframe b, "y"):
+                    offset += 36; before = b.Translation.Y; bytes = Scalar(v[0]); break;
+                case (PmmBoneKeyframe b, "z"):
+                    offset += 40; before = b.Translation.Z; bytes = Scalar(v[0]); break;
+                case (PmmBoneKeyframe b, "curveX" or "curveY" or "curveZ" or "curveRotation"):
+                    int ci = e.Action switch { "curveX" => 0, "curveY" => 4, "curveZ" => 8, _ => 12 };
+                    offset += 16 + ci;
+                    var prior = b.Interpolation.Skip(ci).Take(4).ToArray();
+                    Require(t.Bytes.AsSpan(offset, 4).SequenceEqual(prior), "bone curve layout");
+                    before = prior.Select(n => (int)n).ToArray();
+                    bytes = Curve(v);
+                    break;
                 case (PmmBoneKeyframe or PmmMorphKeyframe, "move"):
                     Require(v[0] == Math.Truncate(v[0]) && v[0] >= start && v[0] < end, "crossing or duplicate key");
                     offset += 4; before = key.Frame; bytes = BitConverter.GetBytes((int)v[0]); break;
@@ -255,9 +281,30 @@ static class Plan
                     var field = CameraField(c,e.Action);
                     offset += field.Offset;
                     if (IsCurve(e.Action))
+                    {
                         Require(t.Bytes.AsSpan(offset,4).SequenceEqual(field.Values.Select(n=>(byte)n).ToArray()),"camera curve layout");
-                    before = IsCurve(e.Action) ? field.Values : field.Values[0];
-                    bytes = IsCurve(e.Action) ? Curve(v) : Scalar(v[0]);
+                        before = field.Values;
+                        bytes = Curve(v);
+                    }
+                    else if (e.Action == "fov")
+                    {
+                        Require(BitConverter.ToInt32(t.Bytes, offset) == c.Fov, "camera fov layout");
+                        Require(v[0] is >= 1 and <= 179 && v[0] == Math.Truncate(v[0]), "invalid fov");
+                        before = c.Fov;
+                        bytes = BitConverter.GetBytes((int)v[0]);
+                    }
+                    else if (e.Action == "perspective")
+                    {
+                        Require(t.Bytes[offset] is 0 or 1 && (t.Bytes[offset] == 0) == c.Perspective, "camera perspective layout");
+                        Require(!double.IsNegative(v[0]) && v[0] is 0 or 1, "invalid perspective");
+                        before = c.Perspective ? 1 : 0;
+                        bytes = [(byte)(v[0] == 1 ? 0 : 1)];
+                    }
+                    else
+                    {
+                        before = field.Values[0];
+                        bytes = Scalar(v[0]);
+                    }
                     break;
                 default: throw new InvalidDataException("unsupported action or track type");
             }

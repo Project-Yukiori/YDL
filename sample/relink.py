@@ -79,7 +79,7 @@ for token in [b"../xx.bmp", b"white.txt", b"/root.bmp"]:
     lead.write_bytes(pmx.replace(b"white.bmp", token))
     cli(*bind, "inspect", source, 932, error="unsafe external texture")
 lead.write_bytes(pmx)
-for command in ["mcp", "feedback", "layers-apply", "clip-preview"]:
+for command in ["vmd-draft", "legacy-inspect", "export-vmd", "clip-list"]:
     cli(*bind, command, source, error="not supported")
 if os.name == "nt":
     import _winapi

@@ -148,9 +148,9 @@ static class Detach
         return (candidate,changes,DetachAudit.Check(scene,candidate,scope,r,last));
     }
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,scene,scope,revision)=Open(args[1]);
+        var (book,scene,scope,revision)=Open(args[1], selection);
         var request=Load<DetachRequest>(args[2]);
         Require(request.Revision==revision,"stale detach request");
         var (candidate,changes,evidence)=Solve(scene,scope,request);

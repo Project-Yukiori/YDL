@@ -11,6 +11,7 @@ sealed class McpBridge
     record Draft(RepairPatch Patch);
     record Approval(RepairPatch Patch,string Token);
 
+    readonly ExternalPmx? selection;
     readonly string project;
     readonly string revision;
     readonly string? policy;
@@ -40,11 +41,12 @@ sealed class McpBridge
         return value.ToUpperInvariant();
     }
 
-    public McpBridge(string[] args)
+    public McpBridge(string[] args, ExternalPmx? selection = null)
     {
         Require(args is [_] or [_,_] or [_,_,"--draft"] or [_,_,"--approve",_,_],"invalid launch");
+        this.selection=selection;
         project=Local(args[0]);
-        revision=Open(project).Revision;
+        revision=Open(project, selection).Revision;
         Add<Summary>("summary","Read the selected actor, tracks, window, cuts and revision.");
         Add<Query>("query-range","Read a subrange of one selected track. Use the binding from summary.");
         if (args.Length==1) return;
@@ -70,7 +72,7 @@ sealed class McpBridge
     object Execute(string name,JsonElement args,Action<string> locate)
     {
         locate("project");
-        var (book,scene,scope,current)=Open(project);
+        var (book,scene,scope,current)=Open(project, selection);
         Require(current==revision,"stale project");
         locate("arguments");
         if (name=="summary")
@@ -101,7 +103,7 @@ sealed class McpBridge
             locate("approval");
             Require(!saved && approved==outcome.Token && ApprovalToken(confirm.Token)==approved,"stale approval");
             locate("project");
-            Require(Open(project).Revision==revision,"stale project");
+            Require(Open(project, selection).Revision==revision,"stale project");
             locate("policy");
             Policy();
             locate("destination");

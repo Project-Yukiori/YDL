@@ -23,7 +23,7 @@ static class TransferAudit
         int pos = checked((int)key.OutsideParents[slot].Offset);
         BitConverter.GetBytes(prior[slot].ModelIndex).CopyTo(bytes,pos);
         BitConverter.GetBytes(prior[slot].BoneIndex).CopyTo(bytes,pos+4);
-        return new(scene.FileName,scene.Doc.AnsiCodePage,bytes);
+        return scene.Rebuild(bytes);
     }
 
     static Matrix4x4 Prop(PmmProjectPlayback p,int id)

@@ -95,9 +95,9 @@ static class MotionLibrary
     static object Index(Gesture g,string digest) => new { digest,g.Format,g.Source,g.Frames,g.ContactOffset,
         tracks=g.Tracks.Select(p=>p.Segment), g.Coordinates,g.Units };
 
-    public static void Extract(string[] args)
+    public static void Extract(string[] args, ExternalPmx? selection = null)
     {
-        var (_,scene,scope,revision) = Open(args[1]);
+        var (_,scene,scope,revision) = Open(args[1], selection);
         var request = Load<Capture>(args[2]);
         Require(request.LocalReuse && Label(request.Origin) && Label(request.Purpose),"require local reuse permission and source labels");
         var r = request.Motion;

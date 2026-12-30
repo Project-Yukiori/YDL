@@ -18,9 +18,9 @@ static class Continuity
         return fresh;
     }
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,scene,scope,revision) = Open(args[1]);
+        var (book,scene,scope,revision) = Open(args[1], selection);
         if (args[0]=="snapshot")
         {
             Print(ShotSnapshot.Capture(scene,scope,revision,Load<Shot>(args[2])).Summary());
@@ -29,7 +29,7 @@ static class Continuity
         var left = Verify(args[2],scene,scope,revision);
         if (args[0]=="continuity")
         {
-            var next = Open(args[3]);
+            var next = Open(args[3], selection);
             var right = Verify(args[4],next.Current,next.Scope,next.Revision);
             Print(Compare(left,right,Load<Seam>(args[5])));
         }

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
@@ -8,27 +9,67 @@ static class MotionReturn
 {
     sealed record Pick(string Track, int Frame, string Action);
     sealed record Request(string Revision, string SourceSha256, int Actor, string ModelSha256,
-        int Start, int End, Pick[] Take);
+        int Start, int End, Pick[] Take,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Extended = null);
     sealed record Source(string Kind, string Name, int Frame, Dictionary<string, double[]> Fields);
 
     // The importer has checked every byte, including records outside the selection.
-    static IEnumerable<Source> Records(VmdMotion motion)
+    static IEnumerable<Source> Records(VmdMotion motion, bool extended)
     {
         foreach (var k in motion.BoneKeyframes)
         {
             var c = k.Interpolation;
-            yield return new("bone", k.BoneName, checked((int)k.Frame), new()
+            var fields = new Dictionary<string, double[]>
             {
                 ["x"] = [Plan.CanonicalScalar(k.Translation.X)],
                 ["curveX"] = [c[0], c[4], c[8], c[12]]
-            });
+            };
+            if (extended)
+            {
+                fields["y"] = [Plan.CanonicalScalar(k.Translation.Y)];
+                fields["z"] = [Plan.CanonicalScalar(k.Translation.Z)];
+                fields["localQuaternion"] =
+                [
+                    Plan.CanonicalScalar(k.Rotation.X),
+                    Plan.CanonicalScalar(k.Rotation.Y),
+                    Plan.CanonicalScalar(k.Rotation.Z),
+                    Plan.CanonicalScalar(k.Rotation.W)
+                ];
+                fields["curveY"] = [c[16], c[20], c[24], c[28]];
+                fields["curveZ"] = [c[32], c[36], c[40], c[44]];
+                fields["curveRotation"] = [c[48], c[52], c[56], c[60]];
+            }
+            yield return new("bone", k.BoneName, checked((int)k.Frame), fields);
         }
         foreach (var k in motion.MorphKeyframes)
             yield return new("morph", k.MorphName, checked((int)k.Frame),
                 new() { ["weight"] = [Plan.CanonicalScalar(k.Weight)] });
         foreach (var k in motion.CameraKeyframes)
-            yield return new("camera", "camera", checked((int)k.Frame),
-                new() { ["distance"] = [Plan.CanonicalScalar(k.Distance)] });
+        {
+            var fields = new Dictionary<string, double[]>
+            {
+                ["distance"] = [Plan.CanonicalScalar(k.Distance)]
+            };
+            if (extended)
+            {
+                var c = k.Interpolation;
+                fields["lookX"] = [Plan.CanonicalScalar(k.Interest.X)];
+                fields["lookY"] = [Plan.CanonicalScalar(k.Interest.Y)];
+                fields["lookZ"] = [Plan.CanonicalScalar(k.Interest.Z)];
+                fields["rotX"] = [Plan.CanonicalScalar(k.Rotation.X)];
+                fields["rotY"] = [Plan.CanonicalScalar(k.Rotation.Y)];
+                fields["rotZ"] = [Plan.CanonicalScalar(k.Rotation.Z)];
+                fields["fov"] = [k.ViewAngle];
+                fields["perspective"] = [k.Perspective ? 1 : 0];
+                fields["easeX"] = [c[0], c[2], c[1], c[3]];
+                fields["easeY"] = [c[4], c[6], c[5], c[7]];
+                fields["easeZ"] = [c[8], c[10], c[9], c[11]];
+                fields["easeRotation"] = [c[12], c[14], c[13], c[15]];
+                fields["easeDistance"] = [c[16], c[18], c[17], c[19]];
+                fields["easeFov"] = [c[20], c[22], c[21], c[23]];
+            }
+            yield return new("camera", "camera", checked((int)k.Frame), fields);
+        }
     }
 
     static void CheckNames(IEnumerable<string> names)
@@ -55,6 +96,7 @@ static class MotionReturn
         SameFolder(project, request, ".json");
         SameFolder(project, output, ".json");
         var r = Load<Request>(request);
+        bool extended = r.Extended == true;
         var (_, scene, scope, revision) = Open(project);
         Require(r.Revision == revision, "stale revision");
         Require(r.Actor == scope.Actor && r.ModelSha256 == scene.ModelHashes[scope.Actor], "wrong actor or model");
@@ -68,7 +110,7 @@ static class MotionReturn
         Require(r.Take.All(p => (p.Track == "camera") == camera), "separate camera and actor drafts");
         Require(motion.ModelName == (camera ? "カメラ・照明" : model.Name), "wrong VMD model header");
         if (camera) CheckCamera(scene, scope, r.Take);
-        var records = Records(motion).ToDictionary(s => (s.Kind, s.Name, s.Frame));
+        var records = Records(motion, extended).ToDictionary(s => (s.Kind, s.Name, s.Frame));
         foreach (var group in records.Values.GroupBy(s => s.Kind))
             CheckNames(group.Select(s => s.Name));
         if (!camera)
@@ -109,8 +151,12 @@ static class MotionReturn
             }),
             unsupported = new
             {
-                bone = new[] { "y", "z", "rotation", "curveY", "curveZ", "curveRotation", "tail" },
-                camera = new[] { "interest", "rotation", "curves", "viewAngle", "perspective" }
+                bone = extended
+                    ? new[] { "tail" }
+                    : new[] { "y", "z", "rotation", "curveY", "curveZ", "curveRotation", "tail" },
+                camera = extended
+                    ? Array.Empty<string>()
+                    : new[] { "interest", "rotation", "curves", "viewAngle", "perspective" }
             },
             notice = "Detached local values only. Preview the JSON patch against the intended revision before applying."
         };

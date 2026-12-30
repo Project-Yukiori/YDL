@@ -3,40 +3,91 @@ using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
 
+sealed record PmxMapEntry(int Actor, string Record, string File);
+sealed record PmxMapManifest(PmxMapEntry[] Actors);
+
 // Constructed only by the CLI. Neither a PMM path nor a saved digest is read authority.
 sealed class ExternalPmx
 {
     readonly CliReport? report;
     private ExternalPmx(CliReport? report) => this.report = report;
 
-    readonly Dictionary<byte, (string Record, string File, int Word)> selected = new();
+    readonly Dictionary<byte, (string Record, string File, int ActorWord, int RecordWord, int FileWord)> selected = new();
     public const string Notice = "External PMX selection is valid for this command only. The native PMM keeps " +
         "its original references. Check them before opening separately and reselect the models if needed.";
 
     public static ExternalPmx? Read(ref string[] args, CliReport? cli = null)
     {
-        if (args is not ["--pmx", ..]) return null;
+        if (args is not ["--pmx" or "--pmx-map", ..]) return null;
         var result = new ExternalPmx(cli);
-        while (args is ["--pmx", ..])
+        int offset = 0;
+        while (args is ["--pmx" or "--pmx-map", ..])
         {
-            cli?.At("binding", 0);
-            Require(args.Length >= 4, "expected --pmx actor record absolute-file.pmx");
-            cli?.At("binding", 3);
-            var path = args[3];
-            Require(AssetPathSafety.TryValidatePath(path, false, out _) && Path.IsPathFullyQualified(path) &&
-                Path.GetExtension(path).Equals(".pmx", StringComparison.OrdinalIgnoreCase), "invalid external PMX path");
-            cli?.At("binding", 1);
-            Require(byte.TryParse(args[1], out var actor) && result.selected.TryAdd(actor, (args[2], Path.GetFullPath(path), result.selected.Count * 4)),
-                "invalid or duplicate external PMX actor");
-            args = args[4..];
-            cli?.Bound();
+            if (args[0] == "--pmx")
+            {
+                cli?.At("binding", 0);
+                Require(args.Length >= 4, "expected --pmx actor record absolute-file.pmx");
+                cli?.At("binding", 3);
+                var path = args[3];
+                Require(AssetPathSafety.TryValidatePath(path, false, out _) && Path.IsPathFullyQualified(path) &&
+                    Path.GetExtension(path).Equals(".pmx", StringComparison.OrdinalIgnoreCase), "invalid external PMX path");
+                cli?.At("binding", 1);
+                Require(byte.TryParse(args[1], out var actor) &&
+                    result.selected.TryAdd(actor, (args[2], Path.GetFullPath(path), offset + 1, offset + 2, offset + 3)),
+                    "invalid or duplicate external PMX actor");
+                args = args[4..];
+                offset += 4;
+                cli?.Bound(4);
+            }
+            else
+            {
+                cli?.At("binding", 0);
+                Require(args.Length >= 2, "expected --pmx-map manifest.json");
+                cli?.At("binding", 1);
+                var mapPath = args[1];
+                Require(AssetPathSafety.TryValidatePath(mapPath, false, out _) &&
+                    Path.GetExtension(mapPath).Equals(".json", StringComparison.OrdinalIgnoreCase), "invalid external PMX map path");
+                var fullMap = Path.GetFullPath(mapPath);
+                AssetPathSafety.RejectReparsePoints(fullMap);
+                Require(new FileInfo(fullMap).Length <= Package.MetadataLimit, "external PMX map exceeds 4 MiB");
+                cli?.At("binding", 1, jsonInput: true);
+                var manifest = Workspace.Load<PmxMapManifest>(fullMap);
+                cli?.At("binding", 1);
+                if (manifest is not { Actors: { Length: > 0 } actors })
+                    throw new InvalidDataException("empty external PMX map");
+                foreach (var entry in actors)
+                {
+                    if (entry is null || string.IsNullOrWhiteSpace(entry.Record))
+                        throw new InvalidDataException("invalid external PMX record");
+                    if (string.IsNullOrWhiteSpace(entry.File) ||
+                        !AssetPathSafety.TryValidatePath(entry.File, false, out _) ||
+                        !Path.IsPathFullyQualified(entry.File) ||
+                        !Path.GetExtension(entry.File).Equals(".pmx", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("invalid external PMX path");
+                    Require(entry.Actor is >= 0 and <= 255 &&
+                        result.selected.TryAdd((byte)entry.Actor, (entry.Record, Path.GetFullPath(entry.File), offset + 1, offset + 1, offset + 1)),
+                        "invalid or duplicate external PMX actor");
+                }
+                args = args[2..];
+                offset += 2;
+                cli?.Bound(2);
+            }
         }
         cli?.At("arguments");
         Require(args is ["assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
-            "retime-preview" or "retime-expression" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "impact" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
+            "retime-preview" or "retime-expression" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "impact" or "compare" or "apply" or "undo" or "export" or
+            "camera" or "solve-preview" or "solve-apply" or "layers-preview" or "layers-apply" or
+            "snapshot" or "continuity" or "shot-preview" or "shot-apply" or
+            "vmd-preview" or "vmd-copy" or "detach-preview" or "detach-apply" or "grip-preview" or "grip-apply" or
+            "handoff-preview" or "handoff-apply" or "clip-extract" or "clip-preview" or "clip-apply" or
+            "feedback" or "mcp", _, ..], "external PMX not supported by this command");
         if (args is ["advise", _, _, var proposal]) Workspace.SameFolder(args[1], proposal, ".json");
         if (args is ["compare" or "retime-compare", _, _, _, var output, _])
-            Require(Path.GetDirectoryName(Path.GetFullPath(output)) == Path.GetDirectoryName(Path.GetFullPath(args[1])),
+            Require(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(output))) == Path.GetDirectoryName(Path.GetFullPath(args[1])),
+                "save review in template directory");
+        if (args is ["clip-extract", var clipProject, _, var clipOut]) Workspace.SameFolder(clipProject, clipOut, ".ydlm");
+        if (args is ["feedback", "preview", var fbBook, _, _, "--frames", var fbFrames])
+            Require(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(fbFrames))) == Path.GetDirectoryName(Path.GetFullPath(fbBook)),
                 "save review in template directory");
         return result;
     }
@@ -53,13 +104,13 @@ sealed class ExternalPmx
             var model = doc.Models.SingleOrDefault(m => m.Index == index);
             if (model == null || Record(model) != choice.Record)
             {
-                report?.BindingFailure(choice.Word + (model == null ? 1 : 2));
+                report?.BindingFailure(model == null ? choice.ActorWord : choice.RecordWord);
                 throw new InvalidDataException("unknown actor or stale PMM record");
             }
             string library = Path.GetDirectoryName(choice.File)!;
             if (AssetPathSafety.IsPathWithinDirectory(project, library))
             {
-                report?.BindingFailure(choice.Word + 3);
+                report?.BindingFailure(choice.FileWord);
                 throw new InvalidDataException("keep the project outside the model directory");
             }
         }

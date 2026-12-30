@@ -91,9 +91,9 @@ static class FkSolve
         r.Mode == "contact" ? measurement.Range : measurement.GazeDegrees ??
             throw new InvalidDataException("coincident gaze target");
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book, scene, scope, revision) = Open(args[1]);
+        var (book, scene, scope, revision) = Open(args[1], selection);
         var r = Load<SolveRequest>(args[2]);
         Require(r.Revision == revision, "stale solve revision");
         var joints = Bind(scene,scope,r);
@@ -148,7 +148,7 @@ static class FkSolve
                 new { worst.Frame, bestMeasured = Residual(r,worst), limits = r.Joints, trials });
         }
         var (data,changes) = Plan.Apply(scene,scope,edits.ToArray());
-        var candidate = new Template(scene.FileName,book.Page,data);
+        var candidate = scene.Rebuild(data);
         var audit = FkAudit.Check(scene,candidate,r,joints,original,trials);
         directed?.Verify(candidate,trials);
         var next = book with { History = [..book.History, new Step(edits.ToArray(),null)] };

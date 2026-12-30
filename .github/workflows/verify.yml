@@ -142,3 +142,7 @@ jobs:
         run: python -B sample/local_quaternion.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll quaternion-result
       - name: Check native PMM sparse insert, delete, resampling and replay
         run: python -B sample/keys.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll keys-result
+      - name: Check extended bone, camera and VMD draft channels
+        run: python -B sample/channels.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll channels-result
+      - name: Verify --pmx-map and full external PMX workflow coverage
+        run: python -B sample/external_workflow.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll external-workflow-result

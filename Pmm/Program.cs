@@ -3,16 +3,15 @@ using System.Text.Json;
 using static Template;
 using static Workspace;
 
-if (args is ["mcp",..]) return McpServer.Run(args[1..]);
-if (args is ["feedback",..]) return FeedbackCli.Run(args[1..]);
-
 var cli = CliReport.Take(ref args, "Ydl.Pmm");
-bool external = args is ["--pmx" or "assets" or "bindings" or "legacy-inspect", ..];
+bool external = args is ["--pmx" or "--pmx-map" or "assets" or "bindings" or "legacy-inspect", ..];
 try
 {
     var selection = ExternalPmx.Read(ref args, cli);
     cli?.Select(args, "import-vmd", "export-vmd", "assets", "inspect", "import", "info",
         "diagnose", "preview", "apply", "compare", "undo", "export");
+    if (args is ["mcp", ..]) return McpServer.Run(args[1..], selection);
+    if (args is ["feedback", ..]) return FeedbackCli.Run(args[1..], selection);
 
     int Page(string page)
     {
@@ -37,7 +36,7 @@ try
             break;
         case ["vmd-preview", _, _]:
         case ["vmd-copy", _, _, _, "--accept-loss", _]:
-            MotionCopy.Run(args);
+            MotionCopy.Run(args, selection);
             break;
         case ["import-vmd", _, _]:
         case ["import-vmd", _, _, _]:
@@ -57,38 +56,38 @@ try
             break;
         case ["layers-preview", _, _]:
         case ["layers-apply", _, _, _, _]:
-            Layers.Run(args);
+            Layers.Run(args, selection);
             break;
         case ["clip-extract", _, _, _]:
-            MotionLibrary.Extract(args);
+            MotionLibrary.Extract(args, selection);
             break;
         case ["clip-list", var folder]:
             MotionLibrary.List(folder);
             break;
         case ["clip-preview", _, _, _]:
         case ["clip-apply", _, _, _, _, _]:
-            Retarget.Run(args);
+            Retarget.Run(args, selection);
             break;
         case ["detach-sample", var destination, var order]:
             Publish(destination,DetachFixture.Create(order));
             break;
         case ["detach-preview", _, _]:
         case ["detach-apply", _, _, _, _]:
-            Detach.Run(args);
+            Detach.Run(args, selection);
             break;
         case ["grip-sample", var destination, var mode]:
             Publish(destination,GripFixture.Create(mode));
             break;
         case ["grip-preview", _, _]:
         case ["grip-apply", _, _, _, _]:
-            Grip.Run(args);
+            Grip.Run(args, selection);
             break;
         case ["handoff-sample", var destination]:
             Publish(destination,HandoffFixture.Create());
             break;
         case ["handoff-preview", _, _, _]:
         case ["handoff-apply", _, _, _, _, _]:
-            Handoff.Run(args);
+            Handoff.Run(args, selection);
             break;
         case ["continuity-sample", var destination]:
             Publish(destination, ContinuityFixture.Create());
@@ -97,7 +96,7 @@ try
         case ["continuity", _, _, _, _, _]:
         case ["shot-preview", _, _, _]:
         case ["shot-apply", _, _, _, _, _]:
-            Continuity.Run(args);
+            Continuity.Run(args, selection);
             break;
         case ["camera-sample", var destination]:
             Publish(destination, ContactFixture.Create(animatedCamera:true));
@@ -154,7 +153,7 @@ try
             Print(advice);
             break;
         case ["camera", var project, var requestPath]:
-            var shot = Open(project);
+            var shot = Open(project, selection);
             Print(CameraSafety.Read(shot.Current, shot.Scope, shot.Revision, Load<CameraQuery>(requestPath)));
             break;
         case ["blend", var project, var requestPath]:
@@ -196,7 +195,7 @@ try
             break;
         case ["solve-preview", _, _]:
         case ["solve-apply", _, _, _, _]:
-            FkSolve.Run(args);
+            FkSolve.Run(args, selection);
             break;
         case ["retime-expression", _, _, _]:
         case ["retime-preview", _, _]:
@@ -280,7 +279,7 @@ try
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
             Inspect(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files));
             break;
-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json | vmd-copy project request.json token --accept-loss new.vmd | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] [--pmx-map manifest.json ...] assets pmm page | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json | vmd-copy project request.json token --accept-loss new.vmd | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
 }

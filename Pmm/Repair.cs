@@ -114,7 +114,7 @@ sealed class Repair
             }
             locate(path);
             var (bytes,changes) = Plan.Apply(last,scope,edits);
-            var scene = new Template(source.FileName,book.Page,bytes);
+            var scene = source.Rebuild(bytes);
             var errors = Errors(scene);
             var gain = Score(previous)-Score(errors);
             for (int i=0;i<targets.Length;i++)

@@ -74,9 +74,9 @@ record TransferKeys(int Transfer,int Frame,int Giver,int OldBone,int NewBone,Edi
 
 static class Handoff
 {
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,scene,scope,revision) = Open(args[1]);
+        var (book,scene,scope,revision) = Open(args[1], selection);
         var shot = Continuity.Verify(args[2],scene,scope,revision);
         var d = Delivery.Parse(args[3]);
         Require(d.Snapshot==shot.Digest() && shot.Replay.Consistent,"stale delivery");
@@ -116,7 +116,7 @@ static class Handoff
             }
         }
         var prior = edits.Count==translations ? stage :
-            new Template(scene.FileName,book.Page,Plan.Apply(scene,local,edits.ToArray()).Data);
+            scene.Rebuild(Plan.Apply(scene,local,edits.ToArray()).Data);
         var transfer = new TransferKeys(d.Prop,f,a.Actor,d.From.Wrist,d.To.Wrist,edits.ToArray());
         var (candidate,changes) = transfer.Apply(scene,local with { End=scope.End });
         var evidence = TransferAudit.Check(prior,candidate,d,a,b);

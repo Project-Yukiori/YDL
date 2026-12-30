@@ -1,6 +1,8 @@
 # 用已有 PMM 调整一段表演
 
-[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择前启用 `--report-v1`。
+[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`。
+
+[扩展骨骼与镜头通道](CHANNELS.md) 说明骨骼位移 `y`/`z`、曲线 `curveY`/`curveZ`/`curveRotation` 以及镜头旋转 `rotX`/`rotY`/`rotZ`、`fov`、`perspective`、`easeRotation`、`easeFov` 的原生字节编辑规则。
 
 [导入前检查角色绑定](RELINK.md#导入前检查角色绑定) 一次查看所有角色的未匹配、重名、编码歧义和目标争用。
 
@@ -16,7 +18,7 @@
 
 [本地 stdio MCP](MCP.md) 提供选区只读、内存草稿和确认另存。
 
-Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可[逐角色指定外部 PMX](RELINK.md)。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
+Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、观测、相机、求解、分层、连续性、VMD 复制、解绑、换手、交接、动作库、返修反馈与本地 MCP 等完整工作流。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
 [从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 可预览并采用选定内部键的局部值。
 

@@ -50,7 +50,7 @@ record ShotPatch(string Snapshot, Edit[] Edits, Blink[] Blinks)
         var (data,changes) = Plan.Apply(scene,local,edits);
         var next = book with { History = [..book.History,new Step(edits,null)] };
         string revision = Hash(Encode(next));
-        var candidate = new Template(scene.FileName,book.Page,data);
+        var candidate = scene.Rebuild(data);
         var after = ShotSnapshot.Capture(candidate,scope,revision,shot with { Revision = revision });
         bool SamePose(ShotFrame a,ShotFrame b) => Encode(a.World).SequenceEqual(Encode(b.World)) &&
             Encode(a.Camera).SequenceEqual(Encode(b.Camera)) && a.Expressions.All(p=>p.Value.Weight==b.Expressions[p.Key].Weight);

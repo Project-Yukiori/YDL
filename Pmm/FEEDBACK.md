@@ -30,7 +30,7 @@ dotnet $p export $next "$d/reviewed.pmm"
 dotnet $p undo $next $review.data.report.nextRevision "$d/undone.ydlp"
 ~~~
 
-以上每个命令都是独立本地调用。由客户端检查进程退出码及 ok，前一步失败就停止。保留原 PMM 与其资源相对位置。审片目录和另存目的地必须尚不存在。
+以上每个命令都是独立本地调用。由客户端检查进程退出码及 ok，前一步失败就停止。保留原 PMM 与其资源相对位置。审片目录和另存目的地必须尚不存在。模型库独立存放时，可在 `feedback` 前显式传入 `--pmx` 或 `--pmx-map manifest.json`（见[外部 PMX 说明](RELINK.md)）；此时 `--frames` 审片目录须直接位于工程同目录，外部 I/O、重解析点或 JSON 错误均自动脱敏，不泄露外部模型库或清单路径。
 
 ## 请求和结果
 

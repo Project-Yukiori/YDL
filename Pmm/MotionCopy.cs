@@ -86,9 +86,9 @@ static class MotionCopy
         return new() { ModelName = converted.ModelName, CameraKeyframes = converted.CameraKeyframes };
     }
 
-    internal static void Run(string[] args)
+    internal static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (_, scene, scope, revision) = Open(args[1]);
+        var (_, scene, scope, revision) = Open(args[1], selection);
         var request = Load<Request>(args[2]);
         Require(request.Revision == revision, "stale motion revision");
         var ids = request.Tracks;

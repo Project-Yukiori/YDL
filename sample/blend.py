@@ -311,7 +311,7 @@ cli(*bind,"blend",bound,forged,error="invalid project or request JSON")
 cli(*bind[:4],"blend",bound,bound_path,error="explicit PMX")
 cli("--pmx",7,records[19],external,"blend",bound,bound_path,error="stale PMM record")
 cli(*bind,"blend",bound,out/"lip.json",error="stale blend")
-for command in ("mcp","feedback","layers-preview"):
+for command in ("vmd-draft","legacy-inspect","export-vmd","clip-list"):
     cli(*bind,command,bound,bound_path,error="not supported")
 assert snapshot()==before
 ok("no retained authority, swapped records, stale versions or delegated selection")

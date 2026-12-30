@@ -30,6 +30,8 @@ static class Layers
                 values = [Blend(original,v[0])];
                 break;
             case (PmmCameraKeyframe camera,_):
+                Require(action is "distance" or "lookX" or "lookY" or "lookZ" or "easeX" or "easeY" or "easeZ" or "easeDistance",
+                    "unsupported camera channel " + action);
                 var prior = Plan.CameraField(camera,action).Values;
                 Require(v.Length==prior.Length,"invalid channel arity");
                 if (Plan.IsCurve(action))
@@ -94,15 +96,15 @@ static class Layers
         return planned.Select(p=>p.Edit).ToArray();
     }
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,scene,scope,revision) = Open(args[1]);
+        var (book,scene,scope,revision) = Open(args[1], selection);
         var script = LayerScript.Read(args[2]);
         Require(script.Revision==revision,"stale layer revision");
         var cuts = CameraSafety.Cuts(scene,scope);
         var edits = Compile(scene,scope,script,cuts);
         var (bytes,changes) = Plan.Apply(scene,scope,edits);
-        var candidate = new Template(scene.FileName,book.Page,bytes);
+        var candidate = scene.Rebuild(bytes);
         var next = book with { History=[..book.History,new Step(edits,null)] };
         string nextRevision = Hash(Encode(next));
         string token = Hash(Encode(new { revision,script,nextRevision }));

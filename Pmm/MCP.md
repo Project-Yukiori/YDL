@@ -38,6 +38,8 @@ dotnet $p feedback audit $b $policy
 | $p mcp $b $policy --draft | 上述及 preview | 仅内存 |
 | $p mcp $b $policy --approve $token $next | 上述及 confirm | 一次另存指定候选到固定新文件 |
 
+当模型位于项目外模型库时，由启动者在 `mcp` 之前显式加上 `--pmx ...` 或 `--pmx-map manifest.json`（见[外部 PMX 说明](RELINK.md)），例如 `dotnet $p --pmx-map $map mcp $b $policy --draft`。工具调用参数仍不接受任何文件路径，外部选择仅在当前进程内有效且不写入确认副本，也绝不出现在 JSON-RPC 响应或错误文本中。
+
 在草稿进程中检查 preview 返回的原始键、每轮修正、支撑、接触、边距、保护帧和未知项。需要画面对照时，由创作者将补丁保存在本地，用 CLI 复算并生成新审片目录。
 
 ~~~powershell
