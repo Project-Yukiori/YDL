@@ -1,0 +1,75 @@
+using System.Numerics;
+using Yukiori.Core;
+
+if (args.Length != 1 || Path.Exists(args[0])) throw new ArgumentException("need new output directory");
+Directory.CreateDirectory(args[0]);
+var red = new Panel(Vector3.UnitX);
+var blue = new Panel(Vector3.UnitZ, Reverse: true);
+var green = new Panel(Vector3.UnitY, Depth: 1);
+var hole = new SceneTexture("split", 4, 1, [255,255,255,0, 255,255,255,64, 255,255,255,255, 255,255,255,255]);
+var r = (255,0,0);
+var g = (0,255,0);
+var b = (0,0,255);
+
+foreach (bool left in new[] { true, false })
+{
+    // Look along +Z. A clockwise front in model XY has a geometric normal of -Z.
+    // Reversing the view reverses which physical side is visible for both conventions.
+    void Check(string label, Panel[] layers, (int,int,int) negativeX, (int,int,int) positiveX, bool rear = false)
+    {
+        var vertices = new List<SceneVertex>();
+        var indices = new List<uint>();
+        var materials = new List<SceneMaterial>();
+        var styles = new List<OriginalStyleMaterialBinding>();
+        var flags = new List<OriginalFrameMaterialFlags>();
+        foreach (var layer in layers)
+        {
+            uint i = (uint)vertices.Count;
+            foreach (var v in new Vector2[] { new(-2,-2), new(0,2), new(2,-2) })
+                vertices.Add(new(new(v,layer.Depth), -Vector3.UnitZ, new(.5f + v.X/4, .5f)));
+            materials.Add(new("panel",indices.Count,3,new(layer.Color,layer.Alpha),Vector3.Zero,
+                layer.Color,1,layer.Mask ? 0 : -1,AlphaCutoff: layer.Mask ? .5f : 1f/255));
+            styles.Add(new(Vector3.One,DoubleSided:layer.Both));
+            flags.Add(new(false,false,false,SurfaceEnabled:layer.Enabled,CullTransparentSurface:layer.TransparentBoth));
+            if (layer.Flat) indices.AddRange([i,i,i+2]);
+            else if (layer.Reverse) indices.AddRange([i+2,i+1,i]);
+            else indices.AddRange([i,i+1,i+2]);
+        }
+        var mesh = new SceneSnapshot(vertices.ToArray(),indices.ToArray(),materials,[hole]);
+        var frame = new OriginalFrameScene(new(mesh,styles), materials: flags);
+        var camera = new SceneCamera(new(0,0,rear ? 4 : -4),Vector3.Zero,Vector3.UnitY,8,.1f,100,90,left);
+        var name = (left ? "lh-" : "rh-") + label;
+        var output = Raster.Draw(frame,camera,Path.Combine(args[0],name+".png"),1);
+        void Pixel(int x,int y,(int,int,int) expected)
+        {
+            int index = (y*Raster.Width+x)*4;
+            var rgb = ((int)output[index+2],(int)output[index+1],(int)output[index]);
+            if (rgb != expected) throw new Exception($"{name} at {x},{y} expected {expected} got {rgb}");
+        }
+        for (int y=306; y<=322; y++)
+        for (int x=44; x<=56; x++)
+        {
+            int dx = left != rear ? x : -x;
+            Pixel(400-dx,y,negativeX);
+            Pixel(400+dx,y,positiveX);
+        }
+        Pixel(400,100,(227,235,240));
+        Console.WriteLine("PASS "+name);
+    }
+
+    Check("front",[red,blue],r,r);
+    Check("reordered",[blue,red],r,r);
+    Check("rear",[blue,red],b,b,true);
+    Check("two-sided",[blue with { Both=true }],b,b);
+    Check("near-first",[red,green],r,r);
+    Check("far-first",[green,red],r,r);
+    Check("cutout",[red with { Mask=true },green],g,r);
+    Check("flat",[green,red with { Flat=true }],g,g);
+    Check("disabled",[green,red with { Enabled=false }],g,g);
+    Check("translucent",[green,red with { Alpha=.25f }],(64,191,0),(64,191,0));
+    Check("translucent-back",[green,blue with { Alpha=.25f }],g,g);
+    Check("transparent-flag",[green,blue with { Alpha=.25f,TransparentBoth=true }],(0,191,64),(0,191,64));
+}
+
+record Panel(Vector3 Color, bool Reverse = false, float Depth = 0, bool Both = false, bool Mask = false,
+    bool Flat = false, bool Enabled = true, float Alpha = 1, bool TransparentBoth = false);

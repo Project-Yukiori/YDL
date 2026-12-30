@@ -71,9 +71,10 @@ static class Raster
         public long At(int x, int y) => A * (256L * x + 128) + B * (256L * y + 128) + C;
     }
 
-    public static byte[] Draw(OriginalStyleScene scene, SceneCamera camera, string path, int scale)
+    public static byte[] Draw(OriginalFrameScene frame, SceneCamera camera, string path, int scale)
     {
         int w = Width * scale, h = Height * scale;
+        var scene = frame.Surface;
         var mesh = scene.Snapshot;
         var view = camera.ViewProjection(w, h);
         var vertices = mesh.Vertices;
@@ -92,7 +93,9 @@ static class Raster
         {
             var material = mesh.Materials[m];
             var style = scene.Materials[m];
-            if (material.Diffuse.W <= 0) continue;
+            var flags = frame.Materials[m];
+            if (!flags.SurfaceEnabled || material.Diffuse.W <= 0) continue;
+            bool both = style.DrawsBothSides(flags, Math.Min(1, material.Diffuse.W));
             var diffuse = material.DiffuseTexture < 0 ? null : mesh.Textures[material.DiffuseTexture];
             var sphere = style.SphereTexture < 0 ? null : mesh.Textures[style.SphereTexture];
             var host = OriginalStyleMath.ResolveHostColors(material, scene.Profile);
@@ -103,7 +106,9 @@ static class Raster
                 var lo = Vector3.Min(a, Vector3.Min(b, c)); var hi = Vector3.Max(a, Vector3.Max(b, c));
                 var e0 = Edge.From(b, c); var e1 = Edge.From(c, a); var e2 = Edge.From(a, b);
                 long area = e0.C + e1.C + e2.C;
-                if (area == 0) continue;
+                // Screen Y points down. A front face has positive signed area in the
+                // left-handed PMM view. A right-handed view reverses projected X.
+                if (area == 0 || (!both && (area > 0) != camera.LeftHanded)) continue;
                 int x0 = Math.Max(0, (int)lo.X), x1 = Math.Min(w - 1, (int)hi.X);
                 int y0 = Math.Max(0, (int)lo.Y), y1 = Math.Min(h - 1, (int)hi.Y);
                 var va = vertices[ia]; var vb = vertices[ib]; var vc = vertices[ic];

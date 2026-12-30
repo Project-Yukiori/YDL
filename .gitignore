@@ -5,6 +5,10 @@
 __pycache__/
 /Pmm/bin/
 /Pmm/obj/
+/Pmm/Checks/bin/
+/Pmm/Checks/obj/
+/cull-result/
+/cull-matrix/
 /pmm-result/
 /upstream/
 /reopen-result/
