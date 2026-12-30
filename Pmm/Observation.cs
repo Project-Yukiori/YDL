@@ -9,7 +9,9 @@ record ObservationRequest(int Actor, string[] Tracks, int Start, int End, bool D
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     RhythmRequest? Rhythm = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    ContactRequest? Contact = null);
+    ContactRequest? Contact = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    PoseIntentRequest? PoseIntent = null);
 
 static class Observation
 {
@@ -116,6 +118,7 @@ static class Observation
         var reference = request.RelativeTo == null ? null : Bone(scene, request.RelativeTo);
         var rhythm = request.Rhythm == null ? null : new Rhythm(scene, request, request.Rhythm);
         var contact = request.Contact == null ? null : new Contact(scene, request, request.Contact);
+        var intent = request.PoseIntent == null ? null : new PoseIntent(scene, revision, request, request.PoseIntent);
         var readers = ids.Select(id => Reader(scene, id)).ToArray();
         var traces = ids.Select(id => new MotionTrace(id, request)).ToArray();
         var cuts = (scope.Cuts ?? []).ToHashSet();
@@ -130,12 +133,20 @@ static class Observation
             rhythm?.Add(poses);
             var measurement = contact?.Sample(playback);
             if (measurement != null) contact!.Add(measurement, verify.Contains(f));
+            var sample = intent?.Sample(playback);
+            if (sample != null) intent!.Add(sample, cuts.Contains(f - 1));
             if (verify.Contains(f))
             {
                 using var fresh = scene.Playback(doc, bonesOnly: true);
                 fresh.Seek(f);
                 bool equal = origin == reference?.Invoke(fresh) && poses.SequenceEqual(readers.Select(read => read(fresh)));
                 if (contact != null) equal &= measurement == contact.Sample(fresh);
+                if (intent != null)
+                {
+                    var independent = intent.Sample(fresh);
+                    equal &= sample!.Pose == independent.Pose &&
+                        Workspace.Encode(sample).AsSpan().SequenceEqual(Workspace.Encode(independent));
+                }
                 verified.Add(new { frame = f, equal });
             }
             for (int i = 0; i < ids.Length; i++)
@@ -155,6 +166,7 @@ static class Observation
             unknown = new[] { contact == null ? "contact" : "unprobed contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" },
             traces = traces.Select(t => t.Report()).ToArray()
         };
+        if (intent != null) return new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report() };
         if (contact != null) return new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() };
         return rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() };
     }
