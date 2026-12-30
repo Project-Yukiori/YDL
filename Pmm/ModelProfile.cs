@@ -16,7 +16,7 @@ static class ModelProfile
     public static float[] V(Vector3 value) => [value.X, value.Y, value.Z];
 
     public static string ModelHash(Template t,int actor) =>
-        t.Files[Path.GetRelativePath(Path.GetDirectoryName(t.FileName)!,t.Models[actor].Path)];
+        t.ModelHashes[actor];
 
     static object? Bounds(IEnumerable<Vector3> points)
     {

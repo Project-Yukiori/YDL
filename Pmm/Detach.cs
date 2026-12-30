@@ -144,7 +144,7 @@ static class Detach
                 oldRotation=new[]{k.Rotation.X,k.Rotation.Y,k.Rotation.Z,k.Rotation.W},
                 newRotation=new[]{rotation.X,rotation.Y,rotation.Z,rotation.W},impact=new[]{k.Frame,k.Frame+1} });
         }
-        var candidate=new Template(scene.FileName,scene.Doc.AnsiCodePage,bytes);
+        var candidate=scene.Rebuild(bytes);
         return (candidate,changes,DetachAudit.Check(scene,candidate,scope,r,last));
     }
 
