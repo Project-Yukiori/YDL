@@ -10,6 +10,8 @@
     <Src Condition="'$(YukioriRoot)' != ''">$(YukioriRoot)/src</Src>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Checks/**/*.cs" />
+    <InternalsVisibleTo Include="Ydl.RasterChecks" />
     <Compile Include="../Scene.cs;../Package.cs" />
     <None Update="review.template" CopyToOutputDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />

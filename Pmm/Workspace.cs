@@ -111,8 +111,8 @@ static class Workspace
         foreach (int f in frames)
         {
             a.Seek(f); b.Seek(f);
-            var left = Raster.Draw((stage?.Compose(a)??a.Frame).Surface, a.Camera, Path.Combine(output, $"a{f}.png"), 2);
-            var right = Raster.Draw((stage?.Compose(b)??b.Frame).Surface, b.Camera, Path.Combine(output, $"b{f}.png"), 2);
+            var left = Raster.Draw(stage?.Compose(a) ?? a.Frame, a.Camera, Path.Combine(output, $"a{f}.png"), 2);
+            var right = Raster.Draw(stage?.Compose(b) ?? b.Frame, b.Camera, Path.Combine(output, $"b{f}.png"), 2);
             int changed = 0;
             for (int i = 0; i < left.Length; i += 4)
                 if (!left.AsSpan(i, 3).SequenceEqual(right.AsSpan(i, 3))) changed++;
