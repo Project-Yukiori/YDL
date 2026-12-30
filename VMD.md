@@ -1,6 +1,40 @@
 # 用 VMD 交换动作与镜头
 
-用 Ydl.Pmm 读写 VMD 0002，用 Ydl 编辑导入的 YDLP1 单包。若已有 PMM，按 [模板流程](Pmm/README.md) 保留原始工程和依赖。交换命令不接受 YDL-PMM/1 外部模板工程，也不改变 PMM 的导入导出方式。
+用 Ydl.Pmm 读写 VMD 0002，用 Ydl 编辑导入的 YDLP1 单包。若已有 PMM，按 [模板流程](Pmm/README.md) 保留原始工程和依赖。`import-vmd` 和 `export-vmd` 面向独立单包。要从 YDL-PMM/1 工程导出当前修订的选定轨道，请使用下面的两步复制命令；要采用部分局部值回填，见[从 VMD 提取普通 PMM 补丁](#从-vmd-提取普通-pmm-补丁)。
+
+## 从当前 PMM 工程另导副本
+
+先保留原始 PMM、相对路径依赖和记录编辑历史的 .ydlp。用 `info` 取得当前修订、角色编号和选区内的轨道。下例从自制双角色工程取 7 号角色的右腕和笑容。使用自己的工程时请按 `scope` 和 `diagnose` 的绑定表更换编号。同名角色以编号区分。
+
+```powershell
+$io = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+$book = 'motion-copy-result/spliced.ydlp'
+$info = dotnet $io info $book | ConvertFrom-Json
+$info.scope
+@{ revision=$info.revision; actor=7; tracks=@('m7/b1','m7/f0') } |
+    ConvertTo-Json | Out-File -Encoding utf8 -NoClobber actor-request.json
+$preview = dotnet $io vmd-preview $book actor-request.json | ConvertFrom-Json
+$preview.report | ConvertTo-Json -Depth 8
+```
+
+也可只选一条轨道。独立镜头单独一份请求，指定 `"actor": null` 和 `"tracks": ["camera"]`。只接受当前选区授权的轨道，复制其完整注册键，包括编辑时间窗之外的键。先核对报告中的起止帧、数量、目标编码、模型摘要和损失。确认接受后另存到工程同目录的空闲文件名。
+
+```powershell
+dotnet $io vmd-copy $book actor-request.json $preview.token --accept-loss motion-copy-result/take.vmd
+dotnet $io import-vmd motion-copy-result/take.vmd motion-copy-result/check.ydlp
+```
+
+确认时重开工程、核对依赖、重放全部历史并复算预检。令牌绑定修订、选择、损失报告和副本摘要。发布前按同一导入入口解码并重写，逐字节核对。模板、历史、依赖或所选轨道有变化时重新预检。缺件、过期、已有目标和不可表达的内容均不覆盖原件。
+
+- 角色副本采用 PMX 模型名和精确绑定的 PMX 骨骼、表情名。头名最多 20 字节，骨骼和表情各 15 字节。按 CP932 严格往返，不截断或替换。保留单独名称的尾空格。同类所选名称经 Unicode NFKC 归一化和去尾空白后重合时，列出冲突轨道并拒绝写入。归一化只用于查重。可改用 `export` 导出原生 PMM。
+- 骨骼写局部位移和 xyzw 四元数，表情写权重。不烘焙世界运动，IK 开关、显隐、物理、外部亲、保存姿势、角色身份和资源绑定均无法随这份副本恢复。镜头保留有符号距离、目标、欧拉弧度、整数视角和透视状态。带父级的镜头拒绝复制。硬切相邻键保留，切镜标记、锁和编辑历史留在母版。
+- 逐原帧写出 float32 数值，按 VMD 通道顺序重新排列控制点。采用 30 fps，不按工程首选输出帧率重采样。外部播放器的插值可能不同。附件、灯光、阴影、重力、音频及背景不随副本传递。需要完整工程时继续使用原生流程。
+
+复验时使用下方构建步骤和新目录。[自制测试](sample/motion_copy.py) 会生成以上命令所用的双角色工程。
+
+```powershell
+python -B sample/motion_copy.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll motion-copy-result
+```
 
 ## 复验
 
@@ -83,3 +117,59 @@ dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --vmd-curves 
 - 采用 MMD 左手坐标，Y 向上。骨骼为模型单位位移与局部 xyzw 四元数，表情为标量权重，镜头为目标、欧拉弧度、有符号距离、1 至 179 度整数视角和透视标志。存储使用有限 float32，导出时按最短往返十进制核对。零四元数拒绝。非零四元数在未编辑时原样保留，旋转指令会归一化目标键。
 - YDLP1 场景 v2 的 curves 统一为各通道 [x1,y1,x2,y2]，控制点 0 至 127。骨骼前 16 字节按四通道交织，余下 48 字节用 tail 原样保存。镜头六通道各按 x1、x2、y1、y2 保存。表情无曲线。导入和未改曲线的导出仍保存原表。编辑入段时见上文的分片约定。
 - 帧号范围 [0,2147483647)。VMD 与场景 JSON 各限 4 MiB，合计最多 41943 条动作和镜头记录。拒绝空文件、非空灯光、自阴影、IK 或显隐段，以及多角色、solve 或 keep 烘焙。输出写新文件，发布前再次解码并校验。未验证其他创作软件的实际播放。
+
+## 从 VMD 提取普通 PMM 补丁
+
+`vmd-draft` 从一份 VMD 0002 的指定记录取值，为已重开的 YDL-PMM/1 工程生成一份新的普通 JSON 补丁。适合把修改过的手臂局部 X、X 曲线、表情权重或独立镜头距离带回原模板。工程必须能用本地相对依赖重开。命令不接受 `--pmx`，不解析 VMD 里的路径，也不会从同名角色中选择目标。源 VMD、请求和新草稿放在工程同一目录。
+
+先构建 Ydl.Pmm。下面用[自制样例](sample/motion_return.py)生成同名双角色、工程和请求，再用新文件名手动走一遍确认流程。测试目录须未占用。
+
+```powershell
+$io = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+$d = 'motion-return-result'
+python -B sample/motion_return.py $io $d
+$project = "$d/base.ydlp"
+$patch = "$d/reviewed.json"
+dotnet $io info $project
+dotnet $io vmd-draft $project "$d/local.vmd" "$d/actor-request.json" $patch
+Get-Content -Encoding UTF8 $patch
+$preview = dotnet $io preview $project $patch | ConvertFrom-Json
+$preview.changes | ConvertTo-Json -Depth 5
+dotnet $io compare $project $patch $preview.token "$d/manual-review" 25,27,30,34,40
+```
+
+打开生成的 `manual-review/index.html` 对照。确认差异、目标和影响帧后才执行以下命令。
+
+```powershell
+$next = "$d/reviewed.ydlp"
+dotnet $io apply $project $patch $preview.token $next
+$check = dotnet $io info $next | ConvertFrom-Json
+dotnet $io export $next "$d/reviewed.pmm"
+dotnet $io undo $next $check.revision "$d/restored.ydlp"
+```
+
+### 请求与核对
+
+在 `info` 里取当前 `revision`、`scope.actor` 和对应 PMX 的依赖摘要。也可用 `Get-FileHash -Algorithm SHA256` 核对模型和 VMD 原件。所有摘要均用大写十六进制。轨道 ID 和内部键见 `diagnose`。示例请求如下，替换其中三处摘要。
+
+```json
+{
+  "revision": "当前工程修订",
+  "sourceSha256": "VMD 文件摘要",
+  "actor": 7,
+  "modelSha256": "角色 7 的 PMX 摘要",
+  "start": 0,
+  "end": 76,
+  "take": [
+    {"track":"m7/b1","frame":30,"action":"x"},
+    {"track":"m7/b1","frame":30,"action":"curveX"},
+    {"track":"m7/f0","frame":34,"action":"weight"}
+  ]
+}
+```
+
+- 只接受现有内部键。帧窗左闭右开，须在授权选区内，覆盖整个插值影响区间并避开手工锁。一次选择中的缺键、冲突、重复、原值未变或不可表示字段都会阻止整份草稿发布。
+- 角色 VMD 头须精确匹配目标 PMX 模型名。按稳定轨道对应的 PMX 名称、种类和帧号精确匹配。严格检查整份 VMD 的 CP932 和字节往返，同类不同名称在兼容归一化并去尾空白后重合则拒绝。保留原拼写和尾空格。VMD 不含可靠的角色身份，请手动核对来源。
+- 局部 X 原符号、原单位，`curveX` 使用该键的入段控制点 x1、y1、x2、y2。表情 `weight` 范围 0 到 1。只采用指定通道，不烘焙世界运动，不迁移骨骼旋转、物理或 IK。
+- 镜头单独生成草稿，头名须为 `カメラ・照明`，目标轨道不得有父级。沿用工程的角色与模型校验。取 `camera` 的 `distance` 有符号值。相邻帧切镜必须同时选取前后两态，示例见 `camera-request.json` 与 `shot.vmd`，对应完成角色修改后的 `actor.ydlp`。
+- 回执的 `records` 列出采纳字段、目标及排除字段，`unsupported` 列出不转入的通道，`changes` 列出前后值、偏移及影响区间。只有所选值写进草稿。草稿脱离来源后可以手改。普通预览令牌绑定当前工程和补丁，后续应用不会重读 VMD 或原请求。来源或映射变化时重新生成，工程或补丁变化时重新预览。保留母版与回执以便复核。

@@ -18,6 +18,7 @@ __pycache__/
 /retime-compare-result/
 /retime-cut-result/
 /retime-pmx-result/
+/motion-return-result/
 /blend-result/
 /observe-result/
 /pose-intent-result/
@@ -39,3 +40,4 @@ __pycache__/
 /relink-result/
 /vmd-curves-result/
 /capacity-result/
+/motion-copy-result/

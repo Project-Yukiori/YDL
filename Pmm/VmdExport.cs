@@ -5,7 +5,7 @@ using J = System.Text.Json.JsonElement;
 
 static partial class Scene
 {
-    static void CheckName(string name, int width, string field)
+    internal static byte[] CheckName(string name, int width, string field)
     {
         var encoding = LegacyAnsiEncoding.Create(932);
         Require(!name.Contains('\0'), field + ": embedded NUL");
@@ -17,6 +17,7 @@ static partial class Scene
         }
         Require(bytes.Length <= width, $"{field}: CP932 {bytes.Length} exceeds {width} bytes");
         Require(encoding.GetString(bytes) == name, field + ": CP932 name collision");
+        return bytes;
     }
 
     static byte[] Interpolation(J key, bool camera)
