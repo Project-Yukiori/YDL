@@ -22,6 +22,8 @@ jobs:
         run: dotnet build Ydl.csproj -c Release --disable-build-servers --configfile NuGet.Config
       - name: Check the authored shot, exact round trip and rejection cases
         run: python -B sample/check.py bin/Release/net10.0/Ydl.dll result
+      - name: Check embedded package byte limits, edit overflow and exact undo
+        run: python -B sample/capacity.py bin/Release/net10.0/Ydl.dll capacity-result
       - uses: actions/checkout@v4
         with:
           repository: Project-Yukiori/Yukiori

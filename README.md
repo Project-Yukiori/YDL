@@ -60,6 +60,31 @@ python -B sample/check.py bin/Release/net10.0/Ydl.dll result
 
 检查 result/preview.json、before.ydlp、after.ydlp 和 undone.ydlp。测试用已有自制件的改前和改后全包摘要核对未改键、曲线、资源、锁和序列化字节。撤销必须恢复原包。hand.ydl 与 cut.ydl 各含一条合法编辑和一条锁冲突，要求整份拒绝。另查两端预览过期、覆盖原稿、撤销错配和资源损坏。CI 在 Windows 上为 main 推送和拉取请求执行这两条命令。
 
+## 预览内嵌包容量
+
+用 `dotnet $dll info before.ydlp` 查看 `capacity`。预览与确认时，`capacity.before` 和 `capacity.after` 分别给出原包和候选包的占用，`capacity.scriptBytes` 单列本次脚本。每项预算都列出已用量 `used`、上限 `limit` 和余量 `remaining`。以下规则只适用于 YDLP1 内嵌包，YDL-PMM/1 使用单独的工程与模板。
+
+| 字段 | 计算方式 | 上限 |
+| --- | --- | --- |
+| `sceneBytes` | 场景 JSON 的 UTF-8 字节，包含已有 BOM、空白和换行 | 4,194,304 |
+| `manifestBytes` | 规范清单 JSON 的 UTF-8 字节 | 4,194,304 |
+| `scriptBytes` | 本次编辑脚本的原始 UTF-8 字节，包含 BOM。未载入脚本时只显示 `scriptLimitBytes` | 4,194,304 |
+| `resourceCount` | 清单中的资源条目数 | 4,096 |
+| `resourceBytes` | 每条引用的大小之和，相同内容重复计入 | 2,147,483,647 |
+
+`storedResourceBytes` 是按摘要去重后实际写入的资源字节数。`packageBytes` 为去重资源、场景、清单和 77 字节格式开销的合计。脚本单独保存。整包可以超过 4 MiB，各段的剩余空间不能互借。
+
+恰好到上限仍可保存。若预览返回 `result.sceneBytes: used=4194305, limit=4194304`，本次改写后的场景多了一个字节。请缩短改写内容并重新预览。容量通过后仍需通过锁、摘要、版本和新文件名检查。
+
+[双角色长轨示例](sample/capacity.py) 使用独立的整包字节对照，覆盖上限、超一字节、改短后保存重开和逐字节撤销。构建后可用空闲目录复验。
+
+```powershell
+$dll = 'bin/Release/net10.0/Ydl.dll'
+python -B sample/capacity.py $dll capacity-result
+(dotnet $dll info capacity-result/before.ydlp | ConvertFrom-Json).capacity
+(dotnet $dll preview capacity-result/before.ydlp capacity-result/shorten.ydl | ConvertFrom-Json).capacity
+```
+
 ## 手动改戏
 
 [样例脚本](sample/acting.ydl) 先整体延后笑容 15 帧，再把移动后的第 45 帧权重调到 0.85，同帧头部局部 X 轴后乘 6 度，第 75 帧相机有符号距离改为 -9。请在可信本地目录使用空闲文件名。

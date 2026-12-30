@@ -24,7 +24,7 @@ static partial class Scene
 
     public static (Package Result,JsonObject Report) Prepare(Package original,string script)
     {
-        var (bytes,report) = Edit(original.Source,script);
+        var (bytes,report,scriptBytes) = Edit(original.Source,script);
         var result = original with {
             Source=bytes,
             Manifest=original.Manifest with {SourceSha256=Package.Hash(bytes)}
@@ -32,6 +32,12 @@ static partial class Scene
         var details = JsonNode.Parse(report)!.AsObject();
         details["revision"] = Revision(original);
         details["nextRevision"] = Revision(result);
+        details["capacity"] = System.Text.Json.JsonSerializer.SerializeToNode(new
+        {
+            before = original.Capacity(),
+            after = result.Capacity(),
+            scriptBytes
+        }, ViewJson);
         return (result,details);
     }
 }
