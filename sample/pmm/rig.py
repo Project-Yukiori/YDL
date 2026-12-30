@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from head_rig import integer,text,bitmap
 
 
-def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False,support=None):
+def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False,support=None,blend=None):
     order=[0,5,1,2,3,4] if retarget else list(range(9))
     def height(bone,y):
         if not retarget or bone not in (2,3,4):
@@ -62,6 +62,8 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
     mouth=len(vertices)
     rect(-.67,13.87,.67,.085,-.14,5)
     rect(0,13.87,.67,.085,-.14,5)
+    if blend:
+        morph_table=blend(vertices,materials,mouth)
     assert len(vertices)<256
     data=pack("<4sf9B",b"PMX ",2.,8,1,0,1,1,1,1,1,1)
     data+=text("Twin")+text("")*3+integer(len(vertices))+b"".join(vertices)
@@ -95,6 +97,8 @@ def model(timing=False,continuity=False,handoff=False,retarget=None,layers=False
     if timing:
         data+=text("WristIK")+text("")+pack("<3fbiH3f",-1.205,10.1,0,0,1,62,0,-1,0)
         data+=pack("<bifibB",3,8,.25,1,2,0)
+    if blend:
+        return data+morph_table+integer(0)*3
     data+=integer(4 if continuity else 2 if timing else 1)+text("笑い")+text("")+pack("<BBi",3,1,4)
     for i in (0,3,5,6):
         data+=pack("<B3f",mouth+i,0,.32,0)
