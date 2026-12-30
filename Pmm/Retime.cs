@@ -69,7 +69,7 @@ static class Retime
         }
         ValidateOrder(order, map);
         Require(!data.AsSpan().SequenceEqual(source.Bytes), "no timing changes");
-        var check = new Template(source.FileName, source.Doc.AnsiCodePage, data);
+        var check = source.Rebuild(data);
         Plan.Validate(check, mappedScope);
         var after = Clock.Tracks(check);
         foreach (var (id, before) in tracks)

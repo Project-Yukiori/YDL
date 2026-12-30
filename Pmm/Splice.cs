@@ -5,9 +5,9 @@ using static Workspace;
 
 static class Splice
 {
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection)
     {
-        var (book,source,scope,revision)=Open(args[1]);
+        var (book,source,scope,revision)=Open(args[1], selection);
         var request=Load<SpliceRequest>(args[2]);
         var (scene,report)=Apply(source,scope,revision,request);
         var stamp=new SpliceStep(request,Hash(scene.Bytes));
@@ -102,7 +102,7 @@ static class Splice
         var bytes=buffer.ToArray();
         var marker=Clock.Markers(source.Doc).Single(m=>m.Track==$"m{actor}/last");
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(checked((int)marker.Offset)),newEnd);
-        var scene=new Template(source.FileName,source.Doc.AnsiCodePage,bytes);
+        var scene=source.Rebuild(bytes);
         var updated=scene.Doc.Models.Single(m=>m.Index==actor);
         Require(updated.LastFrame==newEnd && Validate(scene)==last,"project end would change");
         VerifyCopy(source.Bytes,scene.Bytes,(int)marker.Offset,parts);

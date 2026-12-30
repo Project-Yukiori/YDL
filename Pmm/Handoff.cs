@@ -68,7 +68,7 @@ record TransferKeys(int Transfer,int Frame,int Giver,int OldBone,int NewBone,Edi
         BitConverter.GetBytes(NewBone).CopyTo(bytes,offset+4);
         changes.Add(new { track=$"accessory/{Transfer}", Frame, action="parent", offset,
             before=new[]{Giver,OldBone}, after=new[]{scope.Actor,NewBone}, impact=new[]{Frame,end} });
-        return (new(scene.FileName,scene.Doc.AnsiCodePage,bytes),changes);
+        return (scene.Rebuild(bytes),changes);
     }
 }
 
