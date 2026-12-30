@@ -72,6 +72,8 @@ jobs:
         run: python -B sample/handoff.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll handoff-result
       - name: Check world-preserving PMM model outside-parent release
         run: python -B sample/detach.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll detach-result
+      - name: Check compensated accessory reparenting and grip contacts
+        run: python -B sample/grip.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll grip-result
       - name: Check local motion provenance, cross-rig transfer and native surface contact
         run: python -B sample/retarget.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retarget-result
       - name: Verify layered direction, native camera curves, cut guards and manual overrides
