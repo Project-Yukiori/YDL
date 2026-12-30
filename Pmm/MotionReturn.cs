@@ -1,0 +1,121 @@
+using System.Text;
+using Yukiori.Application;
+using Yukiori.Formats;
+using static Template;
+using static Workspace;
+
+static class MotionReturn
+{
+    sealed record Pick(string Track, int Frame, string Action);
+    sealed record Request(string Revision, string SourceSha256, int Actor, string ModelSha256,
+        int Start, int End, Pick[] Take);
+    sealed record Source(string Kind, string Name, int Frame, Dictionary<string, double[]> Fields);
+
+    // The importer has checked every byte, including records outside the selection.
+    static IEnumerable<Source> Records(VmdMotion motion)
+    {
+        foreach (var k in motion.BoneKeyframes)
+        {
+            var c = k.Interpolation;
+            yield return new("bone", k.BoneName, checked((int)k.Frame), new()
+            {
+                ["x"] = [Plan.CanonicalScalar(k.Translation.X)],
+                ["curveX"] = [c[0], c[4], c[8], c[12]]
+            });
+        }
+        foreach (var k in motion.MorphKeyframes)
+            yield return new("morph", k.MorphName, checked((int)k.Frame),
+                new() { ["weight"] = [Plan.CanonicalScalar(k.Weight)] });
+        foreach (var k in motion.CameraKeyframes)
+            yield return new("camera", "camera", checked((int)k.Frame),
+                new() { ["distance"] = [Plan.CanonicalScalar(k.Distance)] });
+    }
+
+    static void CheckNames(IEnumerable<string> names)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string name in names.Distinct(StringComparer.Ordinal))
+            Require(seen.Add(name.Normalize(NormalizationForm.FormKC).TrimEnd()), "ambiguous name aliases");
+    }
+
+    static void CheckCamera(Template scene, Scope scope, Pick[] picks)
+    {
+        Require(scene.Tracks["camera"].Cast<PmmCameraKeyframe>()
+            .All(k => k.ParentModelIndex < 0 && k.ParentBoneIndex < 0), "parented camera");
+        var frames = picks.Select(p => p.Frame).ToHashSet();
+        foreach (int cut in CameraSafety.Cuts(scene, scope))
+            Require(frames.Contains(cut) == frames.Contains(cut + 1), $"select both cut states {cut}/{cut + 1}");
+    }
+
+    public static void Draft(string project, string source, string request, string output)
+    {
+        foreach (string path in new[] { project, source, request, output })
+            Require(AssetPathSafety.TryValidatePath(path, false, out _), "invalid local draft path");
+        SameFolder(project, source, ".vmd");
+        SameFolder(project, request, ".json");
+        SameFolder(project, output, ".json");
+        var r = Load<Request>(request);
+        var (_, scene, scope, revision) = Open(project);
+        Require(r.Revision == revision, "stale revision");
+        Require(r.Actor == scope.Actor && r.ModelSha256 == scene.ModelHashes[scope.Actor], "wrong actor or model");
+        Require(r.Start >= scope.Start && r.Start < r.End && r.End <= scope.End, "outside selection");
+        Require(r.Take.Length > 0, "empty selection");
+        var bytes = Exchange.ReadSource(source);
+        Require(r.SourceSha256 == Hash(bytes), "changed VMD");
+        var motion = Exchange.CheckedMotion(bytes);
+        var model = scene.Models[r.Actor].Model;
+        bool camera = r.Take[0].Track == "camera";
+        Require(r.Take.All(p => (p.Track == "camera") == camera), "separate camera and actor drafts");
+        Require(motion.ModelName == (camera ? "カメラ・照明" : model.Name), "wrong VMD model header");
+        if (camera) CheckCamera(scene, scope, r.Take);
+        var records = Records(motion).ToDictionary(s => (s.Kind, s.Name, s.Frame));
+        foreach (var group in records.Values.GroupBy(s => s.Kind))
+            CheckNames(group.Select(s => s.Name));
+        if (!camera)
+        {
+            CheckNames(model.Bones.Select(b => b.Name));
+            CheckNames(model.Morphs.Select(m => m.Name));
+        }
+
+        var edits = new List<Edit>();
+        var selected = new Dictionary<(Source, string), string>();
+        foreach (var pick in r.Take)
+        {
+            Require(scope.Tracks.Contains(pick.Track) && pick.Frame >= r.Start && pick.Frame < r.End,
+                "outside selection " + pick.Track);
+            string kind = camera ? "camera" : scene.Tracks[pick.Track][0] is PmmBoneKeyframe ? "bone" : "morph";
+            string name = camera ? "camera" : scene.Bound(pick.Track).PmxName;
+            if (!records.TryGetValue((kind, name, pick.Frame), out var key))
+                throw new InvalidDataException($"missing VMD {kind} {pick.Track}@{pick.Frame}");
+            if (!key.Fields.TryGetValue(pick.Action, out var values))
+                throw new InvalidDataException("unsupported VMD field " + pick.Action);
+            Require(selected.TryAdd((key, pick.Action), pick.Track), "duplicate selection");
+            edits.Add(new(pick.Track, pick.Frame, pick.Action, values));
+        }
+
+        // Reuse manual patch validation including the full interpolation neighbourhood.
+        var result = Plan.Apply(scene, scope with { Start = r.Start, End = r.End }, edits.ToArray());
+        var draft = Encode(edits);
+        var report = new
+        {
+            revision, r.Actor, r.ModelSha256, r.SourceSha256, motion.ModelName, r.Start, r.End,
+            draftSha256 = Hash(draft), changes = result.Changes,
+            records = records.Values.Select(s => new
+            {
+                s.Kind, s.Name, s.Frame,
+                adopted = s.Fields.Keys.Where(f => selected.ContainsKey((s, f)))
+                    .Select(f => new { action = f, track = selected[(s, f)] }),
+                excluded = s.Fields.Keys.Where(f => !selected.ContainsKey((s, f)))
+            }),
+            unsupported = new
+            {
+                bone = new[] { "y", "z", "rotation", "curveY", "curveZ", "curveRotation", "tail" },
+                camera = new[] { "interest", "rotation", "curves", "viewAngle", "perspective" }
+            },
+            notice = "Detached local values only. Preview the JSON patch against the intended revision before applying."
+        };
+        var receipt = Encode(report);
+        Publish(output, draft);
+        Console.OpenStandardOutput().Write(receipt);
+    }
+}
