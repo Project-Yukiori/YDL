@@ -4,7 +4,7 @@ using Yukiori.Formats;
 static class Fixture
 {
     internal static PmmString S(string value) => new(0, value, []);
-    internal static byte[] Curves(int count) => Enumerable.Range(0, count).SelectMany(_ => new byte[] { 20, 20, 107, 107 }).ToArray();
+    internal static byte[] Curves(int count) => Plan.LinearControls(count);
 
     internal static PmmModel Actor(byte index, float x, bool support = false)
     {

@@ -13,7 +13,7 @@ record Book(string Format, string TemplateName, int Page, string Original, Dicti
 
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
 [JsonConverter(typeof(StepConverter))]
-record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null);
+record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null, SpliceStep? Keys = null);
 
 sealed class StepConverter : JsonConverter<Step>
 {
@@ -23,6 +23,8 @@ sealed class StepConverter : JsonConverter<Step>
         {
             using var doc = JsonDocument.ParseValue(ref reader);
             var root = doc.RootElement;
+            if (root.TryGetProperty("splice",out _))
+                return new(null,null,Keys:root.Deserialize<SpliceStep>(options)!);
             if (root.TryGetProperty("clip",out _))
             {
                 var reuse = root.Deserialize<Reuse>(options)!;
@@ -39,7 +41,8 @@ sealed class StepConverter : JsonConverter<Step>
 
     public override void Write(Utf8JsonWriter writer, Step step, JsonSerializerOptions options)
     {
-        if (step.Clip != null) JsonSerializer.Serialize(writer,step.Clip,options);
+        if (step.Keys != null) JsonSerializer.Serialize(writer,step.Keys,options);
+        else if (step.Clip != null) JsonSerializer.Serialize(writer,step.Clip,options);
         else if (step.Transfer != null) JsonSerializer.Serialize(writer,step.Transfer,options);
         else if (step.Edits != null) JsonSerializer.Serialize(writer, step.Edits, options);
         else JsonSerializer.Serialize(writer, step.Timing, options);
@@ -104,6 +107,9 @@ static class Plan
             }
         }
     }
+
+    internal static byte[] LinearControls(int channels) =>
+        Enumerable.Range(0,channels).SelectMany(_=>new byte[] { 20,20,107,107 }).ToArray();
 
     // Use the shortest round-trip decimal of the stored PMM value in JSON proposals.
     public static double CanonicalScalar(float value)
