@@ -1,0 +1,399 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..0b32c40c005db5110a7017bea5e8d04aeb37d26e 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -99,6 +99,8 @@ jobs:
+         run: python -B sample/retarget.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retarget-result
+       - name: Verify layered direction, native camera curves, cut guards and manual overrides
+         run: python -B sample/layers.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll layers-result
++      - name: Verify script declarations, legacy approvals and project bytes
++        run: python -B sample/script_version.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll result layers-result handoff-result script-version-result
+       - name: Exercise bounded corrections, safety stops and same-frame CPU reviews
+         run: python -B sample/feedback.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result
+       - name: Verify explicit PMX selection, relocation and native copy
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..f6fde5f0e8f42ed4e6cc1360e189ac32eb0ef2f0 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -36,4 +36,5 @@ __pycache__/
+ /bridge-result/
+ /keys-result/
+ /relink-result/
++/script-version-result/
+ /capacity-result/
+diff --git a/Package.cs b/Package.cs
+index a450790ccfce51981f36035fa9c3d98218b9bef5..a7c36a7035c202364b261f86273baab79b50e163 100644
+--- a/Package.cs
++++ b/Package.cs
+@@ -165,7 +165,7 @@ record Package(byte[] Source, Header Manifest, Dictionary<string,byte[]> Blobs)
+     {
+         using var input = Input(path);
+         using var reader = new BinaryReader(input);
+-        Require(reader.ReadBytes(5).AsSpan().SequenceEqual("YDLP1"u8), "expected YDLP1 embedded package. For YDL-PMM/1 use Ydl.Pmm info with the original PMM and dependencies");
++        Require(reader.ReadBytes(5).AsSpan().SequenceEqual("YDLP1"u8), "expected YDLP1 embedded package at byte 0. For YDL-PMM/1 use Ydl.Pmm info with the original PMM and dependencies");
+         int length = reader.ReadInt32();
+         string hash = Encoding.ASCII.GetString(reader.ReadBytes(64));
+         Check("manifestBytes", length);
+diff --git a/Pmm/HANDOFF.md b/Pmm/HANDOFF.md
+index 8e7a271780ad270a7751e08ef1b3d1c61c84e35c..ccbb096b757def11eb9d052eab8a1effb289b852 100644
+--- a/Pmm/HANDOFF.md
++++ b/Pmm/HANDOFF.md
+@@ -19,7 +19,7 @@ $snap = "$d/snapshot.json"
+ dotnet $cli handoff-preview $book $snap "$d/give.ydl"
+ ~~~
+
+-原始脚本使用 [镜头快照](CONTINUITY.md) 中的稳定角色名，第一行填该报告的 digest。handoff-preview 校验修订、角色与附件绑定并复算快照。样例生成的 give.ydl 形如
++原始脚本使用 [镜头快照](CONTINUITY.md) 中的稳定角色名，可先写[用途声明](../SCRIPTS.md) `ydl 1 handoff`，正文第一行填该报告的 digest。handoff-preview 校验修订、角色与附件绑定并复算快照。样例生成的 give.ydl 形如
+
+ ~~~text
+ snapshot <digest>
+diff --git a/Pmm/Handoff.cs b/Pmm/Handoff.cs
+index fad77997dd6eae3b1b20339506ef5df03e4f2cac..f7f86c03c1a0c74066202e4ce5bef6ad3b8bd00f 100644
+--- a/Pmm/Handoff.cs
++++ b/Pmm/Handoff.cs
+@@ -13,7 +13,7 @@ record Delivery(string Snapshot,Hand From,Hand To,int Prop,int Frame,int Root,do
+     public static Delivery Parse(string file)
+     {
+         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(file));
+-        var lines = File.ReadAllLines(file).Where(s=>!string.IsNullOrWhiteSpace(s))
++        var lines = ScriptHeader.Body(File.ReadAllLines(file), "handoff").Where(s=>!string.IsNullOrWhiteSpace(s))
+             .Select(s=>s.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).ToArray();
+         string[] Line(int i,string verb,int n)
+         {
+diff --git a/Pmm/LAYERS.md b/Pmm/LAYERS.md
+index 9a6b08909a0c846f613f0271f10a6398e0c8431a..4d726e1eca1c00350f39ddb20b09f4b3db14de07 100644
+--- a/Pmm/LAYERS.md
++++ b/Pmm/LAYERS.md
+@@ -31,7 +31,7 @@ dotnet $p undo $out $view.nextRevision "$d/restored.ydlp"
+
+ ## 改写成自己的版本
+
+-先用 import 划定角色、轨道、锁、作用窗和已知硬切。info 给出当前 revision，diagnose 列已有键，observe 和 camera 可用于标定骨骼与屏幕位置。每个关键点都是指定骨骼上的局部代理点，请按模型调整。下例使用 studio/direct.ydl 的主干，首行需填底稿修订摘要。
++先用 import 划定角色、轨道、锁、作用窗和已知硬切。info 给出当前 revision，diagnose 列已有键，observe 和 camera 可用于标定骨骼与屏幕位置。每个关键点都是指定骨骼上的局部代理点，请按模型调整。下例使用 studio/direct.ydl 的主干，可先写[用途声明](../SCRIPTS.md) `ydl 1 layers`，正文首行需填底稿修订摘要。
+
+ ~~~text
+ revision YOUR_REVISION
+diff --git a/Pmm/LayerScript.cs b/Pmm/LayerScript.cs
+index fca1cabef679f97cb0426bdecd47261ffe13b583..42dba98dc1886eaeeffae7f592f384284182bd72 100644
+--- a/Pmm/LayerScript.cs
++++ b/Pmm/LayerScript.cs
+@@ -11,7 +11,8 @@ record LayerScript(string TextDigest,string Revision,int Start,int End,double Ma
+     {
+         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));
+         var text = File.ReadAllText(path,new System.Text.UTF8Encoding(false,true));
+-        var lines = text.Split('\n').Select(s=>s.Split('#')[0])
++        var body = text.Split('\n').Select(s=>s.Split('#')[0]).ToArray();
++        var lines = ScriptHeader.Body(body, "layers")
+             .Where(s=>!string.IsNullOrWhiteSpace(s))
+             .Select(s=>s.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).ToArray();
+         int I(string s) => int.Parse(s,NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture);
+diff --git a/Pmm/Workspace.cs b/Pmm/Workspace.cs
+index df4a1fc58462cf79988b6b0d124562a3f3a80e3d..296b2377bf00c3d00c5fad9d593fbfbf9bd0cf77 100644
+--- a/Pmm/Workspace.cs
++++ b/Pmm/Workspace.cs
+@@ -21,7 +21,7 @@ static class Workspace
+         {
+             Span<byte> magic = stackalloc byte[5];
+             file.ReadExactly(magic);
+-            Require(!magic.SequenceEqual("YDLP1"u8), "YDLP1 embedded package. Use Ydl info or Ydl show");
++            Require(!magic.SequenceEqual("YDLP1"u8), "YDLP1 embedded package. Use Ydl info or Ydl show (byte 0). Select a YDL-PMM/1 project for PMM scripts");
+             file.Position = 0;
+         }
+         using var reader = new StreamReader(file);
+diff --git a/Pmm/Ydl.Pmm.csproj b/Pmm/Ydl.Pmm.csproj
+index 652a9acbbd1056cede4a1a02fe076d73a74be930..258fac9d1f4d231b1aed5b9e41731990ba069ebd 100644
+--- a/Pmm/Ydl.Pmm.csproj
++++ b/Pmm/Ydl.Pmm.csproj
+@@ -13,7 +13,7 @@
+   <ItemGroup>
+     <Compile Remove="Checks/**/*.cs" />
+     <InternalsVisibleTo Include="Ydl.RasterChecks" />
+-    <Compile Include="../Scene.cs;../Package.cs" />
++    <Compile Include="../Scene.cs;../Package.cs;../ScriptHeader.cs" />
+     <None Update="review.template" CopyToOutputDirectory="PreserveNewest" />
+     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+     <Compile Condition="Exists('$(Src)/Yukiori.Formats/PmmReader.cs')" Include="$(Src)/Yukiori.Core/**/*.cs;$(Src)/Yukiori.Animation/**/*.cs;$(Src)/Yukiori.Formats/**/*.cs;$(Src)/Yukiori.Application/**/*.cs;$(Src)/Yukiori.Physics/**/*.cs;$(Src)/Yukiori.Rendering.D3D12/**/*.cs" Exclude="$(Src)/**/obj/**;$(Src)/**/bin/**"/>
+diff --git a/README.md b/README.md
+index 75f151bd48edefd5e57d2a1156b3a58f8cc14232..f98425b247a8e7ccb2b41b08eaf3139a7264acad 100644
+--- a/README.md
++++ b/README.md
+@@ -110,7 +110,7 @@ dotnet $dll undo after.ydlp before.ydlp sample/acting.ydl $p.revision restored.y
+
+ ## 支持范围
+
+-.ydl 沿用无版本头的 UTF-8 行脚本，空白分词，轨道 ID 区分大小写。未知指令拒绝。shift 按整轨所有键移动，set 只改已有表情键，rotate 只改已有骨骼键，distance 只改已有相机键。时间为零基整数帧，保护区间左闭右开，邻键之间的潜在插值影响也需避开保护区。
++[.ydl 版本与用途](SCRIPTS.md) 可在首行声明 `ydl 1 shot`，旧脚本可省略。根编辑器读取 UTF-8 行脚本，空白分词，轨道 ID 区分大小写。未知指令拒绝。shift 按整轨所有键移动，set 只改已有表情键，rotate 只改已有骨骼键，distance 只改已有相机键。时间为零基整数帧，保护区间左闭右开，邻键之间的潜在插值影响也需避开保护区。
+
+ 根目录的 Ydl 命令对 .ydlp 只接收 YDLP1 内嵌包，清单 v1、场景 v2、30 fps。小端长度、UTF-8 JSON、SHA-256 及按摘要去重的资源块，详见 [样例生成器](sample/create.py)。场景沿用 MMD 左手坐标、Y 向上、模型单位，骨骼为位移和局部四元数 xyzw，相机为目标、欧拉弧度、距离、垂直视角度数。原骨骼四通道和镜头六通道贝塞尔控制点原样保留，表情线性。此工具不求值、不渲染。资源仅校验清单、关联、长度和摘要，按原字节保留，不解析 PMX、贴图或外部引用。拒绝外部包和未知结构。未接入 PMM 或 VMD 转换。
+
+diff --git a/SCRIPTS.md b/SCRIPTS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..a638e6e916618263c005c59f43efdc05d3e22692
+--- /dev/null
++++ b/SCRIPTS.md
+@@ -0,0 +1,56 @@
++# .ydl 脚本兼容表
++
++新脚本建议在第一行写 `ydl 1 用途`。版本号只描述脚本文法。工程格式、场景版本、模板和轨道授权仍由原命令核验。**无声明脚本沿用原入口**，无需改写。先用对应命令的 `info` 确认工程类型。
++
++| 第一行 | 工程与资源 | 预览、确认另存 | 确认依据 |
++| --- | --- | --- | --- |
++| `ydl 1 shot` | [YDLP1](README.md#手动改戏)，内嵌资源、场景 v2 | Ydl 的 `preview`、`apply` | 原修订和目标修订。相同结果可以沿用确认，脚本原始字节另计容量。 |
++| `ydl 1 layers` | [YDL-PMM/1 分层](Pmm/LAYERS.md)，原 PMM 0002 和相对依赖 | Ydl.Pmm 的 `layers-preview`、`layers-apply` | 当前修订、脚本计划（含完整解码文本的 UTF-8 摘要）和目标修订。增删声明、注释或改变换行均须重新预览。 |
++| `ydl 1 handoff` | [YDL-PMM/1 交接](Pmm/HANDOFF.md)，另需同版镜头快照 | Ydl.Pmm 的 `handoff-preview`、`handoff-apply` | 当前修订、含快照摘要的解析计划和目标修订。声明和空白不改变同一计划的令牌。 |
++
++统一使用 UTF-8，允许文件开头有一个 BOM，行尾用 LF 或 CRLF。按空白分词，大小写敏感。首行前不要留空行。只有分层脚本支持 `#` 注释。仅改变 UTF-8 BOM 不改变三个入口的确认值。根脚本的 4 MiB 上限计入声明、BOM、换行和空白。声明不增加任何文件访问权限。
++
++## 三种最小示例
++
++内嵌包使用 [before.ydlp 的自制场景](sample/check.py)。在 `sample/acting.ydl` 的原例中也可直接加声明。
++
++~~~text
++ydl 1 shot
++shift smile +15
++~~~
++
++分层脚本使用 [studio 样例](sample/layers.py) 的底稿，替换 `REVISION` 为 `info` 返回的修订。
++
++~~~text
++ydl 1 layers
++revision REVISION
++shot 19 76 0.04
++protect chin m7/b5 0 0 -0.35
++layer smile on m7/f0 20 71 0.5
++key 34 weight 1
++~~~
++
++交接脚本使用 [base 样例](sample/handoff.py)，将 `DIGEST` 替换为对应快照的摘要。
++
++~~~text
++ydl 1 handoff
++snapshot DIGEST
++give river 3 -0.2
++receive cloud 3 0.2 -1.795
++transfer 8 20
++arrive 0 18 3
++cut 19
++release-op 6
++meet 24
++~~~
++
++反例包括首行 `ydl 2 shot`、第 2 行才写声明、重复声明、在 `layers-preview` 使用交接声明。按报错行号核对原始用途和版本，使用匹配的工具及工程。不要靠改版本号强行执行未知语法。工程类型不匹配时先检查文件起始标识。声明不会转换正文或自动更换命令。
++
++## 单位和保留范围
++
++- 时间按 30 fps、从零开始的整数帧。作用窗、影响窗和锁使用左闭右开区间。邻键插值可能使影响超出被选键，切镜两态及锁仍受各入口原规则保护。
++- 沿用 MMD 左手系、Y 向上、模型单位。骨骼局部四元数按 xyzw 存储。`rotate` 以度数给局部轴增量，右乘后归一化。分层的 hinge 使用 PMX 局部轴和目标角度，交接视线覆盖使用局部 Z 角度。镜头距离保留符号，屏幕框从左上角计。
++- 骨骼四通道和镜头六通道使用贝塞尔控制点，表情线性。内嵌指令保留原曲线，分层可改指定镜头入段曲线，混合后取整。单精度舍入、交接求解和离散采样会影响表现，局部编辑不保证世界轨迹、物理或最终渲染一致。
++- 保留底稿、脚本、模板和依赖。根编辑器撤销需要前一包和原脚本。PMM 工程撤销依靠编辑历史，原生 PMM 副本不保留层结构、交接脚本或工程锁。建议改动后重新预览并核对影响窗。
++
++复验时按已有构建说明依次运行 `sample/check.py`、`sample/layers.py`、`sample/handoff.py`，然后执行 [兼容检查](sample/script_version.py)。参数依次为 Ydl.dll、Ydl.Pmm.dll、前三套输出目录和新的检查目录。
+diff --git a/ScriptHeader.cs b/ScriptHeader.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..08d004db3287a541ad5140e8365882f02f88c9de
+--- /dev/null
++++ b/ScriptHeader.cs
+@@ -0,0 +1,27 @@
++// The caller retains its own line splitting, comments and approval semantics.
++static class ScriptHeader
++{
++    public static IEnumerable<string> Body(string[] lines, string purpose)
++    {
++        bool declared = false;
++        for (int i = 0; i < lines.Length; i++)
++        {
++            var line = lines[i].AsSpan().TrimStart();
++            if (!line.StartsWith("ydl", StringComparison.Ordinal) ||
++                line.Length > 3 && !char.IsWhiteSpace(line[3])) continue;
++            var words = lines[i].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
++            string? problem = i != 0 ? (declared ? "duplicate declaration" : "misplaced declaration") :
++                words.Length != 3 ? "expected version and purpose" :
++                words[1] != "1" ? "unsupported version" :
++                words[2] != purpose ? "wrong purpose" : null;
++            if (problem != null)
++                throw new InvalidDataException($"line {i+1}: {problem}. Check compatibility before editing. This command expects 'ydl 1 {purpose}' only on line 1. " +
++                    "shot: YDLP1 preview, layers: YDL-PMM/1 layers-preview, handoff: YDL-PMM/1 handoff-preview.");
++            declared = true;
++        }
++        if (!declared) return lines;
++        if (lines.Skip(1).All(string.IsNullOrWhiteSpace))
++            throw new InvalidDataException($"line 2: add a {purpose} command after the declaration");
++        return lines.Skip(1);
++    }
++}
+diff --git a/Shot.cs b/Shot.cs
+index 5021020c7d8c167eaf2e3dcb06f22bbe4f2e94bb..7cc4fe05139c7d5336b84686778e34a7882b1b50 100644
+--- a/Shot.cs
++++ b/Shot.cs
+@@ -13,7 +13,7 @@ static partial class Scene
+         var tracks = Index(view.ProjectRoot,"tracks");
+         var fields = new Dictionary<J,byte[]>();
+         var shifted = new Dictionary<string,int>();
+-        foreach (string line in text.Split('\n'))
++        foreach (string line in ScriptHeader.Body(text.Split('\n'), "shot"))
+         {
+             var tokens = line.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+             if (tokens.Length == 0) continue;
+diff --git a/sample/script_version.py b/sample/script_version.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e610fa7d7d8847e8969ea36c8b3fd4ea06ab9cb4
+--- /dev/null
++++ b/sample/script_version.py
+@@ -0,0 +1,157 @@
++"""Compare the three public script routes on the existing authored fixtures."""
++from hashlib import sha256
++import json
++from pathlib import Path
++import subprocess
++import sys
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++editor, pmm = sys.argv[1:3]
++root, layers, handoff, out = map(Path, sys.argv[3:])
++out.mkdir()
++guide = (Path(__file__).resolve().parents[1]/"SCRIPTS.md").read_text(encoding="utf-8")
++examples = [part.split("~~~")[0] for part in guide.split("~~~text\n")[1:]]
++
++
++def snapshot(folder):
++    return {p.relative_to(folder): sha256(p.read_bytes()).digest() for p in folder.rglob("*") if p.is_file()}
++
++
++def cli(args, error=None):
++    if error:
++        before = snapshot(out)
++    p = subprocess.run(["dotnet", *map(str, args)], capture_output=True)
++    if error:
++        assert p.returncode == 1 and not p.stdout and snapshot(out) == before, (args, p.stderr)
++        message = json.loads(p.stderr)["error"]
++        assert error in message, (error, message)
++        return message
++    assert p.returncode == 0, (args, p.stderr[:500])
++    return json.loads(p.stdout) if p.stdout else None
++
++
++def ok(label):
++    print("PASS", label, flush=True)
++
++
++def script(label, text):
++    path = out / (label + ".ydl")
++    path.write_bytes(text.encode("utf-8"))
++    return path
++
++
++def case(kind, folder, book, src, expected, files):
++    local = out / kind
++    local.mkdir()
++    for item in files:
++        (local/item).write_bytes((folder/item).read_bytes())
++    original = local/book
++    body = src.read_bytes().decode("utf-8-sig")
++    target = local/"new.ydlp"
++    blocked = local/"blocked.ydlp"
++    args = [original, local/"snapshot.json"] if kind == "handoff" else [original]
++    base = [editor, ""] if kind == "shot" else [pmm, kind+"-"]
++
++    def cmd(verb, path, *tail):
++        return [base[0], base[1]+verb, *args, path, *tail]
++
++    def approval(report):
++        return [report["revision"], report["nextRevision"]] if kind == "shot" else [report["token"]]
++
++    plan = cli(cmd("preview", src))
++    changed = script(kind+"-space", "\ufeff\n" + body)
++    alt = cli(cmd("preview", changed))
++    assert plan["nextRevision"] == alt["nextRevision"]
++    assert (approval(plan) != approval(alt)) == (kind == "layers")
++    wrong = ["0"*64 for _ in approval(plan)]
++    cli(cmd("apply", src, *wrong, blocked), "stale")
++    if kind == "layers":
++        cli(cmd("apply", changed, *approval(plan), blocked), "stale layer preview")
++    result = cli(cmd("apply", changed, *approval(alt), local/"old.ydlp"))
++    assert result == alt and (local/"old.ydlp").read_bytes() == (folder/expected).read_bytes()
++    ok(kind + " old scripts, blank line, BOM, equivalent results and stale approval")
++
++    header = "ydl 1 " + kind
++    example = next(s for s in examples if s.startswith(header + "\n"))
++    if kind == "layers":
++        example = example.replace("REVISION", plan["revision"])
++    if kind == "handoff":
++        example = example.replace("DIGEST", json.loads((local/"snapshot.json").read_bytes())["digest"])
++    assert cli(cmd("preview", script(kind+"-example", example)))["revision"] == plan["revision"]
++    full = script(kind+"-v1", "\ufeff" + header + "\r\n" + body)
++    preview = cli(cmd("preview", full))
++    lf = script(kind+"-lf", header+"\n"+body.replace("\r\n","\n"))
++    plain = cli(cmd("preview", lf))
++    assert plain["nextRevision"] == preview["nextRevision"]
++    assert (approval(plain) != approval(preview)) == (kind == "layers")
++    bom = script(kind+"-bom", "\ufeff"+body)
++    assert approval(cli(cmd("preview", bom))) == approval(plan)
++    assert plan["revision"] == preview["revision"] and plan["nextRevision"] == preview["nextRevision"]
++    if kind == "shot":
++        assert plan["edits"] == preview["edits"] and approval(plan) == approval(preview)
++        assert preview["capacity"]["scriptBytes"]["used"] == full.stat().st_size
++    else:
++        assert plan["changes"] == preview["changes"] and plan["pmOut"] == preview["pmOut"]
++        if kind == "layers":
++            assert preview["script"]["textDigest"] == sha256(full.read_bytes()[3:]).hexdigest().upper()
++            assert preview["token"] != plan["token"]
++            cli(cmd("apply", full, *approval(plan), blocked), "stale layer preview")
++        else:
++            assert plan == preview
++    cli(cmd("apply", full, *wrong, blocked), "stale")
++    accepted = approval(preview) if kind == "layers" else approval(plan)
++    assert cli(cmd("apply", full, *accepted, target)) == preview
++    assert target.read_bytes() == (folder/expected).read_bytes()
++    assert cli([base[0], "info", target])["revision"] == preview["nextRevision"]
++    restored = local/"restored.ydlp"
++    if kind == "shot":
++        cli([editor, "undo", target, original, full, plan["revision"], restored])
++    else:
++        native = local/"native.pmm"
++        cli([pmm, "export", target, native])
++        assert native.read_bytes() == (folder/expected).with_suffix(".pmm").read_bytes()
++        cli([pmm, "undo", target, preview["nextRevision"], restored])
++    assert restored.read_bytes() == original.read_bytes()
++    ok(kind + " v1 same key edits, project, native bytes, reopen, undo and approval policy")
++
++    for index, (bad, message) in enumerate([
++        ("ydl 2 "+kind+"\n"+body, "line 1: unsupported version"),
++        ("ydl 1\n"+body, "line 1: expected version"),
++        (header+"\n\n"+header+"\n"+body, "line 3: duplicate"),
++        ("\n"+header+"\n"+body, "line 2: misplaced"),
++        (body.rstrip()+"\n"+header, "misplaced"),
++        (header+"\n", "line 2: add"),
++        *[("ydl 1 "+other+"\n"+body, "line 1: wrong purpose") for other in ("shot", "layers", "handoff", "unknown")
++          if other != kind],
++    ]):
++        path = script(kind+"-bad-"+str(index), bad)
++        detail = cli(cmd("apply", path, *approval(plan), blocked), message)
++        assert kind in detail
++    old_invalid = script(kind+"-invalid", "bogus directive\n" + body.split("\n", 1)[1])
++    syntax = {"shot": "unknown track or syntax", "layers": "expected revision", "handoff": "expected snapshot"}
++    legacy_error = cli(cmd("preview", old_invalid), syntax[kind])
++    declared_invalid = script(kind+"-invalid-v1", header+"\nbogus directive\n"+body.split("\n", 1)[1])
++    cli(cmd("preview", declared_invalid), legacy_error)
++    other_project = layers/"studio/take.ydlp" if kind == "shot" else root/"before.ydlp"
++    conflict = cmd("preview", full)
++    conflict[2] = other_project
++    cli(conflict, "byte 0")
++    ok(kind + " rejects unknown, duplicate, misplaced, empty, wrong purpose and project without output")
++
++    if kind == "shot":
++        size = 4*1024*1024
++        path = script("full", header+"\n"+body)
++        path.write_bytes(path.read_bytes().ljust(size, b" "))
++        assert cli(cmd("preview", path))["capacity"]["scriptBytes"]["used"] == size
++        path.write_bytes(path.read_bytes()+b" ")
++        cli(cmd("apply", path, *approval(plan), blocked), "scriptBytes")
++        cli([editor, "undo", target, original, path, plan["revision"], blocked], "scriptBytes")
++        ok("declaration charged in original script byte budget")
++
++
++case("shot", root, "before.ydlp", Path(__file__).with_name("acting.ydl"), "after.ydlp", ["before.ydlp"])
++case("layers", layers/"studio", "take.ydlp", layers/"studio/direct.ydl", "layered.ydlp",
++     ["source.pmm", "take.ydlp", "actor.pmx", "white.bmp", "marker.x"])
++case("handoff", handoff/"base", "source.ydlp", handoff/"base/give.ydl", "changed.ydlp",
++     ["source.pmm", "source.ydlp", "actor.pmx", "white.bmp", "case.x", "panel.x", "snapshot.json"])

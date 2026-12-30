@@ -1,0 +1,476 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..f4233334653bc399bddbb26441260402b3056b25 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -71,6 +71,8 @@ jobs:
+         run: python -B sample/retime_backend.py pmm-result/without-dxc/Ydl.Pmm.dll retime-compare-result
+       - name: Retime explicitly selected PMX actors and verify all native bytes
+         run: python -B sample/retime_pmx.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-pmx-result
++      - name: Inspect authored PMM 0001 records without opening referenced files
++        run: python -B sample/legacy_inspect.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll legacy-inspect-result
+       - name: Check combined morphs on generated mouth and prop surfaces
+         run: python -B sample/blend.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll blend-result
+       - name: Verify PMM motion observations and model profiles
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..c962fced94d33031f4ccedfc334d90ceb17766e3 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -18,6 +18,7 @@ __pycache__/
+ /retime-compare-result/
+ /retime-cut-result/
+ /retime-pmx-result/
++/legacy-inspect-result/
+ /blend-result/
+ /observe-result/
+ /pose-intent-result/
+diff --git a/Pmm/ExternalPmx.cs b/Pmm/ExternalPmx.cs
+index de1dcc5c672816845337cd863bed0f71f198d124..2ba544e8b14db3079189c015362b9b6256fdbc77 100644
+--- a/Pmm/ExternalPmx.cs
++++ b/Pmm/ExternalPmx.cs
+@@ -35,7 +35,8 @@ sealed class ExternalPmx
+         return result;
+     }
+
+-    static string Record(PmmModel m) => Hash([m.Index, .. m.Path.RawBytes]);
++    internal static string Record(byte index, PmmString path) => Hash([index, .. path.RawBytes]);
++    static string Record(PmmModel m) => Record(m.Index, m.Path);
+     public string? FileFor(PmmModel m) => selected.TryGetValue(m.Index, out var choice) ? choice.File : null;
+     public static string Key(int actor) => $":pmx/{actor}";
+
+diff --git a/Pmm/LEGACY.md b/Pmm/LEGACY.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..68532ac35588c30b1a9822a3c2389a5de82a7e4b
+--- /dev/null
++++ b/Pmm/LEGACY.md
+@@ -0,0 +1,57 @@
++# 只读检查 PMM 0001
++
++先按[构建说明](README.md)生成 Ydl.Pmm。用 `legacy-inspect` 查看旧档的标头、缺失信息和记录。命令只读点名的本地 PMM 及可选的同目录 JSON，不打开模型、贴图、媒体或附件，不搜索原始路径，也不接受 `--pmx`。不会创建工程或写回磁盘。原有 `inspect`、`import`、编辑和导出仍仅支持 0002 模板。
++
++以下命令在仓库根目录执行。[自制样例](../sample/legacy_inspect.py) 用独立字节布局构造两位同名角色和一个镜头，无需安装模型。输出目录须未占用。
++
++```powershell
++$io = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
++$d = 'legacy-inspect-result'
++python -B sample/legacy_inspect.py $io $d
++dotnet $io legacy-inspect "$d/twins.pmm" 932
++dotnet $io legacy-inspect "$d/twins.pmm" 932 "$d/partial.json"
++dotnet $io legacy-inspect "$d/twins.pmm" 932 "$d/metadata.json"
++dotnet $io legacy-inspect "$d/modern.pmm" 932
++```
++
++## 按顺序补充元数据
++
++PMM 没有 ANSI 代码页标记。显式选择 932 或 936。0001 缺少模型轨道表，某个角色的轨道数会改变后续记录的读取位置。首次调用不传清单，拿到文件 `sha256` 和首个 `nextRequired` 后，从原模型的可靠记录核实清单。没有这些资料就停在当前步骤。不要按角色显示名、文件名或数量猜测。
++
++以下是样例第一位角色的清单格式。两处占位值使用首次报告返回的大写十六进制摘要。完整样例可看生成的 `metadata.json`。
++
++```json
++{
++  "sha256": "整个 PMM 的 SHA256",
++  "models": [
++    {
++      "position": 0,
++      "index": 7,
++      "record": "nextRequired.record",
++      "bones": [{"index":0,"name":"根"},{"index":1,"name":"腕"}],
++      "morphs": [{"index":0,"name":"笑い"}],
++      "constraints": [1]
++    }
++  ]
++}
++```
++
++- `position` 是文件内从零开始的顺位。`index` 是该位置存储的编号，可以不连续。`record` 是编号单字节拼接路径记录原始 256 字节后的 SHA256，含填充字节。它不授予读取权限，也不是模型内容摘要。
++- 按原模型顺序列全骨骼和表情。每项 `index` 须等于数组下标，名称非空。按原约束状态顺序填写 `constraints`，只接受互不重复且有效的骨骼下标。没有某类记录时给空数组。
++- 清单必须从首个角色连续填写。每次以同一份 PMM 和更新后的清单复查。样例中的第二位角色是顺位 1、编号 19。读取器到达下一位角色之前，无法核实其位置。清单有误时可能在后面才发现错位。
++
++## 如何判断结果
++
++检查返回 JSON 时退出 0，先读 `status`。参数、身份摘要、清单结构或文件访问错误时退出 1。文件损坏与错误的外部数量有时表现相同，需同时核实原件和清单。
++
++| status | 判读 |
++| --- | --- |
++| unrecognized | 未命中支持的标识 |
++| header-only | 仅见标头，无法确认正文布局 |
++| needs-metadata | `encountered` 只列已读到的记录，`nextRequired` 指向当前缺项，尚未确认后续角色 |
++| invalid-layout | 按当前资料无法完整解码，可按 `failure.field` 和字节偏移复核 |
++| parsed | 读取器已完成，查看 `parsed` 里的模型和相机记录，再核对内存写回结果 |
++
++`headerVersion` 只来自标识。修改文件头不能转换布局。`modelListComplete` 仅表示按当前资料完成解析。`trackSource` 标明清单或内嵌来源。角色编号、轨道顺序、初始与追加键的物理偏移、对象号、前后链接、帧、局部位移、表情权重、约束状态和镜头距离可用于复核。名称以 UTF-8 的 SHA256 展示，报告不回显原始文本及本机路径。
++
++`writerAccepted` 表示固定写入器接受这份文档，`byteExact` 比较内存中的全部字节。例如非标准真值可能被归一化。`unknownTail` 单列尾部长度、摘要和是否保留。即使字节完全一致，错误的外部名称或相同数量的顺序变化仍可能无法发现。原模型身份、轨道语义及未知尾部含义未验证。检查结果不证明可编辑性、视觉一致性或第三方兼容性。
+diff --git a/Pmm/LegacyInspect.cs b/Pmm/LegacyInspect.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4be06ec9c14d868d51a72b81bf66de00f5e907f
+--- /dev/null
++++ b/Pmm/LegacyInspect.cs
+@@ -0,0 +1,129 @@
++using System.Text;
++using Yukiori.Application;
++using Yukiori.Formats;
++using static Template;
++
++static class LegacyInspect
++{
++    sealed record Track(int Index, string Name);
++    sealed record Model(int Position, byte Index, string Record, Track[] Bones, Track[] Morphs, int[] Constraints);
++    sealed record Manifest(string Sha256, Model[] Models);
++    sealed record Reference(int Position, byte Index, string Record);
++
++    static IEnumerable<string> Names(Track[] tracks)
++    {
++        for (int i = 0; i < tracks.Length; i++)
++        {
++            Require(tracks[i].Index == i && !string.IsNullOrWhiteSpace(tracks[i].Name), "invalid ordered tracks");
++            yield return tracks[i].Name;
++        }
++    }
++
++    static object Key(PmmKeyframe k) =>
++        new { k.Offset, k.RecordIndex, k.ObjectIndex, k.Frame, k.PreviousIndex, k.NextIndex };
++
++    // No raw strings from the file or manifest are displayed, including names in misaligned data.
++    static object Summary(PmmDocument doc, byte[] original)
++    {
++        byte[]? rewritten;
++        try { rewritten = PmmWriter.ToBytes(doc); }
++        catch (PmmFormatException) { rewritten = null; }
++        var tail = doc.UnknownTail.ToArray();
++        static object Tracks(IReadOnlyList<PmmString> names) =>
++            names.Select((n, index) => new { index, nameSha256 = Hash(Encoding.UTF8.GetBytes(n.Value)) });
++        return new
++        {
++            doc.CurrentFrame,
++            writerAccepted = rewritten != null,
++            byteExact = rewritten != null && rewritten.AsSpan().SequenceEqual(original),
++            unknownTail = new
++            {
++                length = tail.Length, sha256 = Hash(tail),
++                preserved = rewritten != null && rewritten.AsSpan().EndsWith(tail)
++            },
++            actors = doc.Models.Select((m, position) => new
++            {
++                position, m.Index, m.Offset, record = ExternalPmx.Record(m.Index, m.Path),
++                bones = Tracks(m.BoneNames), morphs = Tracks(m.MorphNames), constraints = m.ConstraintBoneIndices,
++                boneKeys = m.InitialBoneKeyframes.Concat(m.BoneKeyframes).Select(k => new
++                {
++                    key = Key(k), translation = new[] { k.Translation.X, k.Translation.Y, k.Translation.Z }
++                }),
++                morphKeys = m.InitialMorphKeyframes.Concat(m.MorphKeyframes).Select(k => new { key = Key(k), k.Weight }),
++                modelKeys = m.ModelKeyframes.Prepend(m.InitialModelKeyframe)
++                    .Select(k => new { key = Key(k), k.Visible, k.ConstraintEnabled })
++            }),
++            camera = doc.Camera.Keyframes.Prepend(doc.Camera.InitialKeyframe).Select(k => new
++            {
++                key = Key(k), k.Distance, k.Fov, k.Perspective, lookAt = new[] { k.LookAt.X, k.LookAt.Y, k.LookAt.Z }
++            })
++        };
++    }
++
++    public static object Read(string path, int page, string? metadata)
++    {
++        Require(page is 932 or 936, "expected 932 or 936");
++        Require(AssetPathSafety.TryValidatePath(path, false, out _) &&
++            Path.GetExtension(path).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "invalid local PMM path");
++        AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));
++        using var file = Package.Input(path);
++        Require(file.Length <= new PmmReadOptions().MaxInputBytes, "PMM exceeds reader limit");
++        var bytes = new byte[file.Length];
++        file.ReadExactly(bytes);
++        string sha256 = Hash(bytes);
++        int version = bytes.AsSpan().StartsWith("Polygon Movie maker 0001"u8) ? 1 :
++            bytes.AsSpan().StartsWith("Polygon Movie maker 0002"u8) ? 2 : 0;
++        var encountered = new List<Reference>();
++        Reference? missing = null;
++        Manifest? manifest = null;
++        if (metadata != null)
++        {
++            Require(version == 1 && AssetPathSafety.TryValidatePath(metadata, false, out _), "expected local v1 metadata");
++            Workspace.SameFolder(path, metadata, ".json");
++            manifest = Workspace.Load<Manifest>(metadata);
++            Require(manifest.Sha256 == sha256, "wrong PMM digest");
++        }
++
++        PmmV1ModelMetadata? Resolve(PmmV1ModelReference m)
++        {
++            var identity = new Reference(m.ModelPosition, m.StoredModelIndex, ExternalPmx.Record(m.StoredModelIndex, m.Path));
++            encountered.Add(identity);
++            if (manifest == null || m.ModelPosition >= manifest.Models.Length)
++            {
++                missing = identity;
++                return null;
++            }
++            var row = manifest.Models[m.ModelPosition];
++            Require(row.Position == identity.Position && row.Index == identity.Index && row.Record == identity.Record,
++                "metadata model mismatch");
++            try { return new(Names(row.Bones), Names(row.Morphs), row.Constraints); }
++            catch (ArgumentException) { throw new InvalidDataException("invalid track names or constraint indices"); }
++        }
++
++        object Result(string status, object? parsed = null, object? failure = null) => new
++        {
++            status, headerVersion = version, sha256, page, readOnly = true,
++            trackSource = version == 2 && parsed != null ? "embedded" : manifest == null ? "none" : "explicit manifest",
++            modelListComplete = parsed != null,
++            originalModelsVerified = false, referencedAssetsOpened = false,
++            encountered, nextRequired = missing,
++            requiredFields = missing == null ? Array.Empty<string>() :
++                new[] { "sha256", "models[].position", "index", "record", "bones[index,name]", "morphs[index,name]", "constraints" },
++            unknown = new[] { "original model identity", "original track order and names", "opaque tail meaning" },
++            parsed, failure
++        };
++        if (version == 0) return Result("unrecognized");
++        if (bytes.Length <= 30) return Result("header-only");
++        PmmDocument doc;
++        try
++        {
++            doc = PmmReader.Read(new MemoryStream(bytes, false), new() { AnsiCodePage = page, V1ModelMetadataResolver = Resolve });
++        }
++        catch (PmmFormatException e)
++        {
++            return missing == null ? Result("invalid-layout", failure: new { e.Field, e.Offset }) : Result("needs-metadata");
++        }
++        Require(manifest == null || manifest.Models.Length == doc.Models.Count, "extra metadata models");
++        return Result("parsed", Summary(doc, bytes));
++    }
++}
+diff --git a/Pmm/Program.cs b/Pmm/Program.cs
+index 5de8426398f7bfc9198649139da46f20349f7472..9830668a36d1974f268e1b6cf4afda0da0beed1e 100644
+--- a/Pmm/Program.cs
++++ b/Pmm/Program.cs
+@@ -6,7 +6,7 @@ using static Workspace;
+ if (args is ["mcp",..]) return McpServer.Run(args[1..]);
+ if (args is ["feedback",..]) return FeedbackCli.Run(args[1..]);
+
+-bool external = args is ["--pmx" or "assets", ..];
++bool external = args is ["--pmx" or "assets" or "legacy-inspect", ..];
+ try
+ {
+     var selection = ExternalPmx.Read(ref args);
+@@ -90,6 +90,10 @@ try
+         case ["sample", var output]:
+             Publish(output, Fixture.Create());
+             break;
++        case ["legacy-inspect", _, _]:
++        case ["legacy-inspect", _, _, _]:
++            Print(LegacyInspect.Read(args[1], int.Parse(args[2]), args.Length == 4 ? args[3] : null));
++            break;
+         case ["assets", var input, var page]:
+             Print(ExternalPmx.Inventory(input, int.Parse(page), selection));
+             break;
+@@ -187,7 +191,7 @@ try
+             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
+             Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
+             break;
+-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
++        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | legacy-inspect pmm page [metadata.json] | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+     }
+     return 0;
+ }
+diff --git a/Pmm/README.md b/Pmm/README.md
+index 4b86811ed3cc7d048a9c01304d4a76de54c774aa..8697a2c1f67b15a2df22af1b38cab758ffbc2f68 100644
+--- a/Pmm/README.md
++++ b/Pmm/README.md
+@@ -1,5 +1,7 @@
+ # 用已有 PMM 调整一段表演
+
++[只读检查旧版 PMM 0001](LEGACY.md) 可按顺序补充外部轨道清单，核对记录及内存写回结果。
++
+ [原生稀疏键编辑](KEYS.md) 支持插入骨骼或表情键、删除末键、按误差预算重采样。
+
+ [本地 stdio MCP](MCP.md) 提供选区只读、内存草稿和确认另存。
+diff --git a/sample/legacy_inspect.py b/sample/legacy_inspect.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1cbfc4b2644c3f2fafb58cabc3b80f91532b0869
+--- /dev/null
++++ b/sample/legacy_inspect.py
+@@ -0,0 +1,188 @@
++"""Author PMM 0001 directly, with no v2 conversion or model files."""
++from copy import deepcopy
++from hashlib import sha256
++import json
++from pathlib import Path
++from struct import pack
++import subprocess
++import sys
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, out = sys.argv[1], Path(sys.argv[2]).resolve()
++out.mkdir()
++legacy = out / "twins.pmm"
++header = b"Polygon Movie maker 0001".ljust(30, b"\0")
++name = "双子".encode("cp932").ljust(20, b"\0")
++tail = b"YDL\x00\xfe\x88"
++curve = bytes([20, 20, 107, 107])
++paths = [b"../private-library/alpha.pmd".ljust(256, b"\0"),
++         b"private-library/beta.pmd".ljust(256, b"\0")]
++
++
++def digest(data):
++    return sha256(data).hexdigest().upper()
++
++
++def actor(i, index):
++    # Two initial bones, one sparse additional key on the second bone.
++    data = bytes([index]) + name + paths[i] + pack("<BB5iB2i", i, 1, 1, 0, 0, 0, 0, 0, 0, 60)
++
++    def pose(x):
++        return curve*4 + pack("<7fB", x, 0, 0, 0, 0, 0, 1, 0)
++
++    data += pack("<3i", 0, 0, 0) + pose(0) + pack("<3i", 0, 0, 33) + pose(0)
++    data += pack("<5i", 1, 33, 30, 1, 0) + pose(2.5-i)
++    # Morph and visibility roots, one IK switch, then v1-specific state words.
++    data += pack("<3ifB", 0, 0, 17, 0, 0) + pack("<5ifB", 1, 17, 40, 0, 0, .75, 0)
++    data += pack("<3i3Bi", 0, 0, 0, 1, 1, 0, 0)
++    data += pack("<7fiBB", 0, 0, 0, 0, 0, 0, 1, 1234, 0, 0)*2 + pack("<fB", .5, 1)
++    return data
++
++
++def shot(distance):
++    return pack("<7f", distance, 0, 10, 0, 0, 0, 0) + curve*6 + pack("<BiB", 0, 35, 0)
++
++
++def fixture():
++    data = header + pack("<3if6xBB", 640, 480, 240, 35, 7, 2) + name*2
++    data += actor(0, 7) + actor(1, 19)
++    data += pack("<3i", 0, 0, 42) + shot(-25) + pack("<5i", 1, 42, 50, 0, 0) + shot(-19)
++    data += pack("<9fB", 0, 10, 0, 0, 0, -25, 0, 0, 0, 0)
++    data += pack("<3i6fBi6f", 0, 0, 0, .6, .6, .6, 0, -1, 1, 0, 0, .6, .6, .6, 0, -1, 1)
++    data += pack("<BiB", 0, 0, 0)  # no accessories
++    data += pack("<4i4B2iB", 27, 0, 0, 0, 0, 0, 0, 0, 0, 60, 0) + bytes(256)
++    data += pack("<2if", 0, 0, 1) + bytes(256) + pack("<3if", 0, 0, 0, 1) + bytes(256)
++    return data + pack("<4Bf2if", 0, 1, 1, 1, 30, 0, 0, .5) + tail
++
++
++def snapshot():
++    return {f.name: digest(f.read_bytes()) if f.is_file() else None for f in out.iterdir()}
++
++
++def cli(*args, error=None):
++    before = snapshot()
++    p = subprocess.run(["dotnet", dll, *map(str, args)], capture_output=True)
++    assert snapshot() == before
++    output = p.stdout + p.stderr
++    for secret in (b"private-library", b"alpha.pmd", b"beta.pmd", str(out).encode(), json.dumps(str(out))[1:-1].encode()):
++        assert secret not in output
++    if error:
++        assert p.returncode == 1 and error in json.loads(p.stderr)["error"], (args, p.stderr)
++    else:
++        assert p.returncode == 0, p.stderr
++        return json.loads(p.stdout)
++
++
++def save(name, data):
++    path = out / (name + ".json")
++    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
++    return path
++
++
++def inspect(path, *extra, error=None):
++    return cli("legacy-inspect", path, 932, *extra, error=error)
++
++
++def ok(text):
++    print("PASS", text, flush=True)
++
++
++raw = fixture()
++legacy.write_bytes(raw)
++refs = [dict(position=i, index=index, record=digest(bytes([index]) + paths[i])) for i, index in enumerate((7, 19))]
++first = inspect(legacy)
++assert first["status"] == "needs-metadata" and first["encountered"] == refs[:1]
++assert not first["modelListComplete"] and "constraints" in first["requiredFields"]
++assert first["sha256"] == digest(raw) and first["nextRequired"] == refs[0] and first["parsed"] is None
++models = [dict(r, bones=[dict(index=0, name="根"), dict(index=1, name="腕")],
++               morphs=[dict(index=0, name="笑い")], constraints=[1]) for r in refs]
++manifest = dict(sha256=digest(raw), models=models)
++partial = inspect(legacy, save("partial", dict(manifest, models=models[:1])))
++assert partial["status"] == "needs-metadata" and partial["nextRequired"] == refs[1]
++assert partial["encountered"] == refs and partial["parsed"] is None
++ok("authored v1 requires an ordered prefix, never assumes all models were found")
++
++complete = save("metadata", manifest)
++report = inspect(legacy, complete)
++assert report["status"] == "parsed" and report["headerVersion"] == 1
++assert report["readOnly"] and not report["originalModelsVerified"] and not report["referencedAssetsOpened"]
++parsed = report["parsed"]
++assert parsed["byteExact"] and parsed["currentFrame"] == 27
++assert parsed["unknownTail"] == dict(length=len(tail), sha256=digest(tail), preserved=True)
++assert len(parsed["actors"]) == 2 and report["modelListComplete"]
++for i, a in enumerate(parsed["actors"]):
++    assert a["record"] == refs[i]["record"] and a["constraints"] == [1]
++    assert a["bones"][1]["nameSha256"] == digest("腕".encode())
++    assert a["boneKeys"][1]["key"]["nextIndex"] == 33
++    k = a["boneKeys"][2]
++    assert k["translation"][0] == 2.5-i and k["key"]["objectIndex"] == 33 and k["key"]["frame"] == 30
++    assert raw[k["key"]["offset"]:][:16] == pack("<4i", 33, 30, 1, 0)
++    assert a["morphKeys"][1]["weight"] == .75 and a["modelKeys"][0]["constraintEnabled"] == [True]
++assert [(k["key"]["frame"], k["distance"]) for k in parsed["camera"]] == [(0, -25), (50, -19)]
++save("report", report)
++ok("two actors, sparse links, IK state, camera and exact v1 round trip with opaque tail")
++
++for field, wrong in [("position", 1), ("index", 19), ("record", refs[1]["record"])]:
++    changed = deepcopy(manifest)
++    changed["models"][0][field] = wrong
++    inspect(legacy, save("wrong-" + field, changed), error="metadata model mismatch")
++inspect(legacy, save("stale", dict(manifest, sha256="0"*64)), error="wrong PMM digest")
++inspect(legacy, save("extra", dict(manifest, models=models+models[:1])), error="extra metadata")
++for constraints in ([2], [1, 1], [-1]):
++    changed = deepcopy(manifest)
++    changed["models"][0]["constraints"] = constraints
++    inspect(legacy, save("constraints", changed), error="constraint indices")
++changed = deepcopy(manifest)
++changed["models"][1]["bones"].reverse()
++inspect(legacy, save("reordered", changed), error="ordered tracks")
++changed = deepcopy(manifest)
++changed["models"][1]["bones"] = [dict(index=i, name=str(i)) for i in range(200)]
++assert inspect(legacy, save("wrong-count", changed))["status"] == "invalid-layout"
++ok("file, record, position, actor, track order, count and constraint mismatches")
++
++changed = deepcopy(manifest)
++changed["models"][0]["bones"][1]["name"] = "private-library"
++other = inspect(legacy, save("unverified", changed))
++assert other["parsed"]["byteExact"] and not other["originalModelsVerified"]
++assert other["parsed"]["actors"][0]["bones"] != parsed["actors"][0]["bones"]
++ok("matching bytes cannot prove the original model names")
++
++bad = out / "changed.pmm"
++bad.write_bytes(header)
++assert inspect(bad)["status"] == "header-only"
++bad.write_bytes(b"not a PMM")
++assert inspect(bad)["status"] == "unrecognized"
++for offset in (46, 120, 410, len(raw)-70):
++    bad.write_bytes(raw[:offset])
++    result = inspect(bad, save("truncated", dict(manifest, sha256=digest(raw[:offset]))))
++    assert result["status"] == "invalid-layout" and result["failure"]["offset"] <= offset
++    assert result["parsed"] is None
++ok("header, unknown signature and truncated sections")
++
++noncanonical = bytearray(raw)
++visible = 30 + 24 + 2*20 + 1 + 20 + 256 + 1
++assert noncanonical[visible] == 1
++noncanonical[visible] = 2
++bad.write_bytes(noncanonical)
++result = inspect(bad, save("normalized", dict(manifest, sha256=digest(noncanonical))))
++assert result["status"] == "parsed" and not result["parsed"]["byteExact"]
++assert result["parsed"]["unknownTail"]["preserved"]
++ok("decoded noncanonical flag differs after in-memory writing")
++
++modern = out / "modern.pmm"
++subprocess.run(["dotnet", dll, "sample", str(modern)], check=True)
++current = inspect(modern)
++assert current["headerVersion"] == 2 and current["status"] == "parsed"
++assert current["parsed"]["byteExact"] and current["trackSource"] == "embedded"
++assert len(current["parsed"]["actors"]) == 2 and not current["referencedAssetsOpened"]
++inspect(modern, complete, error="v1 metadata")
++inspect(legacy, save("injected", dict(manifest, path="private-library/alpha.pmd")), error="invalid project")
++inspect(legacy, out / "private-library" / "metadata.json", error="template directory")
++bad.write_bytes(header + modern.read_bytes()[30:])
++assert inspect(bad)["status"] in ("invalid-layout", "needs-metadata")
++cli("inspect", legacy, 932, error="requires PMM 0002")
++cli("import", legacy, 932, complete, out / "blocked.ydlp", error="requires PMM 0002")
++cli("--pmx", 7, refs[0]["record"], out/"fake.pmx", "legacy-inspect", legacy, 932, error="not supported")
++assert legacy.read_bytes() == raw
++ok("v2 with no assets, forged signature, no legacy edit or external authority")

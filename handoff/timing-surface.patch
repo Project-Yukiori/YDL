@@ -1,0 +1,650 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..86b7d6d8aa094839d33f57002b100eb55b907f7a 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -63,6 +63,8 @@ jobs:
+         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
+       - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
+         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
++      - name: Check mapped and inserted PMM triangle intersections after retiming
++        run: python -B sample/timing_surface.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-surface-result
+       - name: Compare original and retimed PMM events, cut pairs and reopened pixels
+         run: python -B sample/retime_compare.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-compare-result
+       - name: Check nonmonotonic integer samples around a compressed camera cut
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..de92981f091d855a9c3db5f8d8dc447e34cf09c5 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -15,6 +15,7 @@ __pycache__/
+ /reopen-result/
+ /vmd-result/
+ /timing-result/
++/timing-surface-result/
+ /retime-compare-result/
+ /retime-cut-result/
+ /retime-pmx-result/
+diff --git a/Pmm/Blend.cs b/Pmm/Blend.cs
+index 95885b7fedfee7f48aa878d54735fe4562025bdd..8fb8ceaf7045eab3761a030ba777a3cfbc6fcc89 100644
+--- a/Pmm/Blend.cs
++++ b/Pmm/Blend.cs
+@@ -30,7 +30,7 @@ static class BlendCommand
+         }).ToArray();
+     }
+
+-    static bool Adjacent(PmxTriangle a,PmxTriangle b)
++    internal static bool Adjacent(PmxTriangle a,PmxTriangle b)
+     {
+         bool Shared(int i) => i==a.A || i==a.B || i==a.C;
+         return Shared(b.A) || Shared(b.B) || Shared(b.C);
+diff --git a/Pmm/BlendSurface.cs b/Pmm/BlendSurface.cs
+index 0adb0b395850649ba8ad5cbfae86200e185955cf..3902088130cccde22fd4257194e049eb8acda52a 100644
+--- a/Pmm/BlendSurface.cs
++++ b/Pmm/BlendSurface.cs
+@@ -7,10 +7,9 @@ using static Template;
+
+ record BlendSurface(string Pose,ContactPoint[] Vertices,ContactTriangle[] Faces)
+ {
+-    static BlendSurface Read(PmmProjectPlayback play,PmmModel actor,int[] faces,int[] vertices)
++    internal static ContactTriangle[] PublishedFaces(PmmProjectPlayback play,
++        (int Vertex,int Index,PmxModel Model) slice,int[] faces)
+     {
+-        int id=actor.Index;
+-        var slice=ContactGeometry.Slice(play,id) ?? throw new InvalidDataException("hidden blend actor");
+         var mesh=play.Frame.Surface.Snapshot;
+         ContactPoint At(int v) => ContactPoint.From(Vector3.Transform(mesh.Vertices[slice.Vertex+v].Position,mesh.World));
+         var triangles=new ContactTriangle[faces.Length];
+@@ -24,6 +23,16 @@ record BlendSurface(string Pose,ContactPoint[] Vertices,ContactTriangle[] Faces)
+             Require(i==original.A && j==original.B && k==original.C,"unexpected published face order");
+             triangles[n]=new(index,i,j,k,At(i),At(j),At(k));
+         }
++        return triangles;
++    }
++
++    static BlendSurface Read(PmmProjectPlayback play,PmmModel actor,int[] faces,int[] vertices)
++    {
++        int id=actor.Index;
++        var slice=ContactGeometry.Slice(play,id) ?? throw new InvalidDataException("hidden blend actor");
++        var mesh=play.Frame.Surface.Snapshot;
++        ContactPoint At(int v) => ContactPoint.From(Vector3.Transform(mesh.Vertices[slice.Vertex+v].Position,mesh.World));
++        var triangles=PublishedFaces(play,slice,faces);
+         var matrices=new Matrix4x4[actor.BoneNames.Count+1];
+         matrices[0]=mesh.World;
+         for (int i=0;i<actor.BoneNames.Count;i++) matrices[i+1]=play.GetBoneWorldTransform(id,i);
+diff --git a/Pmm/FrameMap.cs b/Pmm/FrameMap.cs
+index e26135fc82346e7d294ec2258df35e35065b4375..531097062f325aaae3a2a56b62e0a085423826ab 100644
+--- a/Pmm/FrameMap.cs
++++ b/Pmm/FrameMap.cs
+@@ -2,7 +2,9 @@ using static Template;
+
+ // Omit both endpoints for the entire project. Speed is playback numerator/denominator.
+ record RetimeRequest(int? Start = null, int? End = null, int[]? Speed = null,
+-    int? Length = null, int[]? AudioAnchors = null);
++    int? Length = null, int[]? AudioAnchors = null,
++    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
++    TimingSurface? Surface = null);
+
+ sealed class FrameMap
+ {
+diff --git a/Pmm/Program.cs b/Pmm/Program.cs
+index 5de8426398f7bfc9198649139da46f20349f7472..bc2a413e39a5dc296d97818d0f9d7f0117b2b9d5 100644
+--- a/Pmm/Program.cs
++++ b/Pmm/Program.cs
+@@ -144,7 +144,7 @@ try
+         case ["retime-apply", _, _, _, _]:
+             var timing = Open(args[1], selection);
+             var request = Load<RetimeRequest>(args[2]);
+-            var result = Retime.Apply(timing.Current, timing.Scope, request);
++            var result = Retime.Apply(timing.Current, timing.Scope, request, preview: args[0] == "retime-preview");
+             var updated = timing.Book with { History = [.. timing.Book.History, new Step(null, request)] };
+             string approval = Hash(Encode(updated));
+             if (args[0] != "retime-preview")
+@@ -154,7 +154,7 @@ try
+                 else RetimeReview.Publish(timing.Current, timing.Scope, result, timing.Revision,
+                     approval, args[4], Load<ReviewSelection>(args[5]));
+             }
+-            Print(new { timing.Revision, token = approval, pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes), result.Scope, result.Report });
++            Print(new { timing.Revision, token = result.Allowed ? approval : null, pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes), result.Scope, result.Report });
+             break;
+         case ["preview", _, _]:
+         case ["apply", _, _, _, _]:
+diff --git a/Pmm/Retime.cs b/Pmm/Retime.cs
+index bc3f267e7612286c1764984594adc633aaa2edd0..62b298dedf633b546e95e1fcf57ac87a360fb5da 100644
+--- a/Pmm/Retime.cs
++++ b/Pmm/Retime.cs
+@@ -1,14 +1,21 @@
+ using System.Buffers.Binary;
++using System.Text.Json.Serialization;
+ using Yukiori.Formats;
+ using static Template;
+
+ static class Retime
+ {
+-    public sealed record Result(Template Updated, Scope Scope, object Report, FrameMap Mapping, int Last, int NewLast);
++    public sealed record Result(Template Updated, Scope Scope, object Report, bool Allowed, FrameMap Mapping, int Last, int NewLast);
+     record Change(string Track, int Frame, int TargetFrame, int ObjectIndex,
+         int[] Impact, long Offset, object Error, object? State);
+
+-    public static Result Apply(Template source, Scope scope, RetimeRequest request)
++    sealed record TimingReport(object Mapping, int Last, int NewLast, List<Change> Changes, List<object> Markers,
++        object[] Anchors, IEnumerable<object> MorphSamples, IEnumerable<object> Cuts,
++        Guard[] LocksBefore, Guard[] LocksAfter, long[] PhysicsRecompute, object Audio,
++        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TimingSurface.Evidence? Surface,
++        string Limits);
++
++    public static Result Apply(Template source, Scope scope, RetimeRequest request, bool preview = false)
+     {
+         var tracks = Clock.Tracks(source);
+         int last = Clock.Last(source.Doc, tracks);
+@@ -85,16 +92,18 @@ static class Retime
+                 $"marker mismatch {a.Track}@{a.Frame}");
+         int newLast = Clock.Last(check.Doc, after);
+         Require(newLast == map.At(last), "project last frame mismatch");
+-        return new(check, mappedScope, new
+-        {
+-            mapping = map.Summary, last, newLast, changes, markers, anchors,
+-            morphSamples = MorphTiming.Compare(source, check),
+-            cuts = cuts.Select(a => new { from = new[] { a, a + 1 }, to = new[] { map.At(a), map.At(a + 1) } }),
+-            locksBefore = scope.Locks, locksAfter = mappedScope.Locks,
+-            physicsRecompute = new long[] { 0, (long)newLast + 1 },
+-            audio = new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
+-            limits = "Physics requires replay from rest. Foot sliding, contacts, penetration and rendered expression onset before/after unknown. Only event timing and scalar morph weights evaluated."
+-        }, map, last, newLast);
++        var surface = request.Surface?.Check(source, check, scope, map, last, newLast);
++        bool allowed = surface?.Passed ?? true;
++        Require(preview || allowed, "timing surface protection failed");
++        var report = new TimingReport(map.Summary, last, newLast, changes, markers, anchors,
++            MorphTiming.Compare(source, check),
++            cuts.Select(a => new { from = new[] { a, a + 1 }, to = new[] { map.At(a), map.At(a + 1) } }),
++            scope.Locks, mappedScope.Locks, [0, (long)newLast + 1],
++            new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
++            surface, surface != null
++                ? "Selected triangle pairs at integer frames only. Physics, contact and continuous motion unknown."
++                : "Physics requires replay from rest. Foot sliding, contacts, penetration and rendered expression onset before/after unknown. Only event timing and scalar morph weights evaluated.");
++        return new(check, mappedScope, report, allowed, map, last, newLast);
+     }
+
+     static void Patch(byte[] data, long offset, int frame, int target, string track)
+diff --git a/Pmm/TIMING.md b/Pmm/TIMING.md
+index 61ddd545a1f53c7eaecac2fd5a6dfc4fa0de6f4b..93f139f47737f4f2c2202b7f177089ba5265c146 100644
+--- a/Pmm/TIMING.md
++++ b/Pmm/TIMING.md
+@@ -92,6 +92,29 @@ morphSamples 通过 Yukiori 的表情权重求值器，按同一条键比较前
+
+ 音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有轨道键，仅有时间标志的位置不能用作音频动作锚点。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何，前后滑步、接触、穿插和实际成片均未知。未知尾部、未启用的播放端点和非时间内容按原字节保留。
+
++## 重定时后检查指定三角面
++
++放慢动作会增加整数采样帧。即使原有关键时刻都没有穿插，新增的中间帧也可能出现交线。用下面的[自制样例](../sample/timing_surface.py)生成工程和请求，输出目录须尚未存在。
++
++~~~powershell
++python -B sample/timing_surface.py $dll timing-surface-result
++$take = 'timing-surface-result/take.ydlp'
++dotnet $dll retime-preview $take timing-surface-result/inserted.json
++dotnet $dll retime-preview $take timing-surface-result/near.json
++~~~
++
++样例将速度减半。原稿第 17、18 帧对应新稿第 34、36 帧。检查 inserted.json 返回的 report.surface.updated.samples，找到新稿第 35 帧及其 pairs。交线两端在 hit.from 和 hit.to，单位为世界坐标。该帧没有原稿整数帧对应，differences 标为 inserted，不能据此断言原稿子帧一定没有穿插。mapping 中原第 19 帧因硬切修正映到第 39 帧。
++
++在已有变速请求中加 surface，省略时沿用原有预览和工程格式。
++
++- start、end 给出原稿选区内左闭右开的帧窗。检查原稿和映射后窗口的每个整数帧，包括新增的中间帧。
++- left 为所选角色，right 可选同角色、其他角色或附件。各组用 actor 或 accessory 指定一个存储编号，sha256 绑定对应 PMX 或 X 文件的 SHA-256 大写十六进制摘要，faces 列出从零开始的三角面编号，不可重复。附件编号与角色编号分开。
++- maxPairs 限制两窗总帧数乘左右面数的积。maxVertices 限制两窗总帧数乘工程全部模型的顶点总数。超预算、摘要错误或无法绑定时终止。
++- original 和 updated 分别记录两侧逐帧几何与面对应的判定。apart 为分离，cross 为内部相交。共用顶点、退化、边界接触、共面疑义或对象隐藏均不能证明分离。
++- 只有一对一对应的帧才区分 existing、appeared、cleared。many-to-one 代表多个原帧压到同一帧，无法单独归因。只要发生这种合并，或任一侧任一面对应的判定并非分离，就不给确认令牌。near.json 演示近距离分离的可确认请求。应用和历史重放会重新检查。
++
++这里只检查选定表面的整数帧几何，不推断实体内部、其他面、连续运动或物理重演结果。
++
+ ## 重定时前后按动作事件审片
+
+ 普通 compare 比较同一帧号。retime-compare 比较原帧与正式重定时映射得到的新帧。变速预览仍可独立使用，审片不写工程或确认动作。以下命令用[自制双人镜头](../sample/retime_compare.py)生成复核材料。两个输出目录都须尚未存在。
+@@ -133,3 +156,5 @@ python -B sample/retime_backend.py $dll retime-compare-result --hardware
+ - compare.json 记录原帧 f、新帧 target、两张图、RGB 变化像素数、相机和表情权重。world.json 按帧对和角色骨号列出两侧世界位置与四元数。相同时间映射不保证画面一致，关键点之间的曲线取值可能因取整而改变。
+ - 样例把 [96,144) 拉到 72 帧。第 47、48 帧不动，119、120 映到 131、132，144 后移至 168。另一个 fast 样例将全局播放速度加倍，原 45、46、47 都映到 23，硬切右侧 48 映到 24。
+ - 支持项目内资源或逐次显式选择的本地 PMX，限 4:3 离屏审片。未模拟物理、连续播放或音频。不支持可见附件、背景媒体、需替代启动光照的工程或越过深度裁剪面的几何。审片失败不发布部分结果。
++
++使用上述保护时，retime-compare 与确认一样重新核验保护。只有通过保护的原请求及对应令牌才能审片。保护冲突时不发布目录，不能借用无保护预览或其他保护配置的令牌。外部角色仍须逐次选择。
+diff --git a/Pmm/TimingSurface.cs b/Pmm/TimingSurface.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..db70f3df1e29c4b4cb2eb3b79aac90d8b35b368d
+--- /dev/null
++++ b/Pmm/TimingSurface.cs
+@@ -0,0 +1,166 @@
++using System.Numerics;
++using Yukiori.Application;
++using Yukiori.Formats;
++using static Template;
++
++// The first group belongs to the selected actor. The second may point to the
++// same actor, another actor, or an accessory in the original dependency set.
++record SurfaceGroup(string Sha256, int[] Faces, int? Actor = null, int? Accessory = null)
++{
++    public Func<PmmProjectPlayback, ContactTriangle[]?> Bind(Template scene)
++    {
++        Require((Actor != null) != (Accessory != null), "select one surface object");
++        Require(Faces.Length > 0 && Faces.Distinct().Count() == Faces.Length, "empty or duplicate surface faces");
++        var sorted = Faces.Order().ToArray();
++        int LowerBound(int index)
++        {
++            Require(index % 3 == 0, "unaligned material range");
++            int pos = Array.BinarySearch(sorted, index/3);
++            return pos < 0 ? ~pos : pos;
++        }
++        int Selected(int start, int count) => LowerBound(checked(start+count))-LowerBound(start);
++        if (Actor is int actor)
++        {
++            Require(scene.Models.ContainsKey(actor) && ModelProfile.ModelHash(scene, actor) == Sha256,
++                "stale surface actor");
++            Require(Faces.All(i => i >= 0 && i < scene.Models[actor].Model.Faces.Count), "invalid PMX surface face");
++            return play =>
++            {
++                if (ContactGeometry.Slice(play, actor) is not { } slice) return null;
++                var frame = play.Frame;
++                var materials = frame.Surface.Snapshot.Materials;
++                int covered = 0;
++                for (int i = 0; i < materials.Count; i++)
++                {
++                    var m = materials[i];
++                    int n = Selected(m.StartIndex-slice.Index, m.IndexCount);
++                    if (n == 0) continue;
++                    covered += n;
++                    if (!frame.Materials[i].SurfaceEnabled || !(m.Diffuse.W > 0) ||
++                        Math.Min(1,m.Diffuse.W) < m.AlphaCutoff) return null;
++                }
++                Require(covered == Faces.Length, "incomplete surface material coverage");
++                return BlendSurface.PublishedFaces(play, slice, Faces);
++            };
++        }
++
++        int id = Accessory!.Value;
++        var mesh = ContactGeometry.ReadAccessory(scene, id, out string path);
++        Require(scene.Files[Path.GetRelativePath(Path.GetDirectoryName(scene.FileName)!, path)] == Sha256,
++            "stale surface accessory");
++        Require(Faces.All(i => i >= 0 && i < mesh.Indices.Count/3), "invalid accessory surface face");
++        bool enabled = mesh.Materials.Where(m => m.Material.Diffuse.W > 0)
++            .Sum(m => Selected(m.StartIndex, m.IndexCount)) == Faces.Length;
++        return play =>
++        {
++            var (world, pose) = ContactGeometry.AccessoryWorld(scene, id, play);
++            if (!enabled || !pose.Visible || !(pose.Opacity > 0)) return null;
++            ContactPoint At(int i) => ContactPoint.From(Vector3.Transform(mesh.Vertices[i].Position, world));
++            return Faces.Select(f =>
++            {
++                int a = checked((int)mesh.Indices[3*f]);
++                int b = checked((int)mesh.Indices[3*f+1]);
++                int c = checked((int)mesh.Indices[3*f+2]);
++                return new ContactTriangle(f, a, b, c, At(a), At(b), At(c));
++            }).ToArray();
++        };
++    }
++}
++
++record TimingSurface(int Start, int End, SurfaceGroup Left, SurfaceGroup Right, long MaxPairs, long MaxVertices)
++{
++    public record Pair(int A, int B, BlendHit Hit);
++    public record Sample(int Frame, ContactTriangle[]? Left, ContactTriangle[]? Right, Pair[] Pairs);
++    public record Trace(int Start, int End, long Tested, long Apart, long Cross, long Unknown, Sample[] Samples);
++    public record Difference(int? Frame, int Target, int A, int B, string Change);
++    public record Evidence(bool Passed, TimingSurface Request, long PairCount, long VertexCount,
++        Trace Original, Trace Updated, object[] Mapping, List<Difference> Differences, string Limits);
++
++    public Evidence Check(Template source, Template candidate, Scope scope, FrameMap map, int last, int newLast)
++    {
++        Require(Left.Actor == scope.Actor, "surface outside selected actor");
++        Require(Start >= scope.Start && End <= scope.End && Start < End && End-1 <= last,
++            "invalid surface window");
++        int first = map.At(Start), end = End-1 == last ? checked(newLast+1) : map.At(End);
++        Require(first < end && end-1 <= newLast, "collapsed surface window");
++        long frames = (long)(End-Start) + end-first;
++        long pairs = checked(frames * Left.Faces.Length * Right.Faces.Length);
++        long vertices = checked(frames * source.Models.Values.Sum(m => (long)m.Model.Vertices.Count));
++        Require(pairs > 0 && pairs <= MaxPairs, "surface pair budget");
++        Require(vertices > 0 && vertices <= MaxVertices, "surface vertex budget");
++
++        var links = Enumerable.Range(Start, End-Start)
++            .Select(f => new { frame = f, target = map.At(f), error = map.Error(f) }).ToArray();
++        Require(links.All(l => l.target >= first && l.target < end) &&
++            links.Zip(links.Skip(1)).All(p => p.First.target <= p.Second.target), "invalid surface mapping");
++        var original = Measure(source, Start, End);
++        var updated = Measure(candidate, first, end);
++        var lookup = links.ToLookup(l => l.target, l => l.frame);
++        var differences = new List<Difference>();
++        bool oneToOne = true;
++        foreach (var row in updated.Samples)
++        {
++            var prior = lookup[row.Frame].ToArray();
++            // A new integer sample is not a measurement of the old subframe.
++            if (prior.Length != 1)
++            {
++                if (prior.Length > 1) oneToOne = false;
++                foreach (var p in row.Pairs)
++                    differences.Add(new(null, row.Frame, p.A, p.B, prior.Length == 0 ? "inserted" : "many-to-one"));
++                continue;
++            }
++            var before = original.Samples[prior[0]-Start];
++            foreach (var (a,b) in before.Pairs.Zip(row.Pairs))
++            {
++                Require(a.A == b.A && a.B == b.B, "surface pair changed");
++                string change = (a.Hit.State, b.Hit.State) switch
++                {
++                    ("apart", "apart") => "apart",
++                    ("cross", "cross") => "existing",
++                    ("apart", "cross") => "appeared",
++                    ("cross", "apart") => "cleared",
++                    _ => "unknown"
++                };
++                differences.Add(new(before.Frame, row.Frame, b.A, b.B, change));
++            }
++        }
++        bool passed = oneToOne && original.Apart + updated.Apart == pairs;
++        return new(passed, this, pairs, vertices, original, updated, links, differences,
++            "Only these face pairs at integer frames. Inserted samples have no original integer counterpart. " +
++            "No inference about interiors, physics, other surfaces or unsampled time.");
++    }
++
++    Trace Measure(Template scene, int start, int end)
++    {
++        var left = Left.Bind(scene);
++        var right = Right.Bind(scene);
++        var model = Left.Actor == Right.Actor ? scene.Models[Left.Actor!.Value].Model : null;
++        using var play = scene.Playback(Observation.ForPlayback(scene.Doc), bonesOnly: true);
++        Require(end-1 <= play.DurationFrames, "surface exceeds playback");
++        var samples = new Sample[end-start];
++        long apart = 0, cross = 0, unknown = 0;
++        for (int f = start; f < end; f++)
++        {
++            play.Seek(f);
++            Require(play.CurrentFrame == f, "inexact surface frame");
++            var a = left(play);
++            var b = right(play);
++            var pairs = new List<Pair>();
++            for (int i = 0; i < Left.Faces.Length; i++)
++            for (int j = 0; j < Right.Faces.Length; j++)
++            {
++                int x = Left.Faces[i], y = Right.Faces[j];
++                BlendHit hit;
++                if (a == null || b == null) hit = new("hidden");
++                else if (model != null && BlendCommand.Adjacent(model.Faces[x], model.Faces[y])) hit = new("adjacent");
++                else hit = BlendIntersection.Test(a[i], b[j]);
++                if (hit.State == "apart") apart++;
++                else if (hit.State == "cross") cross++;
++                else unknown++;
++                pairs.Add(new(x, y, hit));
++            }
++            samples[f-start] = new(f, a, b, pairs.ToArray());
++        }
++        return new(start, end, apart+cross, apart, cross, unknown, samples);
++    }
++}
+diff --git a/sample/retime_compare.py b/sample/retime_compare.py
+index ae683f31b516e4f1a9964d024a68c1f2dddf1a44..9daad223d6861fd38b1116d28b8d00ed1f93db60 100644
+--- a/sample/retime_compare.py
++++ b/sample/retime_compare.py
+@@ -286,7 +286,33 @@ def external_review():
+     assert all(library.name.encode() not in path.read_bytes() for path in project.rglob("*") if path.is_file())
+     final = files()
+     assert all(final[k]==v for k,v in current.items())
++
+     print("PASS fresh binding for approval and reopen, protected prior review and dependencies",flush=True)
+
++    # The review must recompute the same protected candidate with fresh bindings.
++    group = dict(actor=7,faces=[0],sha256=hashlib.sha256(pmx.read_bytes()).hexdigest().upper())
++    def guarded(other):
++        probe = dict(start=116,end=121,left=group,right=dict(group,actor=other),
++                     maxPairs=100,maxVertices=100000)
++        return dict(read(plan),surface=probe)
++    good, blocked = guarded(19), guarded(7)
++    path = save("guarded",good)
++    accepted = cli(*bind,"retime-preview",base,path)
++    ticket = accepted["token"]
++    assert ticket and ticket!=approval and accepted["report"]["surface"]["passed"]
++    reject("stale preview",project=base,request=path,approval=approval,
++           destination=project/"invalid",prefix=bind)
++    dest = project/"guarded"
++    assert cli(*bind,"retime-compare",base,path,ticket,dest,selection)==accepted
++    assert read(dest/"mapping.json")==dict(read(result/"mapping.json"),token=ticket)
++    for item in result.iterdir():
++        if item.name!="mapping.json":
++            assert item.read_bytes()==(dest/item.name).read_bytes()
++    print("PASS protected external event review preserves all pairs and pixels",flush=True)
++    conflict = save("conflict",blocked)
++    assert cli(*bind,"retime-preview",base,conflict)["token"] is None
++    reject("timing surface protection failed",project=base,request=conflict,approval=ticket,
++           destination=project/"invalid",prefix=bind)
++
+
+ external_review()
+diff --git a/sample/timing_surface.py b/sample/timing_surface.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba3157e6282b9229bb89bc3f3b56a024e8aa6842
+--- /dev/null
++++ b/sample/timing_surface.py
+@@ -0,0 +1,228 @@
++"""Compare exact PMM surface evidence against simple authored world-space triangles."""
++import hashlib
++import json
++import math
++from pathlib import Path
++from struct import pack, pack_into
++import subprocess
++import sys
++from pmm.rig import bitmap, integer, model, text
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, out = sys.argv[1], Path(sys.argv[2])
++out.mkdir()
++faces = {}
++
++
++def geometry(vertices, materials, mouth):
++    base = [(0,0,0),(2,0,0),(0,2,0)]
++    blade = [(.25,.25,-.5),(.25,1,.5),(1,.25,.5)]
++
++    def triangle(name, points, bone=0, adjacent=False):
++        i = len(vertices)
++        faces[name] = sum(len(m[2]) for m in materials)//3
++        vertices.extend(pack("<8fBBf",x,y,z,0,0,-1,0,0,0,bone,1) for x,y,z in points)
++        materials.append((name,(.4,.5,.6),[i-3 if adjacent else i,i+1,i+2]))
++
++    triangle("base",base)
++    triangle("neighbor",blade,adjacent=True)
++    triangle("moving",blade,1)
++    triangle("old",blade)
++    triangle("flat",[(0,0,0),(1,0,0),(2,0,0)])
++    triangle("invisible",blade)
++    triangle("coincident",base)
++    triangle("touch",[(0,0,0),(.25,1,.5),(1,.25,.5)])
++    triangle("near",[(x,y,.00001) for x,y,z in base])
++    triangle("other",[(x-.68,y,z) for x,y,z in blade])
++    return integer(1)+text("笑い")+text("")+pack("<BBiB3f",3,1,1,mouth,0,.32,0)
++
++
++def cli(*args,error=None):
++    p = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
++    if error:
++        assert p.returncode==1 and error in json.loads(p.stderr)["error"],(args,p.stderr)
++        print("PASS reject",error,flush=True)
++        return
++    assert p.returncode==0,(args,p.stderr)
++    return json.loads(p.stdout) if p.stdout else None
++
++
++def save(name,data):
++    path = out/(name+".json")
++    path.write_text(json.dumps(data,indent=2),encoding="utf-8")
++    return path
++
++
++def digest(path):
++    return hashlib.sha256(path.read_bytes()).hexdigest().upper()
++
++
++pmx = model(blend=geometry)
++transparent = text("invisible")+text("")+pack("<3f",.4,.5,.6)
++assert pmx.count(transparent)==1
++(out/"actor.pmx").write_bytes(pmx.replace(transparent+pack("<f",1),transparent+pack("<f",0)))
++(out/"white.bmp").write_bytes(bitmap((255,255,255)))
++for asset in ["table.x","grip.x","marker.x"]:
++    (out/asset).write_text("xof 0303txt 0032\nMesh Blade { 3; 1.455;-8.79;-0.31;, 1.455;-8.04;0.69;, 2.205;-8.79;0.69;; 1; 3;0,1,2;; }\n",encoding="ascii")
++scope = dict(actor=7,start=0,end=76,tracks=["m7/b1"],cuts=[19],
++             locks=[dict(track="m19/b1",start=16,end=21,pin="relative")])
++policy = save("scope",scope)
++
++
++def fixture(name,command,keys):
++    seed = out/(name+"-seed.pmm")
++    cli(command,seed)
++    inventory = cli("inspect",seed,932)["timing"]
++    data = bytearray(seed.read_bytes())
++    lane = next(t for t in inventory["tracks"] if t["track"]=="m7/b1")
++    for k in lane["keys"]:
++        if k["frame"] in keys:
++            pack_into("<5f",data,k["offset"]+40,keys[k["frame"]],0,0,0,1)
++    file = out/(name+".pmm")
++    file.write_bytes(data)
++    book = file.with_suffix(".ydlp")
++    cli("import",file,932,policy,book)
++    return book,inventory
++
++
++book,inventory = fixture("take","camera-sample",{16:-1,17:-1,18:1,19:1,20:1,21:1})
++actor = digest(out/"actor.pmx")
++
++
++def group(name,who=7):
++    return dict(actor=who,sha256=actor,faces=[faces[name]])
++
++
++def plan(right,start=16,end=21,**extra):
++    surface = dict(start=start,end=end,left=group("base"),right=right,maxPairs=100,maxVertices=100000)
++    surface.update(extra)
++    return dict(speed=[1,2],surface=surface)
++
++
++def reject(project,request,error,token="bad"):
++    before = {p:p.read_bytes() for p in out.iterdir()}
++    cli("retime-apply",project,request,token,out/"blocked.ydlp",error=error)
++    assert before=={p:p.read_bytes() for p in out.iterdir()}
++
++
++def review(name,request,project=book,allowed=False):
++    path = save(name,request)
++    result = cli("retime-preview",project,path)
++    save(name+"-review",result)
++    surface = result["report"]["surface"]
++    assert bool(result["token"])==surface["passed"]==allowed
++    assert surface["pairCount"]==sum(surface[k]["tested"]+surface[k]["unknown"] for k in ("original","updated"))
++    if not allowed:
++        reject(project,path,"timing surface protection failed")
++    return result,surface
++
++
++def point(v):
++    return [v[k] for k in "xyz"]
++
++
++def segment(hit):
++    # The base is in Z=0. The crossing edges meet that plane at their midpoints.
++    assert hit["state"]=="cross"
++    ends = sorted([point(hit["from"]),point(hit["to"])])
++    for actual,want in zip(ends,[[-.75,.625,0],[-.375,.25,0]]):
++        assert math.dist(actual,want)<.00001,(actual,want)
++
++
++_,s = review("inserted",plan(group("moving")))
++assert s["original"]["apart"]==5 and s["updated"]["apart"]==9
++assert s["updated"]["cross"]==1
++assert [(r["frame"],r["target"]) for r in s["mapping"]]==[(16,32),(17,34),(18,36),(19,39),(20,40)]
++assert s["mapping"][3]["error"]["cutAdjustment"]==1
++row = next(r for r in s["updated"]["samples"] if r["frame"]==35)
++segment(row["pairs"][0]["hit"])
++assert s["differences"][3]["change"]=="inserted" and s["differences"][3]["frame"] is None
++print("PASS only the added integer frame crosses, exact segment and hard cut",flush=True)
++
++for name,state in [("invisible","hidden"),("neighbor","adjacent"),("coincident","boundary-or-coplanar"),
++                   ("touch","boundary-or-coplanar"),("flat","degenerate-or-thin")]:
++    _,s = review(name,plan(group(name)))
++    for key in ["original","updated"]:
++        assert all(r["pairs"][0]["hit"]["state"]==state for r in s[key]["samples"])
++    assert s["differences"][0]["change"]=="unknown"
++    print("PASS unknown",name,flush=True)
++
++# Mixed coverage must not turn into a pass on the strength of a separated pair.
++mixed = dict(group("near"),faces=[faces[n] for n in ("near","moving","base")])
++_,multi = review("mixed",plan(mixed))
++assert multi["pairCount"]==45
++assert (multi["original"]["apart"],multi["original"]["unknown"])==(10,5)
++assert (multi["updated"]["apart"],multi["updated"]["cross"],multi["updated"]["unknown"])==(19,1,10)
++hits = next(r for r in multi["updated"]["samples"] if r["frame"]==35)["pairs"]
++assert [p["b"] for p in hits]==mixed["faces"]
++assert [p["hit"]["state"] for p in hits]==["apart","cross","adjacent"]
++segment(hits[1]["hit"])
++print("PASS ordered pairs retain separated, intersecting and identical faces",flush=True)
++
++_,old = review("existing",plan(group("old")))
++assert old["differences"][0]["change"]=="existing"
++segment(old["original"]["samples"][0]["pairs"][0]["hit"])
++_,other = review("second",plan(group("other",19),16,18))
++segment(other["updated"]["samples"][0]["pairs"][0]["hit"])
++_,hidden = review("hidden",plan(group("other",19),13,16))
++assert hidden["original"]["unknown"]==3 and hidden["updated"]["unknown"]==6
++prop = dict(accessory=2,sha256=digest(out/"table.x"),faces=[0])
++_,table = review("table",plan(prop))
++segment(table["updated"]["samples"][0]["pairs"][0]["hit"])
++_,gap = review("prop-hidden",plan(dict(prop,accessory=8),27,28))
++assert gap["original"]["unknown"]==1 and gap["updated"]["unknown"]==2
++print("PASS existing, second actor, accessory and missing geometry on both timelines",flush=True)
++
++# Sparse segment [20,25] stretches to [20,28]. At frame 22 the interpolation fraction
++# changes from 2/5 to 2/8. Each offset isolates one direction of the change.
++for label,z in [("appeared",-1),("cleared",-2)]:
++    project,_ = fixture(label,"sample",{20:z,25:z+5})
++    local = dict(plan(group("moving"),21,25),start=22,end=26)
++    _,s = review(label,local,project)
++    assert any(d["frame"]==22 and d["target"]==22 and d["change"]==label for d in s["differences"])
++    print("PASS comparable mapped pair",label,flush=True)
++
++compressed = dict(plan(group("near"),25,30),speed=[2,1],start=25,end=30)
++_,s = review("merged",compressed,project)
++assert any(d["change"]=="many-to-one" for d in s["differences"])
++
++near = plan(group("near"))
++result,s = review("near",near,allowed=True)
++assert s["original"]["apart"]==5 and s["updated"]["apart"]==10
++plain = cli("retime-preview",book,save("plain",dict(speed=[1,2])))
++assert "surface" not in plain["report"] and plain["pmOut"]==result["pmOut"]
++reject(book,out/"near.json","stale preview",plain["token"])
++copy = out/"accepted.ydlp"
++assert cli("retime-apply",book,out/"near.json",result["token"],copy)==result
++assert cli("info",copy)["revision"]==result["token"]
++native = out/"copy.pmm"
++assert cli("export",copy,native)==cli("inspect",native,932)
++expected = bytearray(book.with_suffix(".pmm").read_bytes())
++for lane in inventory["tracks"]:
++    for key in lane["keys"][1:]:
++        f = key["frame"]
++        pack_into("<i",expected,key["offset"]+4,39 if f==19 else 2*f)
++for m in inventory["markers"]:
++    if m["active"]:
++        f = m["frame"]
++        pack_into("<i",expected,m["offset"],39 if f==19 else 2*f)
++assert native.read_bytes()==expected
++undo = out/"undo.ydlp"
++cli("undo",copy,result["token"],undo)
++assert undo.read_bytes()==book.read_bytes()
++print("PASS close but apart, protected approval, exact native changes and undo",flush=True)
++changed = json.loads(copy.read_bytes())
++changed["history"][-1]["surface"]["right"] = group("moving")
++(out/"changed.ydlp").write_text(json.dumps(changed),encoding="utf-8")
++cli("info",out/"changed.ydlp",error="timing surface protection failed")
++for name,q,error in [
++    ("object",plan(group("near",44)),"stale surface actor"),
++    ("digest",plan(dict(group("near"),sha256="bad")),"stale surface actor"),
++    ("prop",plan(dict(prop,sha256="bad")),"stale surface accessory"),
++    ("scope-invalid",plan(group("near"),left=group("base",19)),"outside selected actor"),
++    ("face",plan(dict(group("near"),faces=[99999])),"invalid PMX surface face"),
++    ("duplicate",plan(dict(group("near"),faces=[0,0])),"duplicate surface faces"),
++    ("pairs",plan(group("near"),maxPairs=14),"surface pair budget"),
++    ("vertices",plan(group("near"),maxVertices=1),"surface vertex budget")]:
++    reject(book,save(name,q),error)

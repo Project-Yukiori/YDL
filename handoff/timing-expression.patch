@@ -1,0 +1,561 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..b98f6fe98b30e09a9efe56a9ee7a42958529b165 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -63,6 +63,8 @@ jobs:
+         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
+       - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
+         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
++      - name: Inspect scalar transitions and overlaps on both integer timelines
++        run: python -B sample/timing_expression.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-expression-result
+       - name: Compare original and retimed PMM events, cut pairs and reopened pixels
+         run: python -B sample/retime_compare.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-compare-result
+       - name: Check nonmonotonic integer samples around a compressed camera cut
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..24a72c12b8582106ec25ade65ba36836b40bca07 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -36,4 +36,5 @@ __pycache__/
+ /bridge-result/
+ /keys-result/
+ /relink-result/
++/timing-expression-result/
+ /capacity-result/
+diff --git a/Pmm/EXPRESSION.md b/Pmm/EXPRESSION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..97930eefe7874dc390ded132669ad16fe8540e4d
+--- /dev/null
++++ b/Pmm/EXPRESSION.md
+@@ -0,0 +1,41 @@
++# 变速时核对表情过渡
++
++用 `retime-expression project.ydlp timing.json query.json` 在确认变速前核对权重。它调用正式变速候选和同一表情求值器，不写工程、临时副本或图片。局部和全局速度、切镜、锁与逐次外部 PMX 选择均沿用[变速规则](TIMING.md)。普通预览不变。
++
++按[构建说明](README.md#从公开源码构建)编译后，在仓库根目录运行。自制样例脚本需要新目录，会另存副本用于交叉验证。
++
++~~~powershell
++$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
++python -B sample/timing_expression.py $dll timing-expression-result
++$p = 'timing-expression-result/private-eyes'
++$r = dotnet $dll retime-expression "$p/book.ydlp" "$p/stretch.json" "$p/stretch-query.json" | ConvertFrom-Json
++$r.expression.together.after
++$r.expression.together.activeInserted
++~~~
++
++例如，作者想检查笑容权重落在 0.28 到 0.31 之间且单眼动作至少达到 0.4 的时刻。角色编号来自 PMM 记录，轨道按角色与表情槽定位。数值只适用于这次检查。
++
++~~~json
++{
++  "actor": 7,
++  "conditions": [
++    {"track":"m7/f0","min":0.28,"max":0.31},
++    {"track":"m7/f3","min":0.4,"max":1}
++  ],
++  "basis":"mapped",
++  "before":{"start":18,"end":50},
++  "after":{"start":90,"end":250},
++  "detail":false
++}
++~~~
++
++每秒 30 帧，两个窗口都包含 start、不含 end，必须在各自工程时长以内。每侧最多 2048 帧。为分辨窗外来源与真正的插入帧，原工程从第 0 帧到最后一帧最多共 100 万帧。每次可选同一角色 1 至 8 条不同轨道，显式给出 0 至 1 的闭区间。detail 为 true 时逐帧返回两侧权重数组，顺序对应 conditions，同时返回映射配对、来源数、舍入误差分数和切镜调整帧数。
++
++## 如何读结果
++
++- `revision`、`token`、`pmIn`、`pmOut` 与普通预览对应。另存仍用正式 retime-apply。两侧事件证据在 tracks 的 beforeKeys 和 afterKeys，含相邻键、记录编号与帧、权重。未移动的轨也照常采样。
++- tracks 中 activity 分别报告单项，together 表示全部条件同时成立。before、after 的每段 [start,end) 为窗内连续命中，保持帧数是 end 减 start。first、last 是首末命中点，previous、next 是邻点。enter 是观察到的不满足转为满足的帧，leave 是首次退出的帧。若延伸到窗口外或工程边缘而没有足够证据，相应值为 null。即使只看摘要也会检查窗口内每个整数帧。
++- `absolute` 要求窗口相同，比较相同帧号。两侧各仅一段且进入均有证据时，onsetShift 为候选进入帧减原进入帧，负值表示该窗口内更早进入。多段或无法确认时为 null。
++- `mapped` 按正式映射配对两个窗口中的帧，不按下标对齐。每条轨的 peak 给出绝对权重差最大的配对及有符号差值。gained 和 lost 以原帧号列出配对中从不满足到满足及反方向的区间。firstGain 和 firstLoss 可回查首对证据。无配对时 paired 为 0，不能推断一致。
++- coverage 独立描述变速映射。shared 是多个原帧共用的目标区间，reversals 记录原帧顺序中目标帧倒退的位置。unpaired 是无法映射的原帧，outsideTargetWindow 是落到目标窗外的原帧。outsideSourceWindow 的目标只有原窗外的来源。inserted 没有任何原整数帧来源。activeInserted 单列这些帧中的命中，不把插入当作对齐偏差。
++- 自制五倍时长样例在第 203 帧同时命中，对应原时间 40.6 帧，两侧原整数帧均未命中。只能说明新增整数采样看到了重叠。权重不能证明画面可见、网格效果、帧间状态或创作意图，也不会自动判为冲突。
+diff --git a/Pmm/ExpressionTiming.cs b/Pmm/ExpressionTiming.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c87f554a50d120368cbf3e9b4aef2cb6d3dc71a
+--- /dev/null
++++ b/Pmm/ExpressionTiming.cs
+@@ -0,0 +1,193 @@
++using Yukiori.Formats;
++using static Template;
++
++record WeightBand(string Track, float Min, float Max);
++record ExpressionWindow(int Start, int End)
++{
++    public bool Contains(int frame) => frame >= Start && frame < End;
++    public IEnumerable<int> Frames => Enumerable.Range(Start, End-Start);
++    public void Validate(int last) =>
++        Require(Start >= 0 && Start < End && End-Start <= 2048 && End-1 <= last, "invalid expression window");
++}
++record ExpressionQuery(int Actor, WeightBand[] Conditions, string Basis,
++    ExpressionWindow Before, ExpressionWindow After, bool Detail = false);
++
++static class ExpressionTiming
++{
++    record Point(int Frame, float[] Weights);
++    record Span(int Start, int End);
++    record Run(int Start, int End, int? Enter, int? Leave, Point? Previous, Point First, Point Last, Point? Next);
++
++    static IEnumerable<Span> Spans(IEnumerable<int> frames)
++    {
++        Span? run = null;
++        foreach (int f in frames)
++        {
++            if (run != null && run.End == f) run = run with { End = f+1 };
++            else
++            {
++                if (run != null) yield return run;
++                run = new(f,f+1);
++            }
++        }
++        if (run != null) yield return run;
++    }
++
++    // Read one extra sample at either boundary. A run continuing outside
++    // the requested window is not an observed entry or exit.
++    sealed class Series
++    {
++        readonly ExpressionWindow window;
++        readonly WeightBand[] bands;
++        readonly Dictionary<int,Point> points = [];
++
++        public Series(Template scene, WeightBand[] conditions, ExpressionWindow range, int last)
++        {
++            window = range;
++            bands = conditions;
++            var readers = bands.Select(c => MorphTiming.Evaluator(c.Track,scene.Tracks[c.Track])).ToArray();
++            int first = Math.Max(0,range.Start-1);
++            for (int f = first; ; f++)
++            {
++                points[f] = new(f,readers.Select(reader => reader.Evaluate(f)[0]).ToArray());
++                if (f == Math.Min(range.End,last)) break;
++            }
++        }
++
++        public Point this[int frame] => points[frame];
++        public IEnumerable<Point> Samples => window.Frames.Select(f => points[f]);
++        public bool Active(int f, int? lane)
++        {
++            bool InBand(int i) => points[f].Weights[i] >= bands[i].Min && points[f].Weights[i] <= bands[i].Max;
++            return lane is int slot ? InBand(slot) : Enumerable.Range(0,bands.Length).All(InBand);
++        }
++
++        public Run[] Runs(int? lane) => Spans(window.Frames.Where(f => Active(f,lane))).Select(s =>
++        {
++            var prior = points.GetValueOrDefault(s.Start-1);
++            var next = points.GetValueOrDefault(s.End);
++            int? enter = prior != null && !Active(prior.Frame,lane) ? s.Start : null;
++            int? leave = next != null && !Active(next.Frame,lane) ? s.End : null;
++            return new Run(s.Start,s.End,enter,leave,prior,points[s.Start],points[s.End-1],next);
++        }).ToArray();
++    }
++
++    // Count owners over the whole source, not just the selected frames.
++    // A cut-left correction can skip or revisit a target in source order.
++    sealed class Alignment
++    {
++        readonly Dictionary<int,int> owners = [];
++        readonly List<int> unpaired = [], outside = [];
++        readonly List<object> reversals = [];
++        public readonly List<(int Source,int Target)> Pairs = [];
++        public readonly int[] Inserted;
++        readonly ExpressionQuery query;
++        readonly Retime.Result result;
++
++        public Alignment(Retime.Result timing, ExpressionQuery request)
++        {
++            result = timing;
++            query = request;
++            Require(result.Last < 1_000_000, "expression source budget");
++            int previous = -1;
++            for (int f=0; f<=result.Last; f++)
++            {
++                if (!result.Mapping.TryAt(f,out int target) || target > result.NewLast)
++                {
++                    if (query.Before.Contains(f)) unpaired.Add(f);
++                    continue;
++                }
++                if (query.After.Contains(target)) owners[target] = owners.GetValueOrDefault(target)+1;
++                if (!query.Before.Contains(f)) continue;
++                if (target < previous) reversals.Add(new { source = f, previousTarget = previous, target });
++                previous = target;
++                if (query.After.Contains(target)) Pairs.Add((f,target));
++                else outside.Add(f);
++            }
++            Inserted = query.After.Frames.Where(f => !owners.ContainsKey(f)).ToArray();
++        }
++
++        public object Report()
++        {
++            var selected = Pairs.Select(p => p.Target).ToHashSet();
++            return new
++            {
++                inserted = Spans(Inserted),
++                shared = Spans(query.After.Frames.Where(f => owners.GetValueOrDefault(f)>1)),
++                outsideSourceWindow = Spans(owners.Keys.Where(f => !selected.Contains(f)).Order()),
++                outsideTargetWindow = Spans(outside), unpaired = Spans(unpaired), reversals,
++                pairs = query.Detail ? Pairs.Select(p => new { p.Source, p.Target, owners = owners[p.Target],
++                    error = result.Mapping.Error(p.Source) }) : null
++            };
++        }
++    }
++
++    static object Events(Template scene, WeightBand condition, ExpressionWindow window)
++    {
++        var keys = scene.Tracks[condition.Track].Cast<PmmMorphKeyframe>().ToArray();
++        return keys.Where((key,i) => (i == 0 || keys[i-1].Frame < window.End) &&
++            (i+1 == keys.Length || keys[i+1].Frame >= window.Start))
++            .Select(k => new { k.ObjectIndex, k.Frame, k.Weight });
++    }
++
++    public static object Read(Template scene, Retime.Result result, ExpressionQuery query)
++    {
++        var bands = query.Conditions;
++        Require(bands.Length is > 0 and <= 8 && bands.Select(c => c.Track).Distinct().Count() == bands.Length,
++            "invalid expression tracks");
++        foreach (var c in bands)
++            Require(c.Track.StartsWith($"m{query.Actor}/f",StringComparison.Ordinal) &&
++                scene.Tracks.TryGetValue(c.Track,out var keys) && keys[0] is PmmMorphKeyframe &&
++                c.Min >= 0 && c.Min <= c.Max && c.Max <= 1, "invalid expression condition");
++        query.Before.Validate(result.Last);
++        query.After.Validate(result.NewLast);
++        bool absolute = query.Basis == "absolute";
++        Require(absolute ? query.Before == query.After : query.Basis == "mapped", "invalid expression comparison");
++        var a = new Series(scene,bands,query.Before,result.Last);
++        var b = new Series(result.Updated,bands,query.After,result.NewLast);
++        var alignment = new Alignment(result,query);
++        var pairs = absolute ? query.Before.Frames.Select(f => (Source:f,Target:f)).ToList() : alignment.Pairs;
++
++        object? Peak(int lane)
++        {
++            if (pairs.Count == 0) return null;
++            var worst = pairs.MaxBy(p => Math.Abs(b[p.Target].Weights[lane]-a[p.Source].Weights[lane]));
++            return new { before = a[worst.Source], after = b[worst.Target],
++                delta = b[worst.Target].Weights[lane]-a[worst.Source].Weights[lane] };
++        }
++
++        object Compare(int? lane)
++        {
++            var before = a.Runs(lane);
++            var after = b.Runs(lane);
++            int? onsetShift = null;
++            if (absolute && before is [{ Enter: int first }] && after is [{ Enter: int second }])
++                onsetShift = second-first;
++            var gained = pairs.Where(p => !a.Active(p.Source,lane) && b.Active(p.Target,lane)).ToArray();
++            var lost = pairs.Where(p => a.Active(p.Source,lane) && !b.Active(p.Target,lane)).ToArray();
++            object? Evidence((int Source,int Target)[] changes) => changes.Length == 0 ? null :
++                new { before = a[changes[0].Source], after = b[changes[0].Target] };
++            return new
++            {
++                before, after, onsetShift, paired = pairs.Count,
++                gained = Spans(gained.Select(p => p.Source)), firstGain = Evidence(gained),
++                lost = Spans(lost.Select(p => p.Source)), firstLoss = Evidence(lost),
++                activeInserted = Spans(alignment.Inserted.Where(f => b.Active(f,lane)))
++            };
++        }
++
++        return new
++        {
++            query, result.Last, result.NewLast, mapping = result.Mapping.Summary, coverage = alignment.Report(),
++            tracks = bands.Select((c,i) => new
++            {
++                c.Track, beforeKeys = Events(scene,c,query.Before), afterKeys = Events(result.Updated,c,query.After),
++                peak = Peak(i), activity = Compare(i)
++            }).ToArray(),
++            together = bands.Length > 1 ? Compare(null) : null,
++            beforeSamples = query.Detail ? a.Samples : null, afterSamples = query.Detail ? b.Samples : null,
++            units = "30 fps, integer [start,end), inclusive scalar bands in request order; gained/lost use source frames",
++            unknown = new[] { "outside the windows", "subframes", "visible expression", "conflict or intent" }
++        };
++    }
++}
+diff --git a/Pmm/ExternalPmx.cs b/Pmm/ExternalPmx.cs
+index de1dcc5c672816845337cd863bed0f71f198d124..7e595e01b9c972f470c8d8f10f1717fdaaa7c734 100644
+--- a/Pmm/ExternalPmx.cs
++++ b/Pmm/ExternalPmx.cs
+@@ -27,7 +27,7 @@ sealed class ExternalPmx
+             args = args[4..];
+         }
+         Require(args is ["assets" or "inspect" or "import" or "info" or "diagnose" or "observe" or "blend" or "advise" or
+-            "retime-preview" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
++            "retime-preview" or "retime-expression" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
+         if (args is ["advise", _, _, var proposal]) Workspace.SameFolder(args[1], proposal, ".json");
+         if (args is ["compare" or "retime-compare", _, _, _, var output, _])
+             Require(Path.GetDirectoryName(Path.GetFullPath(output)) == Path.GetDirectoryName(Path.GetFullPath(args[1])),
+diff --git a/Pmm/Program.cs b/Pmm/Program.cs
+index 5de8426398f7bfc9198649139da46f20349f7472..4e90f7834155acc2c3c958c9e49dd6bd3fa66a76 100644
+--- a/Pmm/Program.cs
++++ b/Pmm/Program.cs
+@@ -139,6 +139,7 @@ try
+         case ["solve-apply", _, _, _, _]:
+             FkSolve.Run(args);
+             break;
++        case ["retime-expression", _, _, _]:
+         case ["retime-preview", _, _]:
+         case ["retime-compare", _, _, _, _, _]:
+         case ["retime-apply", _, _, _, _]:
+@@ -147,6 +148,13 @@ try
+             var result = Retime.Apply(timing.Current, timing.Scope, request);
+             var updated = timing.Book with { History = [.. timing.Book.History, new Step(null, request)] };
+             string approval = Hash(Encode(updated));
++            if (args[0] == "retime-expression")
++            {
++                var expression = ExpressionTiming.Read(timing.Current, result, Load<ExpressionQuery>(args[3]));
++                Print(new { timing.Revision, token = approval, pmIn = Hash(timing.Current.Bytes),
++                    pmOut = Hash(result.Updated.Bytes), expression });
++                break;
++            }
+             if (args[0] != "retime-preview")
+             {
+                 Require(approval == args[3], "stale preview");
+@@ -187,10 +195,15 @@ try
+             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
+             Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
+             break;
+-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
++        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+     }
+     return 0;
+ }
++catch (Exception) when (args is ["retime-expression", ..])
++{
++    Console.Error.WriteLine(JsonSerializer.Serialize(new { error = "invalid expression query, timing or project" }));
++    return 1;
++}
+ catch (SolveFailure ex)
+ {
+     Console.Error.WriteLine(System.Text.Encoding.UTF8.GetString(Encode(new { error = ex.Message, ex.Evidence })));
+diff --git a/Pmm/RELINK.md b/Pmm/RELINK.md
+index 1643a1a1dcb08fd025d30ef6db528075fdea2489..415e6238a6a91585058434b04d4893ecec846fe8 100644
+--- a/Pmm/RELINK.md
++++ b/Pmm/RELINK.md
+@@ -35,7 +35,7 @@ dotnet $dll @bind export scene/edited.ydlp scene/copy.pmm
+ dotnet $dll @bind inspect scene/copy.pmm 932
+ ```
+
+-- 每次调用都要显式给出前缀。支持上面的命令以及[只读组合表情检查](BLEND.md)的 `blend`、`diagnose`、`advise`、`compare`、`undo`、[变速](TIMING.md)的 `retime-preview`、`retime-compare`、`retime-apply` 和[插键](KEYS.md)的 `splice-preview`、`splice-apply`。插键请求的 `revision` 来自带前缀的 `info`，`modelSha256` 取自同一角色的 `observe` 返回值 `profile.modelSha256`。脚本、工程、请求 JSON 和 MCP 均不能自行授予读外部文件的权限。不要把含本地路径的命令行或终端历史公开。
++- 每次调用都要显式给出前缀。支持上面的命令以及[只读组合表情检查](BLEND.md)的 `blend`、`diagnose`、`advise`、`compare`、`undo`、[变速](TIMING.md)的 `retime-preview`、[表情过渡](EXPRESSION.md)的 `retime-expression`、`retime-compare`、`retime-apply` 和[插键](KEYS.md)的 `splice-preview`、`splice-apply`。插键请求的 `revision` 来自带前缀的 `info`，`modelSha256` 取自同一角色的 `observe` 返回值 `profile.modelSha256`。脚本、工程、请求 JSON 和 MCP 均不能自行授予读外部文件的权限。不要把含本地路径的命令行或终端历史公开。
+ - 只读指定 PMX 及其目录内实际引用的本地贴图。拒绝网络路径、父级跳转、重解析点及非贴图扩展名。识别 png、bmp、jpg、jpeg、tga、gif、tif、tiff、sph、spa、dds。能核对摘要不保证当前解码器可预览。建议和审片目录须直接放在工程旁。
+ - 新工程用 `:pmx/编号` 和 `:pmx/编号/贴图序号` 记录摘要。旧工程仍用原相对键，多个角色共用的资源须保持相同内容。搬迁后可重新选择相同内容的文件。模板、模型或贴图变化时停止，保留旧版。确需更换内容时请重新导入并复核。
+ - **原生 PMM 副本保留模板中的原引用**，包括原有的绝对路径。外部选择不会写进副本。独立打开时可能缺件或指向其他同名文件，请先核对原引用。在 Ydl.Pmm 中另读副本时再次传入前缀。
+diff --git a/Pmm/TIMING.md b/Pmm/TIMING.md
+index 61ddd545a1f53c7eaecac2fd5a6dfc4fa0de6f4b..304d67a3f5a4870480d75d8c8a8f1d0a488a39ed 100644
+--- a/Pmm/TIMING.md
++++ b/Pmm/TIMING.md
+@@ -1,5 +1,7 @@
+ # 调整 PMM 镜头节奏
+
++[核对表情过渡](EXPRESSION.md) 可逐整数帧检查指定权重区间、保持和重叠，含未变轨与插入帧。
++
+ 按 [构建说明](README.md#从公开源码构建) 生成 Ydl.Pmm。在仓库根目录执行以下命令，使用空闲的 timing-result 目录。[自制双人样例](../sample/timing.py) 还会生成一份逐帧烘焙的相机轨、一段固定同步脉冲、缩放前后工程和逐项预览。
+
+ ```powershell
+diff --git a/sample/timing_expression.py b/sample/timing_expression.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b313b33899af47de79d5dbd08770d7da0efdc1e
+--- /dev/null
++++ b/sample/timing_expression.py
+@@ -0,0 +1,205 @@
++"""Scalar PMM oracle and actual application readback. No render or image inputs."""
++from fractions import Fraction
++from pathlib import Path
++from struct import unpack_from, pack
++import json
++import subprocess
++import sys
++import wave
++from pmm.rig import model, bitmap
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, name = sys.argv[1:]
++root = Path(name).resolve()
++root.mkdir()
++
++
++def files():
++    return {p:p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
++
++
++def cli(*args, reject=False):
++    check = reject or "retime-expression" in args
++    if check:
++        previous = files()
++    p = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
++    if check:
++        assert previous == files()
++        assert b"private-" not in p.stdout+p.stderr
++    assert p.returncode == int(reject), (args[0],p.stderr[:300])
++    if reject:
++        assert not p.stdout and json.loads(p.stderr)["error"]
++    else:
++        assert not p.stderr
++        return json.loads(p.stdout) if p.stdout else None
++
++
++def save(label, obj):
++    path = folder/(label+".json")
++    path.write_text(json.dumps(obj),encoding="utf8")
++    return path
++
++
++def f32(value):
++    return unpack_from("<f",pack("<f",value))[0]
++
++
++def evaluate(keys, f):
++    for (left,x),(right,y) in zip(keys,keys[1:]):
++        if f <= right:
++            return f32(((right-f)*x+(f-left)*y)/(right-left))
++    return keys[-1][1]
++
++
++def prepare(timing):
++    global folder, book, raw, original, lanes, scope, cut
++    folder = root/("private-clock" if timing else "private-eyes")
++    folder.mkdir()
++    (folder/"actor.pmx").write_bytes(model(timing=timing,continuity=not timing))
++    (folder/"white.bmp").write_bytes(bitmap((255,255,255)))
++    (folder/("marker.x" if timing else "ribbon.x")).write_bytes(
++        b"xof 0303txt 0032\nMesh Bar { 3; 0;0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; }")
++    if timing:
++        with wave.open(str(folder/"cues.wav"),"wb") as audio:
++            audio.setparams((1,1,3000,0,"NONE","not compressed"))
++            audio.writeframes(bytes([128])*61000)
++    raw,book = folder/"scene.pmm",folder/"book.ydlp"
++    cli("timing-sample" if timing else "continuity-sample",raw)
++    original = raw.read_bytes()
++    cut = 449 if timing else 19
++    scope = dict(actor=7,start=0,end=601 if timing else 261,tracks=["m7/f0","m7/f1"],cuts=[cut],locks=[])
++    data = cli("import",raw,932,save("scope",scope),book)
++    lanes = {}
++    for row in data["timing"]["tracks"]:
++        if "/f" not in row["track"]:
++            continue
++        values = [(0,0.)]
++        for key in row["keys"][1:]:
++            ident,f,_,_,v = unpack_from("<iiiif",original,key["offset"])
++            assert (ident,f)==(key["objectIndex"],key["frame"])
++            values.append((f,v))
++        lanes[row["track"]] = values
++
++
++def window(a,b):
++    return dict(start=a,end=b)
++
++
++def band(i,low,high=1):
++    return dict(track=f"m7/f{i}",min=low,max=high)
++
++
++def query(label, timing, before, after, bands, basis="mapped", apply=False):
++    plan = save(label,timing)
++    spec = dict(actor=7,basis=basis,before=window(*before),after=window(*after),conditions=bands,detail=True)
++    request = save(label+"-query",spec)
++    args = ("retime-expression",book,plan,request)
++    answer = cli(*args)
++    assert answer == cli(*args)
++    preview = cli("retime-preview",book,plan)
++    assert all(answer[k]==preview[k] for k in ["revision","token","pmIn","pmOut"])
++    report = answer["expression"]
++    start,end = timing.get("start",0),timing.get("end",scope["end"])
++    speed = timing.get("speed",[end-start,timing.get("length",end-start)])
++    ratio = Fraction(speed[1],speed[0])
++    def mapped(f):
++        if f < start:
++            return f
++        if f >= end:
++            return f+int((end-start)*ratio+Fraction(1,2))-(end-start)
++        if f==cut:
++            return mapped(f+1)-1
++        return start+int((f-start)*ratio+Fraction(1,2))
++    ids = [c["track"] for c in bands]
++    for side,(lo,hi) in (("before",before),("after",after)):
++        expected = [[(f if side=="before" else mapped(f),w) for f,w in lanes[i]] for i in ids]
++        rows = report[side+"Samples"]
++        assert [r["frame"] for r in rows]==list(range(lo,hi))
++        for row in rows:
++            assert len(row["weights"])==len(ids)
++            for k,got in zip(expected,row["weights"]):
++                assert abs(evaluate(k,row["frame"])-got)<1e-6
++        hit = [r["frame"] for r in rows if all(c["min"]<=w<=c["max"] for c,w in zip(bands,r["weights"]))]
++        runs = report["together"][side]
++        assert hit==[f for r in runs for f in range(r["start"],r["end"])]
++    if apply:
++        target = folder/(label+".ydlp")
++        cli("retime-apply",book,plan,answer["token"],target)
++        for actor in (7,19):
++            tracks = [i.replace("m7/",f"m{actor}/") for i in ids]
++            watch = save(label+str(actor),dict(actor=actor,tracks=tracks,start=after[0],end=after[1],detail=True))
++            traces = cli("observe",target,watch)["traces"]
++            for i,t in enumerate(traces):
++                for s,row in zip(t["samples"],report["afterSamples"],strict=True):
++                    want = evaluate([(mapped(f),w) for f,w in lanes[tracks[i]]],s["frame"])
++                    assert abs(s["pose"]["weight"]-want)<1e-6 and s["frame"]==row["frame"]
++                    if actor==7:
++                        assert s["pose"]["weight"]==row["weights"][i]
++        restored = folder/(label+"-undo.ydlp")
++        cli("undo",target,answer["token"],restored)
++        assert restored.read_bytes()==book.read_bytes() and raw.read_bytes()==original
++    print("PASS",label,"independent scalar samples, intersection, deterministic preview and protection",flush=True)
++    return report
++
++
++prepare(False)
++eyes = [band(0,.28,.31),band(3,.4)]
++# 40.6 source frames: smile .289, wink .4. Neither neighboring integer qualifies.
++r = query("stretch",dict(speed=[1,5]),(18,50),(90,250),eyes,apply=True)
++assert not r["together"]["before"] and r["together"]["activeInserted"]==[window(203,204)]
++assert not r["together"]["gained"]
++blink = query("blink",dict(speed=[1,2]),(18,39),(36,78),[band(1,.24,.26),band(0,0,.01)])
++assert blink["together"]["activeInserted"]
++print("PASS inserted overlaps between clear endpoints for wink and blink",flush=True)
++
++prepare(True)
++smile = [band(0,.79),band(1,.49)]
++slow = dict(start=420,end=480,length=120)
++held = query("hold",slow,(419,481),(419,541),smile,apply=True)
++assert held["tracks"][0]["activity"]["before"][0]["leave"]==457
++assert held["tracks"][0]["activity"]["after"][0]["leave"]==493
++assert any(p["source"]==449 and p["error"]["cutAdjustment"]==1 for p in held["coverage"]["pairs"])
++fast = dict(start=420,end=480,speed=[250,67])
++r = query("compress",fast,(420,481),(420,437),smile,apply=True)
++assert r["coverage"]["unpaired"]==[window(478,480)]
++assert r["coverage"]["reversals"]==[dict(source=449,previousTarget=428,target=427)]
++assert [p["source"] for p in r["coverage"]["pairs"] if p["target"]==427]==[445,446,447,449]
++early = query("early",fast,(419,461),(419,461),smile,"absolute")
++assert early["together"]["onsetShift"]<0
++partial = query("partial",slow,(440,445),(440,445),smile,"absolute")
++assert partial["tracks"][0]["activity"]["before"][0]["enter"] is None
++assert partial["tracks"][0]["activity"]["before"][0]["leave"] is None
++assert partial["tracks"][0]["activity"]["onsetShift"] is None
++unchanged = query("unchanged",dict(start=451,end=480,length=58),(430,451),(430,451),smile,"absolute")
++assert unchanged["tracks"][1]["peak"]["delta"]==0 and not unchanged["together"]["gained"]
++print("PASS clipped holds, earlier absolute entry, unchanged track, cut reversal, shared and absent frames",flush=True)
++
++spec = dict(actor=7,conditions=smile,basis="absolute",before=window(419,461),after=window(419,461))
++plan = save("slow",slow)
++for bad in [dict(actor=19),dict(basis="guess"),dict(conditions=[]),dict(conditions=smile*2),
++            dict(conditions=[band(0,.8,.2)]),dict(conditions=[band(90,0)]),dict(before=window(0,0)),
++            dict(after=window(419,462)),dict(after=window(0,9000)),dict(path="private-name")]:
++    cli("retime-expression",book,plan,save("bad",spec|bad),reject=True)
++fixed = folder/"lock.ydlp"
++cli("import",raw,932,save("lock",scope|dict(locks=[dict(track="m7/f0",start=430,end=433)])),fixed)
++request = save("query",spec)
++cli("retime-expression",fixed,plan,request,reject=True)
++cli("retime-expression",book,plan,request,folder/"forbidden",reject=True)
++print("PASS invalid selection, lock and output refusal preserve files",flush=True)
++
++library = root/"private-library"
++library.mkdir()
++pmx = library/"outside.pmx"
++pmx.write_bytes(model(timing=True))
++(library/"white.bmp").write_bytes(bitmap((255,255,255)))
++a,b = [m["record"] for m in cli("assets",raw,932)["actors"]]
++bind = ["--pmx",7,a,pmx,"--pmx",19,b,pmx]
++external = folder/"external.ydlp"
++cli(*bind,"import",raw,932,save("scope",scope),external)
++cmd = ("retime-expression",external,plan,request)
++assert cli(*bind,*cmd)["expression"]==cli("retime-expression",book,plan,request)["expression"]
++cli(*cmd,reject=True)
++cli(*bind[:4],*cmd,reject=True)
++cli("--pmx",7,b,pmx,*bind[4:],*cmd,reject=True)
++print("PASS external parity and fresh explicit selection")

@@ -1,0 +1,559 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..f50e6383999d798865c4b36e495df11d4aa04c05 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -71,6 +71,8 @@ jobs:
+         run: python -B sample/retime_backend.py pmm-result/without-dxc/Ydl.Pmm.dll retime-compare-result
+       - name: Retime explicitly selected PMX actors and verify all native bytes
+         run: python -B sample/retime_pmx.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-pmx-result
++      - name: Bring selected VMD fields back to a PMM edit draft
++        run: python -B sample/motion_return.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll motion-return-result
+       - name: Check combined morphs on generated mouth and prop surfaces
+         run: python -B sample/blend.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll blend-result
+       - name: Verify PMM motion observations and model profiles
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..1a365c0ba0bd33bf7699d0384d066d51b62f61dd 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -18,6 +18,7 @@ __pycache__/
+ /retime-compare-result/
+ /retime-cut-result/
+ /retime-pmx-result/
++/motion-return-result/
+ /blend-result/
+ /observe-result/
+ /pose-intent-result/
+diff --git a/Pmm/MotionReturn.cs b/Pmm/MotionReturn.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..83ffd0d781cf65ae335cc8f417a0e685e45862ac
+--- /dev/null
++++ b/Pmm/MotionReturn.cs
+@@ -0,0 +1,121 @@
++using System.Text;
++using Yukiori.Application;
++using Yukiori.Formats;
++using static Template;
++using static Workspace;
++
++static class MotionReturn
++{
++    sealed record Pick(string Track, int Frame, string Action);
++    sealed record Request(string Revision, string SourceSha256, int Actor, string ModelSha256,
++        int Start, int End, Pick[] Take);
++    sealed record Source(string Kind, string Name, int Frame, Dictionary<string, double[]> Fields);
++
++    // The importer has checked every byte, including records outside the selection.
++    static IEnumerable<Source> Records(VmdMotion motion)
++    {
++        foreach (var k in motion.BoneKeyframes)
++        {
++            var c = k.Interpolation;
++            yield return new("bone", k.BoneName, checked((int)k.Frame), new()
++            {
++                ["x"] = [Plan.CanonicalScalar(k.Translation.X)],
++                ["curveX"] = [c[0], c[4], c[8], c[12]]
++            });
++        }
++        foreach (var k in motion.MorphKeyframes)
++            yield return new("morph", k.MorphName, checked((int)k.Frame),
++                new() { ["weight"] = [Plan.CanonicalScalar(k.Weight)] });
++        foreach (var k in motion.CameraKeyframes)
++            yield return new("camera", "camera", checked((int)k.Frame),
++                new() { ["distance"] = [Plan.CanonicalScalar(k.Distance)] });
++    }
++
++    static void CheckNames(IEnumerable<string> names)
++    {
++        var seen = new HashSet<string>(StringComparer.Ordinal);
++        foreach (string name in names.Distinct(StringComparer.Ordinal))
++            Require(seen.Add(name.Normalize(NormalizationForm.FormKC).TrimEnd()), "ambiguous name aliases");
++    }
++
++    static void CheckCamera(Template scene, Scope scope, Pick[] picks)
++    {
++        Require(scene.Tracks["camera"].Cast<PmmCameraKeyframe>()
++            .All(k => k.ParentModelIndex < 0 && k.ParentBoneIndex < 0), "parented camera");
++        var frames = picks.Select(p => p.Frame).ToHashSet();
++        foreach (int cut in CameraSafety.Cuts(scene, scope))
++            Require(frames.Contains(cut) == frames.Contains(cut + 1), $"select both cut states {cut}/{cut + 1}");
++    }
++
++    public static void Draft(string project, string source, string request, string output)
++    {
++        foreach (string path in new[] { project, source, request, output })
++            Require(AssetPathSafety.TryValidatePath(path, false, out _), "invalid local draft path");
++        SameFolder(project, source, ".vmd");
++        SameFolder(project, request, ".json");
++        SameFolder(project, output, ".json");
++        var r = Load<Request>(request);
++        var (_, scene, scope, revision) = Open(project);
++        Require(r.Revision == revision, "stale revision");
++        Require(r.Actor == scope.Actor && r.ModelSha256 == scene.ModelHashes[scope.Actor], "wrong actor or model");
++        Require(r.Start >= scope.Start && r.Start < r.End && r.End <= scope.End, "outside selection");
++        Require(r.Take.Length > 0, "empty selection");
++        var bytes = Exchange.ReadSource(source);
++        Require(r.SourceSha256 == Hash(bytes), "changed VMD");
++        var motion = Exchange.CheckedMotion(bytes);
++        var model = scene.Models[r.Actor].Model;
++        bool camera = r.Take[0].Track == "camera";
++        Require(r.Take.All(p => (p.Track == "camera") == camera), "separate camera and actor drafts");
++        Require(motion.ModelName == (camera ? "カメラ・照明" : model.Name), "wrong VMD model header");
++        if (camera) CheckCamera(scene, scope, r.Take);
++        var records = Records(motion).ToDictionary(s => (s.Kind, s.Name, s.Frame));
++        foreach (var group in records.Values.GroupBy(s => s.Kind))
++            CheckNames(group.Select(s => s.Name));
++        if (!camera)
++        {
++            CheckNames(model.Bones.Select(b => b.Name));
++            CheckNames(model.Morphs.Select(m => m.Name));
++        }
++
++        var edits = new List<Edit>();
++        var selected = new Dictionary<(Source, string), string>();
++        foreach (var pick in r.Take)
++        {
++            Require(scope.Tracks.Contains(pick.Track) && pick.Frame >= r.Start && pick.Frame < r.End,
++                "outside selection " + pick.Track);
++            string kind = camera ? "camera" : scene.Tracks[pick.Track][0] is PmmBoneKeyframe ? "bone" : "morph";
++            string name = camera ? "camera" : scene.Bound(pick.Track).PmxName;
++            if (!records.TryGetValue((kind, name, pick.Frame), out var key))
++                throw new InvalidDataException($"missing VMD {kind} {pick.Track}@{pick.Frame}");
++            if (!key.Fields.TryGetValue(pick.Action, out var values))
++                throw new InvalidDataException("unsupported VMD field " + pick.Action);
++            Require(selected.TryAdd((key, pick.Action), pick.Track), "duplicate selection");
++            edits.Add(new(pick.Track, pick.Frame, pick.Action, values));
++        }
++
++        // Reuse manual patch validation including the full interpolation neighbourhood.
++        var result = Plan.Apply(scene, scope with { Start = r.Start, End = r.End }, edits.ToArray());
++        var draft = Encode(edits);
++        var report = new
++        {
++            revision, r.Actor, r.ModelSha256, r.SourceSha256, motion.ModelName, r.Start, r.End,
++            draftSha256 = Hash(draft), changes = result.Changes,
++            records = records.Values.Select(s => new
++            {
++                s.Kind, s.Name, s.Frame,
++                adopted = s.Fields.Keys.Where(f => selected.ContainsKey((s, f)))
++                    .Select(f => new { action = f, track = selected[(s, f)] }),
++                excluded = s.Fields.Keys.Where(f => !selected.ContainsKey((s, f)))
++            }),
++            unsupported = new
++            {
++                bone = new[] { "y", "z", "rotation", "curveY", "curveZ", "curveRotation", "tail" },
++                camera = new[] { "interest", "rotation", "curves", "viewAngle", "perspective" }
++            },
++            notice = "Detached local values only. Preview the JSON patch against the intended revision before applying."
++        };
++        var receipt = Encode(report);
++        Publish(output, draft);
++        Console.OpenStandardOutput().Write(receipt);
++    }
++}
+diff --git a/Pmm/Program.cs b/Pmm/Program.cs
+index 5de8426398f7bfc9198649139da46f20349f7472..8a3425fa783e202e956b7cddad66093638dea137 100644
+--- a/Pmm/Program.cs
++++ b/Pmm/Program.cs
+@@ -12,6 +12,9 @@ try
+     var selection = ExternalPmx.Read(ref args);
+     switch (args)
+     {
++        case ["vmd-draft", var project, var motion, var draftRequest, var output]:
++            MotionReturn.Draft(project, motion, draftRequest, output);
++            break;
+         case ["import-vmd", _, _]:
+         case ["import-vmd", _, _, _]:
+             Exchange.ImportFile(args[1], args[2], args.Length == 4 ? args[3] : null);
+@@ -187,7 +190,7 @@ try
+             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
+             Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
+             break;
+-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
++        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | vmd-draft project source.vmd request.json new.json | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+     }
+     return 0;
+ }
+diff --git a/Pmm/README.md b/Pmm/README.md
+index 4b86811ed3cc7d048a9c01304d4a76de54c774aa..3cf9cbee913d9e53eed8efb81a3393586634011c 100644
+--- a/Pmm/README.md
++++ b/Pmm/README.md
+@@ -6,6 +6,8 @@
+
+ Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可[逐角色指定外部 PMX](RELINK.md)。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
+
++[从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 可预览并采用选定内部键的局部值。
++
+ 同一程序集还提供 [VMD 交换命令](../VMD.md)。VMD 导入生成 YDLP1，使用根目录 Ydl 命令编辑。PMM 的 import 和 export 仍然只读原模板、直接回写新副本。
+
+ [组合表情检查](BLEND.md) 在同一姿态下比较单项与叠加位移，定位新增交线和退化面。
+diff --git a/Pmm/VmdImport.cs b/Pmm/VmdImport.cs
+index a6d09ba9333d3c1cdaa4d84717303031ae0a275a..ad2ee72a8b38b72df467732e81c2e81305babec7 100644
+--- a/Pmm/VmdImport.cs
++++ b/Pmm/VmdImport.cs
+@@ -27,12 +27,18 @@ static class Exchange
+         WriteIndented = true
+     };
+
+-    public static void ImportFile(string source, string target, string? policy)
++    internal static byte[] ReadSource(string source)
+     {
+         using var input = Package.Input(source);
+         Require(input.Length <= Package.MetadataLimit, "exchange input exceeds 4 MiB");
+         var original = new byte[input.Length];
+         input.ReadExactly(original);
++        return original;
++    }
++
++    public static void ImportFile(string source, string target, string? policy)
++    {
++        var original = ReadSource(source);
+         JsonElement locks = policy == null ? NoLocks
+             : Workspace.Load<JsonElement>(policy);
+         var data = Import(original, locks);
+@@ -79,10 +85,18 @@ static class Exchange
+         });
+     }
+
+-    static byte[] Import(byte[] bytes, JsonElement locks)
++    internal static VmdMotion CheckedMotion(byte[] bytes)
++    {
++        Import(bytes, NoLocks, out var motion);
++        return motion;
++    }
++
++    static byte[] Import(byte[] bytes, JsonElement locks) => Import(bytes, locks, out _);
++
++    static byte[] Import(byte[] bytes, JsonElement locks, out VmdMotion motion)
+     {
+         Require(bytes.AsSpan().StartsWith("Vocaloid Motion Data 0002"u8), "only VMD 0002 is supported");
+-        var motion = VmdReader.Read(new MemoryStream(bytes));
++        motion = VmdReader.Read(new MemoryStream(bytes));
+         Require(motion.BoneKeyframes.Count + motion.MorphKeyframes.Count + motion.CameraKeyframes.Count
+             <= Package.MetadataLimit / 100, "too many records for the YDL size budget");
+         Require(motion.LightKeyframes.Count + motion.SelfShadowKeyframes.Count + motion.IkKeyframes.Count == 0,
+diff --git a/VMD.md b/VMD.md
+index 9c74882da901c3b8113b06fd46d364077edf1b5e..993bffc8709fec23dbc9a3c9aa1e43b5643572d7 100644
+--- a/VMD.md
++++ b/VMD.md
+@@ -1,6 +1,6 @@
+ # 用 VMD 交换动作与镜头
+
+-用 Ydl.Pmm 读写 VMD 0002，用 Ydl 编辑导入的 YDLP1 单包。若已有 PMM，按 [模板流程](Pmm/README.md) 保留原始工程和依赖。交换命令不接受 YDL-PMM/1 外部模板工程，也不改变 PMM 的导入导出方式。
++用 Ydl.Pmm 读写 VMD 0002，用 Ydl 编辑导入的 YDLP1 单包。若已有 PMM，按 [模板流程](Pmm/README.md) 保留原始工程和依赖。`import-vmd` 和 `export-vmd` 面向独立单包。要采用部分局部值，见[从 VMD 提取普通 PMM 补丁](#从-vmd-提取普通-pmm-补丁)。
+
+ ## 复验
+
+@@ -58,3 +58,59 @@ dotnet $io export-vmd vmd-result/guarded.ydlp vmd-result/motion-only.vmd --motio
+ - 采用 MMD 左手坐标，Y 向上。骨骼为模型单位位移与局部 xyzw 四元数，表情为标量权重，镜头为目标、欧拉弧度、有符号距离、1 至 179 度整数视角和透视标志。存储使用有限 float32，导出时按最短往返十进制核对。零四元数拒绝。非零四元数在未编辑时原样保留，旋转指令会归一化目标键。
+ - YDLP1 场景 v2 的 curves 统一为各通道 [x1,y1,x2,y2]，控制点 0 至 127。骨骼前 16 字节按四通道交织，余下 48 字节用 tail 原样保存。镜头六通道各按 x1、x2、y1、y2 保存。表情无曲线。导入后可查看控制点，当前编辑指令不直接改写曲线。
+ - 帧号范围 [0,2147483647)。VMD 与场景 JSON 各限 4 MiB，合计最多 41943 条动作和镜头记录。拒绝空文件、非空灯光、自阴影、IK 或显隐段，以及多角色、solve 或 keep 烘焙。输出写新文件，发布前再次解码并校验。未验证其他创作软件的实际播放。
++
++## 从 VMD 提取普通 PMM 补丁
++
++`vmd-draft` 从一份 VMD 0002 的指定记录取值，为已重开的 YDL-PMM/1 工程生成一份新的普通 JSON 补丁。适合把修改过的手臂局部 X、X 曲线、表情权重或独立镜头距离带回原模板。工程必须能用本地相对依赖重开。命令不接受 `--pmx`，不解析 VMD 里的路径，也不会从同名角色中选择目标。源 VMD、请求和新草稿放在工程同一目录。
++
++先构建 Ydl.Pmm。下面用[自制样例](sample/motion_return.py)生成同名双角色、工程和请求，再用新文件名手动走一遍确认流程。测试目录须未占用。
++
++```powershell
++$io = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
++$d = 'motion-return-result'
++python -B sample/motion_return.py $io $d
++$project = "$d/base.ydlp"
++$patch = "$d/reviewed.json"
++dotnet $io info $project
++dotnet $io vmd-draft $project "$d/local.vmd" "$d/actor-request.json" $patch
++Get-Content -Encoding UTF8 $patch
++$preview = dotnet $io preview $project $patch | ConvertFrom-Json
++$preview.changes | ConvertTo-Json -Depth 5
++dotnet $io compare $project $patch $preview.token "$d/manual-review" 25,27,30,34,40
++```
++
++打开生成的 `manual-review/index.html` 对照。确认差异、目标和影响帧后才执行以下命令。
++
++```powershell
++$next = "$d/reviewed.ydlp"
++dotnet $io apply $project $patch $preview.token $next
++$check = dotnet $io info $next | ConvertFrom-Json
++dotnet $io export $next "$d/reviewed.pmm"
++dotnet $io undo $next $check.revision "$d/restored.ydlp"
++```
++
++### 请求与核对
++
++在 `info` 里取当前 `revision`、`scope.actor` 和对应 PMX 的依赖摘要。也可用 `Get-FileHash -Algorithm SHA256` 核对模型和 VMD 原件。所有摘要均用大写十六进制。轨道 ID 和内部键见 `diagnose`。示例请求如下，替换其中三处摘要。
++
++```json
++{
++  "revision": "当前工程修订",
++  "sourceSha256": "VMD 文件摘要",
++  "actor": 7,
++  "modelSha256": "角色 7 的 PMX 摘要",
++  "start": 0,
++  "end": 76,
++  "take": [
++    {"track":"m7/b1","frame":30,"action":"x"},
++    {"track":"m7/b1","frame":30,"action":"curveX"},
++    {"track":"m7/f0","frame":34,"action":"weight"}
++  ]
++}
++```
++
++- 只接受现有内部键。帧窗左闭右开，须在授权选区内，覆盖整个插值影响区间并避开手工锁。一次选择中的缺键、冲突、重复、原值未变或不可表示字段都会阻止整份草稿发布。
++- 角色 VMD 头须精确匹配目标 PMX 模型名。按稳定轨道对应的 PMX 名称、种类和帧号精确匹配。严格检查整份 VMD 的 CP932 和字节往返，同类不同名称在兼容归一化并去尾空白后重合则拒绝。保留原拼写和尾空格。VMD 不含可靠的角色身份，请手动核对来源。
++- 局部 X 原符号、原单位，`curveX` 使用该键的入段控制点 x1、y1、x2、y2。表情 `weight` 范围 0 到 1。只采用指定通道，不烘焙世界运动，不迁移骨骼旋转、物理或 IK。
++- 镜头单独生成草稿，头名须为 `カメラ・照明`，目标轨道不得有父级。沿用工程的角色与模型校验。取 `camera` 的 `distance` 有符号值。相邻帧切镜必须同时选取前后两态，示例见 `camera-request.json` 与 `shot.vmd`，对应完成角色修改后的 `actor.ydlp`。
++- 回执的 `records` 列出采纳字段、目标及排除字段，`unsupported` 列出不转入的通道，`changes` 列出前后值、偏移及影响区间。只有所选值写进草稿。草稿脱离来源后可以手改。普通预览令牌绑定当前工程和补丁，后续应用不会重读 VMD 或原请求。来源或映射变化时重新生成，工程或补丁变化时重新预览。保留母版与回执以便复核。
+diff --git a/sample/motion_return.py b/sample/motion_return.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..561361e851ec9ebaf942c9c9d563525c7bb210e4
+--- /dev/null
++++ b/sample/motion_return.py
+@@ -0,0 +1,248 @@
++"""Independent VMD records, edited PMM bytes and playback checks on two authored twins."""
++from hashlib import sha256
++import json
++from pathlib import Path
++from struct import pack, pack_into
++import subprocess
++import sys
++from pmm.rig import bitmap, model
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, out = sys.argv[1], Path(sys.argv[2]).resolve()
++out.mkdir()
++template, book = out / "twins.pmm", out / "base.ydlp"
++arm, face = "m7/b1", "m7/f0"
++curve = [16, 95, 66, 119]
++
++
++def cli(*args, error=None):
++    if error:
++        before = snapshot()
++    p = subprocess.run(["dotnet", dll, *map(str, args)], capture_output=True)
++    if error:
++        assert p.returncode == 1 and error in json.loads(p.stderr)["error"], (args, p.stderr)
++        assert before == snapshot()
++    else:
++        assert p.returncode == 0, (args, p.stderr)
++        return json.loads(p.stdout) if p.stdout else None
++
++
++def digest(path):
++    return sha256(path.read_bytes()).hexdigest().upper()
++
++
++def snapshot():
++    return {f.relative_to(out): digest(f) for f in out.rglob("*") if f.is_file()}
++
++
++def save(name, data):
++    path = out / (name + ".json")
++    path.write_text(json.dumps(data), encoding="utf-8")
++    return path
++
++
++def ok(label):
++    print("PASS", label, flush=True)
++
++
++def fixed(name, width=15):
++    return name.encode("cp932").ljust(width, b"\0")
++
++
++def vmd(header, bones=(), morphs=(), cameras=()):
++    sections = [bones, morphs, cameras, [], [], []]
++    return fixed("Vocaloid Motion Data 0002", 30) + fixed(header, 20) + b"".join(
++        pack("<I", len(records)) + b"".join(records) for records in sections)
++
++
++def bone(name="右腕", frame=30, x=-1.25, controls=curve):
++    c = bytearray(64)
++    c[:16:4] = bytes(controls)
++    return fixed(name) + pack("<I7f", frame, x, 81, -5, 0, 0, 0, 1) + c
++
++
++def morph(weight=.375):
++    return fixed("笑い") + pack("<If", 34, weight)
++
++
++def shot(frame, distance):
++    return pack("<I7f", frame, distance, 9, 8, 7, .1, .2, .3) + bytes(24) + pack("<IB", 45, 0)
++
++
++def pick(track, frame, action):
++    return dict(track=track, frame=frame, action=action)
++
++
++cli("sample", template)
++raw = template.read_bytes()
++pmx = out / "actor.pmx"
++pmx.write_bytes(model())
++(out / "white.bmp").write_bytes(bitmap((255, 255, 255)))
++(out / "marker.x").write_text("xof 0303txt 0032", encoding="ascii")
++scope = dict(actor=7, start=0, end=76, tracks=[arm, face, "camera"], locks=[], cuts=[19])
++cli("import", template, 932, save("scope", scope), book)
++revision = cli("info", book)["revision"]
++actor = out / "local.vmd"
++actor.write_bytes(vmd("Twin", [bone(), bone(frame=40)], [morph()]))
++camera = out / "shot.vmd"
++camera.write_bytes(vmd("カメラ・照明", cameras=[shot(19, -31), shot(20, -22)]))
++take = [pick(arm, 30, "x"), pick(arm, 30, "curveX"), pick(face, 34, "weight")]
++cuts = [pick("camera", f, "distance") for f in [19, 20]]
++
++
++def request(src, fields, rev=revision):
++    return dict(revision=rev, sourceSha256=digest(src), actor=7, modelSha256=digest(pmx),
++                start=0, end=76, take=fields)
++
++
++def draft(name, project, src, fields, rev):
++    path = out / (name + ".json")
++    req = save(name + "-request", request(src, fields, rev))
++    before = snapshot()
++    report = cli("vmd-draft", project, src, req, path)
++    assert snapshot() == before | {path.relative_to(out): report["draftSha256"]}
++    assert report["sourceSha256"] == digest(src) and report["revision"] == rev
++    save(name + "-report", report)
++    preview = cli("preview", project, path)
++    assert report["changes"] == preview["changes"]
++    return path, report, preview["token"]
++
++
++patch, report, token = draft("actor", book, actor, take, revision)
++assert json.loads(patch.read_bytes()) == [dict(p, values=v) for p, v in zip(take, [[-1.25], curve, [.375]])]
++assert [c["impact"] for c in report["changes"]] == [[26, 35], [26, 35], [25, 44]]
++assert report["records"][0]["adopted"] == [dict(action=f, track=arm) for f in ("x", "curveX")]
++assert report["records"][1]["excluded"] == ["x", "curveX"] and "rotation" in report["unsupported"]["bone"]
++ok("explicit local fields, excluded records and identical manual preview")
++
++review = out / "review"
++cli("compare", book, patch, token, review, "25,27,30,34,40")
++world = json.loads((review / "world.json").read_bytes())
++rows = {r["f"]: r for r in json.loads((review / "compare.json").read_bytes())}
++
++
++def xdelta(frame):
++    r = next(t for t in world if t["track"] == arm and t["f"] == frame)
++    return r["positionB"][0] - r["positionA"][0]
++
++
++def bez(t, a, b):
++    return 3 * (1-t) * t * ((1-t)*a + t*b) / 127 + t**3
++
++
++lo, hi = 0., 1.
++for _ in range(50):
++    mid = (lo + hi)/2
++    if bez(mid, curve[0], curve[2]) < .4:
++        lo = mid
++    else:
++        hi = mid
++assert abs(xdelta(30) + 1.25) < 1e-6 and abs(xdelta(27) + 1.25 * bez(mid, curve[1], curve[3])) < 1e-4
++assert all(t["equal"] for t in world if t["track"].startswith("m19/"))
++for f in (27, 30, 34):
++    m = next(item for item in rows[f]["morphs"] if item["actor"] == 7)
++    assert abs(m["right"]["0"] - (f-24)*.0375) < 1e-6
++ok("independent Bezier X, linear weight, key and intermediate playback, other twin unchanged")
++
++edited = out / "actor.ydlp"
++cli("apply", book, patch, token, edited)
++r2 = cli("info", edited)["revision"]
++cam, report, approval = draft("camera", edited, camera, cuts, r2)
++assert [c["after"] for c in report["changes"]] == [[-31], [-22]]
++cli("compare", edited, cam, approval, out / "cut", "19,20,36")
++views = json.loads((out / "cut/compare.json").read_bytes())
++assert [r["b"] for r in views[:2]] == [-31, -22] and abs(views[2]["b"] + 19.5) < 1e-5
++both = out / "both.ydlp"
++cli("apply", edited, cam, approval, both)
++native = out / "native.pmm"
++cli("export", both, native)
++expected = bytearray(raw)
++bone_key = raw.index(pack("<4i", 12, 30, 11, 13))
++expected[bone_key+16:bone_key+20] = bytes(curve)
++pack_into("<f", expected, bone_key+32, -1.25)
++pack_into("<f", expected, raw.index(pack("<4i", 52, 34, 51, 53))+16, .375)
++for anchor, distance in [((2, 19, 0, 5, -26), -31), ((5, 20, 2, 8, -18), -22)]:
++    pack_into("<f", expected, raw.index(pack("<4if", *anchor))+16, distance)
++assert native.read_bytes() == expected and raw.endswith(b"YDL!")
++cli("import", native, 932, out / "scope.json", out / "reopen.ydlp")
++ok("both hard cut states, signed distance, exact native PMM bytes and reimport")
++
++for current, prior in [(both, edited), (edited, book)]:
++    restored = out / ("undo-" + current.name)
++    cli("undo", current, cli("info", current)["revision"], restored)
++    assert restored.read_bytes() == prior.read_bytes()
++ok("undo restores both project revisions byte for byte")
++
++
++def reject(error, src=actor, fields=take, project=book, **changes):
++    req = request(src, fields) | changes
++    cli("vmd-draft", project, src, save("rejected", req), out / "blocked.json", error=error)
++
++
++reject("stale revision", project=edited)
++reject("changed VMD", sourceSha256=digest(camera))
++reject("wrong actor", actor=19)
++reject("wrong actor", modelSha256="0"*64)
++reject("outside selection", fields=[pick("m19/b1", 30, "x")])
++reject("outside selection", start=31)
++reject("interpolation outside selection", start=26)
++reject("duplicate selection", fields=take+take[:1])
++reject("missing VMD", fields=[pick(arm, 31, "x")])
++reject("unsupported VMD", fields=take+[pick(arm, 30, "rotation")])
++reject("both cut states", camera, cuts[:1])
++reject("separate camera", fields=take+cuts)
++ok("stale, wrong actor, unsupported field, duplicate selection, frame window and partial cut reject atomically")
++
++locked = out / "locked.ydlp"
++policy = dict(scope, locks=[dict(track=arm, start=26, end=27)])
++cli("import", template, 932, save("locked", policy), locked)
++reject("manual lock", project=locked, revision=cli("info", locked)["revision"])
++invalid = out / "invalid.vmd"
++for data, err in [
++    (vmd("Other", [bone()]), "model header"),
++    (vmd("Twin", [bone(), bone()]), "duplicate"),
++    (vmd("Twin", [bone(), bone("右腕 ")]), "aliases"),
++    (vmd("Twin", [bone("右腕 ")]), "missing VMD"),
++    (vmd("Twin", [bone(frame=31)]), "interior key"),
++    (vmd("Twin", [bone(controls=[108, 0, 12, 120])]), "invalid curve"),
++    (vmd("Twin", [bone(controls=[200, 0, 90, 120])]), "control points"),
++    (vmd("Twin", [bone(x=float("inf"))]), "finite"),
++    (vmd("Twin", [bone()], [morph(1.5)]), "weight range"),
++    (actor.read_bytes().replace(fixed("右腕"), b"\x81" + bytes(14), 1), "CP932"),
++    (actor.read_bytes().replace(b"0002", b"0001", 1), "0002"),
++]:
++    invalid.write_bytes(data)
++    fields = take if err == "weight range" else [pick(arm, 31 if err == "interior key" else 30,
++                                                        "curveX" if err == "invalid curve" else "x")]
++    reject(err, invalid, fields)
++parented = bytearray(raw)
++offset = raw.index(pack("<4if", 2, 19, 0, 5, -26))
++pack_into("<ii", parented, offset+44, 7, 0)
++parent = out / "parent.pmm"
++parent.write_bytes(parented)
++parent_book = out / "parent.ydlp"
++cli("import", parent, 932, out / "scope.json", parent_book)
++reject("parented camera", camera, cuts, parent_book, revision=cli("info", parent_book)["revision"])
++ok("neighbour lock, wrong header, missing destination, CP932, duplicates, aliases, bad curves and numeric range")
++
++cli("vmd-draft", book, actor, out / "actor-request.json", patch, error="destination exists")
++cli("apply", book, patch, token, edited, error="destination exists")
++cli("apply", book, cam, approval, out / "blocked.ydlp", error="stale preview")
++cli("apply", book, patch, approval, out / "blocked.ydlp", error="stale preview")
++changed = json.loads(patch.read_bytes())
++changed[0]["values"] = [1.5]
++cli("apply", book, save("different", changed), token, out / "blocked.ydlp", error="stale preview")
++cli("vmd-draft", book, actor, out / "actor-request.json", out / "blocked.ydlp", error="template directory")
++cli("vmd-draft", book, actor, out / "actor-request.json", str(template) + ":blocked.json",
++    error="invalid local draft path")
++cli("--pmx", 7, "denied", pmx, "vmd-draft", book, actor, out / "actor-request.json", out / "blocked.json",
++    error="external PMX not supported")
++sub = out / "sub"
++sub.mkdir()
++(sub / "other.vmd").write_bytes(actor.read_bytes())
++reject("template directory", sub / "other.vmd")
++assert raw == template.read_bytes() and not list(out.rglob("*.tmp"))
++assert actor.read_bytes() == vmd("Twin", [bone(), bone(frame=40)], [morph()])
++assert camera.read_bytes() == vmd("カメラ・照明", cameras=[shot(19, -31), shot(20, -22)])
++ok("no overwrites, stale manual approvals, no paths supplied by motion and no partial files")

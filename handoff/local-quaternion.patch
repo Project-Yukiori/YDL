@@ -1,0 +1,406 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..379658189d282285a5766b4278fd44d5a5ae1516 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -105,5 +105,7 @@ jobs:
+         run: python -B sample/relink.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll relink-result
+       - name: Check local MCP stdio, scoped feedback and explicitly approved copy
+         run: python -B sample/bridge.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result bridge-result
++      - name: Check explicit native local quaternion edits and parent-child playback
++        run: python -B sample/local_quaternion.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll quaternion-result
+       - name: Check native PMM sparse insert, delete, resampling and replay
+         run: python -B sample/keys.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll keys-result
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..6778e25cc4c5985880acf5ccd63988098dc648b1 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -34,6 +34,7 @@ __pycache__/
+ /layers-result/
+ /feedback-result/
+ /bridge-result/
++/quaternion-result/
+ /keys-result/
+ /relink-result/
+ /capacity-result/
+diff --git a/Pmm/LOCAL_ROTATION.md b/Pmm/LOCAL_ROTATION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..5dc3d2ebd014586e295e3406fcd16c4da511864d
+--- /dev/null
++++ b/Pmm/LOCAL_ROTATION.md
+@@ -0,0 +1,22 @@
++# 替换已有键的局部旋转
++
++在 PMM 0002 工程中，对已选角色的普通可控骨骼，用 `localQuaternion` 指定一个绝对局部姿态。支持从复合旋转改到另一复合旋转。它不会求解目标、叠加角度、转换轴系、增删键或修改插值曲线。
++
++以下补丁把角色 7 的 PMM 骨骼槽 1 在第 30 帧的旋转设为原生 **X、Y、Z、W** 四元数。使用父骨骼空间和 PMM 原有坐标约定。不要传世界旋转、欧拉角或 W 在前的数据。
++
++```json
++[{"track":"m7/b1","frame":30,"action":"localQuaternion","values":[0.5,-0.5,-0.5,0.5]}]
++```
++
++1. 用 `info` 和 `observe` 核对当前修订、轨道、父子关系及邻帧姿态。把上面的数组保存为 `edit.json`，按工程调整轨道和帧。
++2. 执行 `preview take.ydlp edit.json`。检查 `changes` 中的原生 `before`、实际写入的 `after`、键偏移和半开区间 `impact`。例如相邻键在 25 和 35 帧，影响为 [26,35)。若同时移动邻键，按移动前后区间并集保护。锁定的是原生轨道，父骨骼的改变仍会传到子骨骼的世界姿态。
++3. 使用本次预览的令牌执行 `apply take.ydlp edit.json TOKEN next.ydlp`。对新工程用 `observe` 复查局部旋转和子骨骼世界位置，按需 `export next.ydlp copy.pmm`。撤销使用 `undo next.ydlp REVISION prior.ydlp`，修订从新工程的 `info` 读取。使用[外部 PMX](RELINK.md) 时每条命令均须重新给出相应前缀。
++
++## 写入边界
++
++- 只改已存在的内部键，选择区内必须覆盖两侧插值影响，避开手工锁。每键只能指定一次旋转，包括与 `turnZ`、`hingeX/Y/Z` 的组合。
++- 四个有限值转为 float32 后，长度平方与 1 的差须小于 0.000001。计算时归一化，选择与原键同半球的符号。反号等价，归一化后分量欧氏距离不超过 0.000001 的请求拒绝写入。不同补丁的令牌不可互换。
++- 目标 W、原键与目标的点积、受影响邻键间改前和改后的点积，绝对值均须大于 0.00001。相邻键点积不得跨零。接近半转或会改变最短插值弧的请求需重新设计姿态。整批按最终相邻值复核。
++- 不支持启用物理的工程、不可控或不能旋转的骨骼、固定轴、自定义局部轴、IK 控制器及其目标和链节、附加变换、物理后变形、外部亲骨骼标志和受骨骼变形影响的目标。单轴或带关节范围的求解请沿用相应专用入口。普通补丁不会推测人体活动范围。
++
++自制双角色例见 [local_quaternion.py](../sample/local_quaternion.py)。在仓库根目录执行 `python -B sample/local_quaternion.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll quaternion-result`，使用新的输出目录。
+diff --git a/Pmm/LocalRotation.cs b/Pmm/LocalRotation.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b21b9fbef1eb3fe1c2062bee666373fb70a610c9
+--- /dev/null
++++ b/Pmm/LocalRotation.cs
+@@ -0,0 +1,53 @@
++using System.Numerics;
++using Yukiori.Formats;
++using static Template;
++
++static class LocalRotation
++{
++    const float HalfTurnDot = 1e-5f;
++
++    public static float[] Components(Quaternion q) => [q.X, q.Y, q.Z, q.W];
++
++    static Quaternion Unit(Quaternion q)
++    {
++        Require(MathF.Abs(q.LengthSquared() - 1) < 1e-6f, "expected finite unit quaternion XYZW");
++        return Quaternion.Normalize(q);
++    }
++
++    public static Quaternion Target(Template scene, int actor, string track, Quaternion current, double[] values)
++    {
++        var model = scene.Models[actor].Model;
++        int index = scene.Bound(track).PmxIndex;
++        var bone = model.Bones[index];
++        const PmxBoneFlags required = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl;
++        const PmxBoneFlags unsupported = PmxBoneFlags.FixedAxis | PmxBoneFlags.LocalAxis | PmxBoneFlags.Ik |
++            PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate | PmxBoneFlags.DeformAfterPhysics |
++            PmxBoneFlags.DeformOuterParent;
++        Require((bone.Flags & required) == required && (bone.Flags & unsupported) == 0 &&
++            scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported local rotation controls " + track);
++        Require(!model.Bones.Any(b => b.IkLinks.Any(link => link.BoneIndex == index) ||
++            (b.Flags.HasFlag(PmxBoneFlags.Ik) && b.IkTargetBoneIndex == index)), "IK controlled bone " + track);
++        Require(!model.Morphs.Any(m => m.BoneOffsets.Any(b => b.BoneIndex == index)), "bone morph " + track);
++
++        var original = Unit(current);
++        var next = Unit(new((float)values[0], (float)values[1], (float)values[2], (float)values[3]));
++        float dot = Quaternion.Dot(original, next);
++        Require(MathF.Abs(dot) > HalfTurnDot && MathF.Abs(next.W) > HalfTurnDot, "ambiguous half turn");
++        if (dot < 0) next = -next;
++        Require((next - original).LengthSquared() > 1e-12f, "unchanged rotation");
++        return next;
++    }
++
++    // Offsets survive in-place edits. Check both ends after all neighbouring edits, independent of order.
++    public static void CheckArcs(PmmModel actor, List<(PmmBoneKeyframe Left, PmmBoneKeyframe Right)> arcs)
++    {
++        var final = actor.InitialBoneKeyframes.Concat(actor.BoneKeyframes).ToDictionary(k => k.Offset, k => k.Rotation);
++        foreach (var (left, right) in arcs)
++        {
++            float before = Quaternion.Dot(Unit(left.Rotation), Unit(right.Rotation));
++            float after = Quaternion.Dot(Unit(final[left.Offset]), Unit(final[right.Offset]));
++            Require(MathF.Abs(before) > HalfTurnDot && MathF.Abs(after) > HalfTurnDot &&
++                MathF.Sign(before) == MathF.Sign(after), "ambiguous rotation arc");
++        }
++    }
++}
+diff --git a/Pmm/Plan.cs b/Pmm/Plan.cs
+index 80cd34a109c7e322e191922686ef58d48a0fb810..347d155d52cee5954a1b21b22295df702f943ac0 100644
+--- a/Pmm/Plan.cs
++++ b/Pmm/Plan.cs
+@@ -130,7 +130,7 @@ static class Plan
+     }
+
+     internal static string Channel(string action) =>
+-        action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" ? "turnZ" : action;
++        action is "turnZ" or "hingeX" or "hingeY" or "hingeZ" or "localQuaternion" ? "turnZ" : action;
+
+     internal static bool IsCurve(string action) => action is "curveX" or "easeDistance" or "easeX" or "easeY" or "easeZ";
+
+@@ -181,6 +181,7 @@ static class Plan
+         Require(edits.Length > 0, "empty plan");
+         var result = t.Bytes.ToArray();
+         var report = new List<object>();
++        var arcs = new List<(PmmBoneKeyframe Left, PmmBoneKeyframe Right)>();
+         var seen = new HashSet<(string, int, string)>();
+         // A group delay is simultaneous. Audit both neighbourhoods, without transient collisions.
+         var destinations = new Dictionary<(string, int), int>();
+@@ -214,13 +215,21 @@ static class Plan
+             foreach (var g in scope.Locks)
+                 Require(g.Track != e.Track || start >= g.End || end <= g.Start && key.Frame<g.Start, "manual lock " + g.Track + " affected by frame " + e.Frame);
+             var v = e.Values;
+-            Require(v.Length == (IsCurve(e.Action) ? 4 : 1), "invalid arity");
++            Require(v.Length == (IsCurve(e.Action) || e.Action == "localQuaternion" ? 4 : 1), "invalid arity");
+             int offset = checked((int)key.Offset);
+             byte[] bytes;
+             object before;
++            object after = v;
+             // Additional PMM 0002 records have a 16-byte linked-key header.
+             switch (key, e.Action)
+             {
++                case (PmmBoneKeyframe b, "localQuaternion"):
++                    var target = LocalRotation.Target(t, scope.Actor, e.Track, b.Rotation, v);
++                    arcs.Add(((PmmBoneKeyframe)keys[i - 1], b));
++                    arcs.Add((b, (PmmBoneKeyframe)keys[i + 1]));
++                    before = LocalRotation.Components(b.Rotation);
++                    after = LocalRotation.Components(target);
++                    offset += 44; bytes = Director.Bytes(target); break;
+                 case (PmmBoneKeyframe b, "hingeX" or "hingeY" or "hingeZ"):
+                     var hinge = Hinge.Axis(t, e.Track, e.Action[^1].ToString());
+                     before = Hinge.Angle(b.Rotation, hinge);
+@@ -254,9 +263,10 @@ static class Plan
+             }
+             Require(!bytes.AsSpan().SequenceEqual(result.AsSpan(offset, bytes.Length)), "unchanged edit");
+             bytes.CopyTo(result, offset);
+-            report.Add(new { e.Track, e.Frame, targetFrame = To(e.Track, e.Frame), e.Action, key.ObjectIndex, before, after = v, impact = new[] { start, end }, offset });
++            report.Add(new { e.Track, e.Frame, targetFrame = To(e.Track, e.Frame), e.Action, key.ObjectIndex, before, after, impact = new[] { start, end }, offset });
+         }
+         var updated = Parse(result, t.Doc.AnsiCodePage);
++        if (arcs.Count > 0) LocalRotation.CheckArcs(updated.Models.Single(m => m.Index == scope.Actor), arcs);
+         foreach (var m in updated.Models)
+             Yukiori.Application.PmmMotionAdapter.ResolveTracks(m.InitialMorphKeyframes, m.MorphKeyframes, m.MorphNames.Count, "morph");
+         return (result, report);
+diff --git a/Pmm/README.md b/Pmm/README.md
+index 4b86811ed3cc7d048a9c01304d4a76de54c774aa..242c4404df5aca819f2d4d123492725cca2cad81 100644
+--- a/Pmm/README.md
++++ b/Pmm/README.md
+@@ -1,5 +1,7 @@
+ # 用已有 PMM 调整一段表演
+
++[局部四元数精修](LOCAL_ROTATION.md) 可用普通补丁替换自由骨骼内部键的完整局部旋转。
++
+ [原生稀疏键编辑](KEYS.md) 支持插入骨骼或表情键、删除末键、按误差预算重采样。
+
+ [本地 stdio MCP](MCP.md) 提供选区只读、内存草稿和确认另存。
+diff --git a/sample/local_quaternion.py b/sample/local_quaternion.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2698c5b18c57fef063de3195a90d6fa4f55307e3
+--- /dev/null
++++ b/sample/local_quaternion.py
+@@ -0,0 +1,221 @@
++"""Local PMM 0002 rotation, independent byte, interpolation and FK oracles."""
++import json
++import math
++from pathlib import Path
++from struct import pack, pack_into, unpack_from
++import subprocess
++import sys
++from pmm.rig import bitmap, model, text
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, out = sys.argv[1], Path(sys.argv[2]).resolve()
++out.mkdir()
++lib = out/"library"
++lib.mkdir()
++pmx = lib/"actor.pmx"
++pmx.write_bytes(model())
++(lib/"white.bmp").write_bytes(bitmap((255, 255, 255)))
++(out/"marker.x").write_text("xof 0303txt 0032\nMesh Marker { 3; 0;0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; }\n", "ascii")
++bind = []
++
++
++def cli(*args, error=None, selected=True):
++    prefix = bind if selected else []
++    if error:
++        before = {p:p.read_bytes() for p in out.rglob("*") if p.is_file()}
++    p = subprocess.run(["dotnet", dll, *map(str, [*prefix, *args])], capture_output=True)
++    if error:
++        assert p.returncode == 1 and error in json.loads(p.stderr)["error"], (args, p.stderr[:300])
++        assert before == {p:p.read_bytes() for p in out.rglob("*") if p.is_file()}
++    else:
++        assert p.returncode == 0, (args, p.stderr[:300])
++        return json.loads(p.stdout) if p.stdout else None
++
++
++def save(name, value):
++    path = out/(name+".json")
++    path.write_text(json.dumps(value), "utf-8")
++    return path
++
++
++def mul(a, b):
++    x,y,z,w = a
++    i,j,k,r = b
++    return (w*i+x*r+y*k-z*j, w*j-x*k+y*r+z*i, w*k+x*j-y*i+z*r, w*r-x*i-y*j-z*k)
++
++
++def rotate(q, xyz):
++    return mul(mul(q, (*xyz, 0)), (-q[0],-q[1],-q[2],q[3]))[:3]
++
++
++def slerp(a, b, t):
++    angle = math.acos(sum(x*y for x,y in zip(a,b)))
++    return [(math.sin((1-t)*angle)*x + math.sin(t*angle)*y)/math.sin(angle) for x,y in zip(a,b)]
++
++
++def close(actual, expected):
++    assert math.dist(actual, expected) < 2e-5, (actual, expected)
++
++
++def orientation(actual, expected):
++    if sum(x*y for x,y in zip(actual, expected)) < 0:
++        expected = [-x for x in expected]
++    close(actual, expected)
++
++
++source = out/"scene.pmm"
++cli("sample", source)
++raw = bytearray(source.read_bytes())
++# First actor, six 58-byte initial keys followed by count and 62-byte extra keys.
++first = raw.index(pack("<4i",10,20,1,11))
++assert unpack_from("<i",raw,first-4)[0] == 23
++root = first-4-6*58
++assert unpack_from("<3i",raw,root) == (0,0,0)
++parent = (math.sin(math.pi/12),0,0,math.cos(math.pi/12))
++pack_into("<4f",raw,root+40,*parent)
++offset = first+2*62+44
++assert unpack_from("<4i",raw,offset-44) == (12,30,11,13)
++old = [.5,.5,-.5,.5]
++goal = [.5,-.5,-.5,.5]
++pack_into("<4f",raw,offset,*old)
++source.write_bytes(raw)
++for actor in cli("assets",source,932)["actors"]:
++    bind.extend(["--pmx", actor["index"], actor["record"], pmx])
++track = "m7/b1"
++scope = dict(actor=7, start=26, end=35, tracks=[track], locks=[])
++book = out/"base.ydlp"
++cli("import",source,932,save("scope",scope),book)
++edit = dict(track=track,frame=30,action="localQuaternion",values=goal)
++patch = save("edit",[edit])
++report = cli("preview",book,patch)
++change, = report["changes"]
++assert change["impact"] == [26,35] and change["offset"] == offset
++assert change["targetFrame"] == 30 and change["objectIndex"] == 12
++assert change["before"] == old and change["after"] == goal
++approved = report["token"]
++edited = out/"edited.ydlp"
++cli("apply",book,patch,approved,edited)
++assert str(lib).encode() not in edited.read_bytes()
++assert cli("info",edited)["revision"] == approved
++expected = raw[:offset]+pack("<4f",*goal)+raw[offset+16:]
++native = out/"edited.pmm"
++cli("export",edited,native)
++assert native.read_bytes() == expected and source.read_bytes() == raw
++copy = out/"copy.ydlp"
++cli("import",native,932,out/"scope.json",copy)
++print("PASS native XYZW offset, scope, exact PMM bytes and reimport",flush=True)
++
++
++def poses(project, actor):
++    tracks = [f"m{actor}/b{i}" for i in (0,1,2)]
++    query = dict(actor=actor,tracks=tracks,start=25,end=36,detail=True,verifyFrames=[25,28,30,32,35])
++    result = cli("observe",project,save("request",query))
++    assert result["verified"] == [dict(frame=f,equal=True) for f in query["verifyFrames"]]
++    return {row["track"]:[p["pose"] for p in row["samples"]] for row in result["traces"]}
++
++
++before = poses(book,7)
++after = poses(edited,7)
++assert after == poses(copy,7) and poses(book,19) == poses(edited,19)
++assert before["m7/b0"] == after["m7/b0"]
++for rows, key in [(before, old), (after, goal)]:
++    for i in range(11):
++        left = (0,0,math.sin(math.radians(-5)),math.cos(math.radians(-5)))
++        right = (0,0,math.sin(math.radians(-6)),math.cos(math.radians(-6)))
++        local = slerp(left,key,i/5) if i<=5 else slerp(key,right,(i-5)/5)
++        world = mul(parent,local)
++        arm = rows[track][i]
++        elbow = rows["m7/b2"][i]
++        orientation(arm["local"]["rotation"],local)
++        orientation(arm["world"]["rotation"],world)
++        orientation(elbow["world"]["rotation"],world)
++        pivot = [x+y for x,y in zip((-2.7,0,0), rotate(parent,(-1.205,13,0)))]
++        close(arm["world"]["position"],pivot)
++        close(elbow["world"]["position"],[x+y for x,y in zip(pivot,rotate(world,(0,-1.5,0)))])
++        assert (before[track][i] == after[track][i]) == (i in (0,10))
++print("PASS noncommuting parent, arm and elbow FK, both interpolation segments and untouched twin",flush=True)
++
++
++negative = save("negative",[dict(edit,values=[-x for x in goal])])
++opposite = cli("preview",book,negative)
++assert opposite["pmOut"] == report["pmOut"] and opposite["changes"] == report["changes"]
++blocked = out/"blocked.ydlp"
++cli("apply",book,negative,approved,blocked,error="stale preview")
++cli("apply",book,patch,"wrong",blocked,error="stale preview")
++cli("preview",book,patch,selected=False,error="explicit PMX")
++cli("apply",book,patch,approved,blocked,selected=False,error="explicit PMX")
++cli("export",edited,out/"blocked.pmm",selected=False,error="explicit PMX")
++cli("apply",book,patch,approved,edited,error="exists")
++second = save("second",[dict(edit,values=[.5,-.5,.5,.5])])
++token2 = cli("preview",edited,second)["token"]
++cli("apply",edited,second,approved,blocked,error="stale preview")
++twice = out/"twice.ydlp"
++cli("apply",edited,second,token2,twice)
++one = out/"one.ydlp"
++zero = out/"zero.ydlp"
++cli("undo",twice,token2,one)
++cli("undo",one,approved,zero)
++assert one.read_bytes() == edited.read_bytes() and zero.read_bytes() == book.read_bytes()
++cli("export",zero,out/"original.pmm")
++assert (out/"original.pmm").read_bytes() == raw
++print("PASS double cover, exact approval, external selection on each command, reopen and two undos",flush=True)
++
++
++def reject(edits, message, project=book):
++    path = save("invalid",edits)
++    cli("preview",project,path,error=message)
++    cli("apply",project,path,approved,blocked,error=message)
++
++
++for values, error in [([0]*4,"unit quaternion"), ([0,0,0,2],"unit quaternion"),
++                      ([1e100,0,0,1],"unit quaternion"), ([0,0,1],"arity"),
++                      (old,"unchanged"), ([-x for x in old],"unchanged"),
++                      ([1,0,0,1e-7],"half turn"), ([-.5,-.5,-.5,.5],"half turn"),
++                      ([0,0,1,0],"half turn")]:
++    reject([dict(edit,values=values)],error)
++bad = out/"invalid.json"
++bad.write_text(patch.read_text("utf-8").replace("0.5","1e999",1),"utf-8")
++cli("preview",book,bad,error="unit quaternion")
++for action in ("turnZ","hingeX","hingeY","hingeZ","localQuaternion"):
++    reject([edit,dict(edit,action=action,values=[5])],"duplicate edit")
++reject([dict(edit,track="m19/b1")],"outside selection")
++for f in (0,31,75):
++    reject([dict(edit,frame=f)],"interior key")
++print("PASS invalid magnitude, half turns, sign-only changes, channel conflicts and unselected keys",flush=True)
++
++
++def branch(name, **changes):
++    dest = out/(name+".ydlp")
++    cli("import",source,932,save(name,dict(scope,**changes)),dest)
++    return dest
++
++
++for start,end in ((27,35),(26,34)):
++    reject([edit],"interpolation outside selection",branch("window"+str(start),start=start,end=end))
++for f in (26,34):
++    reject([edit],"manual lock",branch("lock"+str(f),locks=[dict(track=track,start=f,end=f+1)]))
++wide = branch("wide",end=40)
++adjacent = dict(edit,frame=35,values=[-.5,.5,-.5,.5])
++cli("preview",wide,save("alone",[adjacent]))
++reject([edit,adjacent],"ambiguous rotation arc",wide)
++reject([adjacent,edit],"ambiguous rotation arc",wide)
++print("PASS both lock edges, both scope edges and final adjacent arc in either edit order",flush=True)
++
++# Replace only the self-authored library entry, then create matching fresh projects.
++base = model()
++arm = text("右腕")+text("")+pack("<3fbiH3f",-1.205,13,0,0,0,26,0,-1,0)
++assert base.count(arm)==1
++for label,flags,axis in [("fixed",26+1024,pack("<3f",0,0,1)), ("disabled",24,b"")]:
++    pmx.write_bytes(base.replace(arm,arm[:-14]+pack("<H",flags)+arm[-12:]+axis))
++    cli("apply",book,patch,approved,blocked,error="dependency")
++    reject([edit],"unsupported local rotation controls",branch(label))
++ik = model(timing=True)
++link = pack("<bifibB",3,8,.25,1,2,0)
++assert ik.count(link) == 1
++limited = pack("<bifibB6f",3,8,.25,1,1,1,-.1,-.1,-.1,.1,.1,.1)
++pmx.write_bytes(ik.replace(link,limited))
++reject([edit],"IK controlled bone",branch("limited"))
++pmx.write_bytes(base)
++assert cli("info",edited)["revision"] == approved
++print("PASS fixed axis, IK limits, disabled rotation, replaced binding and original data retained",flush=True)

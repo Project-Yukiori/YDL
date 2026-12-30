@@ -1,0 +1,677 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..b48dfd0e42e7d4e6ff13ee84b0933694411dc77d 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -79,6 +79,8 @@ jobs:
+         run: python -B sample/pose_intent.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pose-intent-result
+       - name: Check unequal legs, gait, support drift and pull rhythm across retiming
+         run: python -B sample/rhythm.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll rhythm-result
++      - name: Verify mapped support and contact protection on both timelines
++        run: python -B sample/timing_contact.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-contact-result
+       - name: Check dynamic PMX vertices, .x surfaces, contact and gaze
+         run: python -B sample/contact.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll contact-result
+       - name: Verify bounded FK corrections, world readback and reversible native keys
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..c54bde622b36aa35aafc28107b6b9d281f484a65 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -15,6 +15,7 @@ __pycache__/
+ /reopen-result/
+ /vmd-result/
+ /timing-result/
++/timing-contact-result/
+ /retime-compare-result/
+ /retime-cut-result/
+ /retime-pmx-result/
+diff --git a/Pmm/FrameMap.cs b/Pmm/FrameMap.cs
+index e26135fc82346e7d294ec2258df35e35065b4375..0064d0de569acbc282259aa7e5fa3d0f5b4ad7df 100644
+--- a/Pmm/FrameMap.cs
++++ b/Pmm/FrameMap.cs
+@@ -2,7 +2,9 @@ using static Template;
+
+ // Omit both endpoints for the entire project. Speed is playback numerator/denominator.
+ record RetimeRequest(int? Start = null, int? End = null, int[]? Speed = null,
+-    int? Length = null, int[]? AudioAnchors = null);
++    int? Length = null, int[]? AudioAnchors = null,
++    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
++    TimingProtection? Protection = null);
+
+ sealed class FrameMap
+ {
+diff --git a/Pmm/Program.cs b/Pmm/Program.cs
+index 5de8426398f7bfc9198649139da46f20349f7472..bc2a413e39a5dc296d97818d0f9d7f0117b2b9d5 100644
+--- a/Pmm/Program.cs
++++ b/Pmm/Program.cs
+@@ -144,7 +144,7 @@ try
+         case ["retime-apply", _, _, _, _]:
+             var timing = Open(args[1], selection);
+             var request = Load<RetimeRequest>(args[2]);
+-            var result = Retime.Apply(timing.Current, timing.Scope, request);
++            var result = Retime.Apply(timing.Current, timing.Scope, request, preview: args[0] == "retime-preview");
+             var updated = timing.Book with { History = [.. timing.Book.History, new Step(null, request)] };
+             string approval = Hash(Encode(updated));
+             if (args[0] != "retime-preview")
+@@ -154,7 +154,7 @@ try
+                 else RetimeReview.Publish(timing.Current, timing.Scope, result, timing.Revision,
+                     approval, args[4], Load<ReviewSelection>(args[5]));
+             }
+-            Print(new { timing.Revision, token = approval, pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes), result.Scope, result.Report });
++            Print(new { timing.Revision, token = result.Allowed ? approval : null, pmIn = Hash(timing.Current.Bytes), pmOut = Hash(result.Updated.Bytes), result.Scope, result.Report });
+             break;
+         case ["preview", _, _]:
+         case ["apply", _, _, _, _]:
+diff --git a/Pmm/Retime.cs b/Pmm/Retime.cs
+index bc3f267e7612286c1764984594adc633aaa2edd0..8f10f2d45bc94cba85fbcd4adfcd88ce80df34bc 100644
+--- a/Pmm/Retime.cs
++++ b/Pmm/Retime.cs
+@@ -1,14 +1,21 @@
+ using System.Buffers.Binary;
++using System.Text.Json.Serialization;
+ using Yukiori.Formats;
+ using static Template;
+
+ static class Retime
+ {
+-    public sealed record Result(Template Updated, Scope Scope, object Report, FrameMap Mapping, int Last, int NewLast);
++    public sealed record Result(Template Updated, Scope Scope, object Report, bool Allowed, FrameMap Mapping, int Last, int NewLast);
+     record Change(string Track, int Frame, int TargetFrame, int ObjectIndex,
+         int[] Impact, long Offset, object Error, object? State);
+
+-    public static Result Apply(Template source, Scope scope, RetimeRequest request)
++    sealed record TimingReport(object Mapping, int Last, int NewLast, List<Change> Changes, List<object> Markers,
++        object[] Anchors, IEnumerable<object> MorphSamples, IEnumerable<object> Cuts,
++        Guard[] LocksBefore, Guard[] LocksAfter, long[] PhysicsRecompute, object Audio,
++        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TimingProtection.Evidence? Protection,
++        string Limits);
++
++    public static Result Apply(Template source, Scope scope, RetimeRequest request, bool preview = false)
+     {
+         var tracks = Clock.Tracks(source);
+         int last = Clock.Last(source.Doc, tracks);
+@@ -85,16 +92,18 @@ static class Retime
+                 $"marker mismatch {a.Track}@{a.Frame}");
+         int newLast = Clock.Last(check.Doc, after);
+         Require(newLast == map.At(last), "project last frame mismatch");
+-        return new(check, mappedScope, new
+-        {
+-            mapping = map.Summary, last, newLast, changes, markers, anchors,
+-            morphSamples = MorphTiming.Compare(source, check),
+-            cuts = cuts.Select(a => new { from = new[] { a, a + 1 }, to = new[] { map.At(a), map.At(a + 1) } }),
+-            locksBefore = scope.Locks, locksAfter = mappedScope.Locks,
+-            physicsRecompute = new long[] { 0, (long)newLast + 1 },
+-            audio = new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
+-            limits = "Physics requires replay from rest. Foot sliding, contacts, penetration and rendered expression onset before/after unknown. Only event timing and scalar morph weights evaluated."
+-        }, map, last, newLast);
++        var protection = request.Protection?.Check(source, check, map, last, newLast);
++        bool allowed = protection?.Passed ?? true;
++        Require(preview || allowed, "timing protection failed");
++        var report = new TimingReport(map.Summary, last, newLast, changes, markers, anchors,
++            MorphTiming.Compare(source, check),
++            cuts.Select(a => new { from = new[] { a, a + 1 }, to = new[] { map.At(a), map.At(a + 1) } }),
++            scope.Locks, mappedScope.Locks, [0, (long)newLast + 1],
++            new { enabled = source.Doc.Settings.AudioEnabled, resampled = false, anchors = "declared frame positions" },
++            protection, protection != null
++                ? "Only declared probes at integer frames. Physics, continuous contact, other surfaces and rendered results unknown."
++                : "Physics requires replay from rest. Foot sliding, contacts, penetration and rendered expression onset before/after unknown. Only event timing and scalar morph weights evaluated.");
++        return new(check, mappedScope, report, allowed, map, last, newLast);
+     }
+
+     static void Patch(byte[] data, long offset, int frame, int target, string track)
+diff --git a/Pmm/TIMING.md b/Pmm/TIMING.md
+index 61ddd545a1f53c7eaecac2fd5a6dfc4fa0de6f4b..c9d042a43c0f05966cee94bd9e3bd5f70189c639 100644
+--- a/Pmm/TIMING.md
++++ b/Pmm/TIMING.md
+@@ -90,7 +90,33 @@ dotnet $dll @bind info $next
+
+ morphSamples 通过 Yukiori 的表情权重求值器，按同一条键比较前一帧、键值、后一帧及至下一个键的中点。样例笑容在第 421 帧首次出现正权重，保持段权重为 0.8。眨眼的首次正权重从 439 到 493，按新起点后的第一帧开始，不能把旧的首次正采样机械地乘四当成新的首次正采样。标量权重不能证明最终画面中的可见时刻。
+
+-音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有轨道键，仅有时间标志的位置不能用作音频动作锚点。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何，前后滑步、接触、穿插和实际成片均未知。未知尾部、未启用的播放端点和非时间内容按原字节保留。
++音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有轨道键，仅有时间标志的位置不能用作音频动作锚点。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何。未声明下方保护时，前后滑步和接触均未知。穿插与实际成片仍需另验。未知尾部、未启用的播放端点和非时间内容按原字节保留。
++
++## 放慢后，脚还站稳吗？两只手还碰得到吗？
++
++运行[公开自制样例](../sample/timing_contact.py)后，在同一个目录里比较 global-review.json 和 loss-review.json。前者保留了两人碰手和共同握住道具的动作。后者仅更改第二人根骨的插值，原整数帧仍对上，放慢后新增的帧却错开。预览会列出发生脱离的位置。
++
++~~~powershell
++python -B sample/timing_contact.py $dll timing-contact-result
++$d = 'timing-contact-result'
++$r = dotnet $dll retime-preview "$d/curved.ydlp" "$d/loss.json" | ConvertFrom-Json
++$r.report.protection.windows[0].updated | Format-List firstDetached,firstUnknown,peakRange,peakRangeFrame
++$r.report.protection.windows[0].updated.samples | Where-Object detached
++~~~
++
++在原重定时请求中追加 protection 即可。下面用 natural.ydlp 的右脚举例。支撑和接触可以分段写入 windows，或同时检查同一段。
++
++~~~json
++{"speed":[1,2],"protection":{"maxFrames":100,"windows":[
++  {"actor":7,"foot":"m7/b6","start":12,"end":28,"slideBudget":0.01}
++]}}
++~~~
++
++- 时间均按原工程的半开区间写入。links 列出原帧、目标帧和取整及切镜误差。original 和 updated 分别列出两侧世界读数。候选检查从映射起点至映射终点之前的每个整数帧，原段延至片尾时检查到实际新末帧。起止相撞、倒序或原段采样被挤出时拒绝。两侧各附最多一帧前后邻域，inside 为 false 的行只作上下文。maxFrames 是所有段两侧含邻域的总采样次数上限，重复段分别计费。
++- foot 由创作者指定，按该骨世界原点相对于本段首帧的 XZ 距离检查，单位为模型单位。两侧均至少两帧，任一帧超出 slideBudget 就拒绝，firstSlip 和 peakDriftFrame 定位首次和最坏漂移。骨点不能证明脚底接地。
++- contact 使用[接触测量](CONTACT.md)的同名请求。见 global.json 的两人掌缘和另一人握持 .x 的示例。要求指定的两个骨点或骨点与道具点之间的距离、来源骨点到目标有效三角面的最近距离均不超过 tolerance。指定 vertex 时还要求该蒙皮顶点到目标表面的距离合格。peakRange 是点距，peakSurfaceDistance 优先报告指定顶点，否则报告骨点到面的距离。contact 中保留两类命中、最近面、有效面数和退化面数。coveredFrames 为具有所需证据的段内帧数。隐藏或缺面等缺证据的帧用 firstUnknown 定位，不能当作接触成功。firstDetached 是有证据的首次脱离。开放表面的内外关系仍未知。
++- 原稿和候选都须满足全部标注。失败预览的 token 为空，不能确认。请求、锁、预算或求值错误直接拒绝。成功时沿用上文的确认、另存、导出与撤销流程。重开会按历史重新验证。未请求保护时，报告不输出 protection 字段，旧历史和旧令牌保留原格式。加入保护后的工程需要支持该字段的新版本。
++- 只读 Yukiori 求值的世界位置，包含父骨和 IK 影响。不改写局部通道，不自动补键或消除滑步。未检测连续时间、未指定的接触、物理或动作美感。
+
+ ## 重定时前后按动作事件审片
+
+@@ -133,3 +159,5 @@ python -B sample/retime_backend.py $dll retime-compare-result --hardware
+ - compare.json 记录原帧 f、新帧 target、两张图、RGB 变化像素数、相机和表情权重。world.json 按帧对和角色骨号列出两侧世界位置与四元数。相同时间映射不保证画面一致，关键点之间的曲线取值可能因取整而改变。
+ - 样例把 [96,144) 拉到 72 帧。第 47、48 帧不动，119、120 映到 131、132，144 后移至 168。另一个 fast 样例将全局播放速度加倍，原 45、46、47 都映到 23，硬切右侧 48 映到 24。
+ - 支持项目内资源或逐次显式选择的本地 PMX，限 4:3 离屏审片。未模拟物理、连续播放或音频。不支持可见附件、背景媒体、需替代启动光照的工程或越过深度裁剪面的几何。审片失败不发布部分结果。
++
++使用上述保护时，retime-compare 与确认一样重新核验保护。只有通过保护的原请求及对应令牌才能审片。保护冲突时不发布目录，不能借用无保护预览或其他保护配置的令牌。外部角色仍须逐次选择。
+diff --git a/Pmm/TimingProtection.cs b/Pmm/TimingProtection.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7eaf28d541359e7c861e4f3706535e4cba39df50
+--- /dev/null
++++ b/Pmm/TimingProtection.cs
+@@ -0,0 +1,121 @@
++using Yukiori.Formats;
++using static Template;
++
++record TimingWindow(int Actor, int Start, int End, string? Foot = null, double? SlideBudget = null,
++    ContactRequest? Contact = null);
++
++record TimingProtection(int MaxFrames, TimingWindow[] Windows)
++{
++    public record Evidence(bool Passed, long Frames, object[] Windows, string Stage, string[] Unknown);
++    record Span(int Start, int End, int Last)
++    {
++        public int First => Math.Max(0, Start - 1);
++        public int Final => Math.Min(Last, End);
++        public long Cost => (long)Final - First + 1;
++    }
++
++    public Evidence Check(Template source, Template candidate, FrameMap map, int last, int newLast)
++    {
++        Require(Windows.Length > 0 && MaxFrames > 0, "empty timing protection");
++        long cost = 0;
++        var results = new List<object>();
++        bool passed = true;
++        foreach (var w in Windows)
++        {
++            Require(w.Start >= 0 && w.Start < w.End && w.End - 1 <= last, "invalid protection window");
++            var before = new Span(w.Start, w.End, last);
++            // A stretched timeline ends at the last actual event, not at the ideal duration.
++            var after = new Span(map.At(w.Start), w.End - 1 == last ? checked(newLast + 1) : map.At(w.End), newLast);
++            Require(after.Start < after.End && after.End - 1 <= newLast, "collapsed protection window");
++            cost += before.Cost + after.Cost;
++            Require(cost <= MaxFrames, "timing protection frame budget exceeded");
++            Require(w.Contact != null || w.Foot != null, "missing timing probe");
++            if (w.Foot != null)
++            {
++                Require(w.SlideBudget is double budget && double.IsFinite(budget) && budget >= 0 &&
++                    before.End - before.Start >= 2 && after.End - after.Start >= 2, "insufficient support evidence");
++                ValidateBone(source, w.Actor, w.Foot);
++            }
++            else Require(w.SlideBudget == null, "missing support bone");
++            if (w.Contact != null) ValidateBone(source, w.Actor, w.Contact.Source);
++
++            var links = Enumerable.Range(before.Start, before.End - before.Start)
++                .Select(frame => new { frame, target = map.At(frame), error = map.Error(frame) }).ToArray();
++            int previous = after.Start;
++            foreach (var link in links)
++            {
++                Require(link.target >= previous && link.target < after.End, "protection mapping crossed boundary");
++                previous = link.target;
++            }
++            var original = Measure(source, w, before);
++            var updated = Measure(candidate, w, after);
++            bool ok = original.Passed && updated.Passed;
++            passed &= ok;
++            results.Add(new { request = w, passed = ok, links, original, updated });
++        }
++        return new(passed, cost, results.ToArray(),
++            "Yukiori integer world positions, XZ support proxy, PMX units. Neighbors are context only.",
++            ["floor contact", "unsampled surfaces", "physics", "continuous motion", "intent"]);
++    }
++
++    static void ValidateBone(Template scene, int actor, string track) =>
++        Require(track.StartsWith($"m{actor}/b", StringComparison.Ordinal) &&
++            scene.Tracks.TryGetValue(track, out var keys) && keys[0] is PmmBoneKeyframe, "invalid timing probe bone");
++
++    record Sample(int Frame, bool Inside, ContactPoint? Foot, double? Drift, ContactFrame? Contact,
++        bool Covered, bool? Detached);
++    record Trace(int Start, int End, bool Passed, int? FirstSlip, int? FirstDetached, int? FirstUnknown,
++        int? PeakDriftFrame, double? PeakDrift, int? PeakRangeFrame, double? PeakRange,
++        double? PeakSurfaceDistance, int? PeakSurfaceFrame, int? CoveredFrames, bool SubstitutedSavedLight,
++        List<Sample> Samples);
++
++    static Trace Measure(Template scene, TimingWindow w, Span span)
++    {
++        var foot = w.Foot == null ? null : Observation.Bone(scene, w.Foot);
++        var probe = w.Contact == null ? null : new Contact(scene,
++            new(w.Actor, [w.Contact.Source], span.Start, span.End), w.Contact);
++        var doc = Observation.ForPlayback(scene.Doc);
++        using var play = scene.Playback(doc, bonesOnly: true);
++        Require(span.Final < int.MaxValue && span.Final <= play.DurationFrames, "protection exceeds playback");
++        var samples = new List<Sample>();
++        ContactPoint? origin = null;
++        for (int f = span.First; f <= span.Final; f++)
++        {
++            if (f == span.First) play.Seek(f);
++            else play.Advance(f, 1d / 30);
++            Require(play.CurrentFrame == f, "inexact protection frame");
++            bool inside = f >= span.Start && f < span.End;
++            ContactPoint? point = null;
++            double? drift = null;
++            if (foot != null)
++            {
++                point = ContactPoint.From(foot(play).World!.Value.Translation);
++                if (f == span.Start) origin = point;
++                if (inside)
++                {
++                    var delta = point.Value - origin!.Value;
++                    drift = Math.Sqrt(delta.X * delta.X + delta.Z * delta.Z);
++                }
++            }
++            var c = probe?.Sample(play);
++            bool visible = play.Plan.Models.Single(m => m.Source.Index == w.Actor).VisibleAt((uint)f);
++            bool covered = visible && (c == null || c is { Faces: > 0, AnchorHit: not null } &&
++                (w.Contact!.Vertex == null || c.VertexHit != null));
++            bool? detached = c == null || !covered ? null :
++                c.Range > w.Contact!.Tolerance || !c.AnchorHit!.NearSurface || c.VertexHit?.NearSurface == false;
++            samples.Add(new(f, inside, point, drift, c, covered, detached));
++        }
++        var held = samples.Where(s => s.Inside).ToArray();
++        var slip = held.FirstOrDefault(s => s.Drift > w.SlideBudget);
++        var lost = held.FirstOrDefault(s => s.Detached == true);
++        var missing = held.FirstOrDefault(s => !s.Covered);
++        var driftPeak = held.Where(s => s.Drift.HasValue).MaxBy(s => s.Drift);
++        var rangePeak = held.Where(s => s.Contact != null).MaxBy(s => s.Contact!.Range);
++        static double? Distance(Sample s) => s.Contact?.VertexHit?.Distance ?? s.Contact?.AnchorHit?.Distance;
++        var surface = held.Where(s => s.Covered && Distance(s).HasValue).MaxBy(Distance);
++        return new(span.Start, span.End, slip == null && lost == null && missing == null,
++            slip?.Frame, lost?.Frame, missing?.Frame, driftPeak?.Frame, driftPeak?.Drift,
++            rangePeak?.Frame, rangePeak?.Contact?.Range, surface == null ? null : Distance(surface),
++            surface?.Frame, probe == null ? null : held.Count(s => s.Covered), doc != scene.Doc, samples);
++    }
++}
+diff --git a/sample/contact.py b/sample/contact.py
+index 531882f88ef8faefe579f26ec27f844abc47fb24..dbc9fbf6374c806fbb4fd0892b0cd92e99aaa8e0 100644
+--- a/sample/contact.py
++++ b/sample/contact.py
+@@ -6,6 +6,7 @@ from struct import pack
+ import subprocess
+ import sys
+ from pmm.rig import bitmap, model
++from pmm.box import box
+
+ if not __debug__:
+     raise RuntimeError("assertions required")
+@@ -17,16 +18,6 @@ rig.mkdir()
+ book = rig / "scene.ydlp"
+
+
+-def box(open_top=False):
+-    points = [(x,y,z) for z in (-1,1) for x,y in [(-1,-.5),(1,-.5),(1,.5),(-1,.5)]]
+-    faces = [(0,3,2,1), (4,5,6,7), (0,1,5,4), (0,4,7,3), (1,2,6,5)]
+-    if not open_top:
+-        faces.append((3,7,6,2))
+-    return ("xof 0303txt 0032\nMesh Box {\n8;\n" +
+-            ",\n".join(f"{x};{y};{z};" for x,y,z in points) + f";\n{len(faces)};\n" +
+-            ",\n".join("4;" + ",".join(map(str, f)) + ";" for f in faces) + ";\n}\n")
+-
+-
+ def save(name, data):
+     path = out / (name + ".json")
+     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+diff --git a/sample/pmm/box.py b/sample/pmm/box.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..40ec8a3bd6f8bd94b08b1ca6b091ccc150403c87
+--- /dev/null
++++ b/sample/pmm/box.py
+@@ -0,0 +1,8 @@
++def box(open_top=False):
++    points = [(x,y,z) for z in (-1,1) for x,y in [(-1,-.5),(1,-.5),(1,.5),(-1,.5)]]
++    faces = [(0,3,2,1), (4,5,6,7), (0,1,5,4), (0,4,7,3), (1,2,6,5)]
++    if not open_top:
++        faces.append((3,7,6,2))
++    return ("xof 0303txt 0032\nMesh Box {\n8;\n" +
++            ",\n".join(f"{x};{y};{z};" for x,y,z in points) + f";\n{len(faces)};\n" +
++            ",\n".join("4;" + ",".join(map(str, f)) + ";" for f in faces) + ";\n}\n")
+diff --git a/sample/pmm/walker.py b/sample/pmm/walker.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee1d7e511572431693837d13227c0a7cec404332
+--- /dev/null
++++ b/sample/pmm/walker.py
+@@ -0,0 +1,30 @@
++from struct import pack
++from head_rig import integer, text
++
++
++def walker():
++    joints = [
++        ("Pelvis", 0, 4.7, -1),
++        ("HipL", -.65, 4.7, 0), ("KneeL", -.65, 2.15, 1), ("FootL", -.65, -.4, 2),
++        ("HipR", .65, 4.7, 0), ("KneeR", .65, 1.95, 4), ("FootR", .65, -.8, 5),
++        ("Trunk", 0, 6, 0), ("Shoulder", 1, 7, 7), ("Wrist", 2, 7, 8),
++        ("Finger", 2.2, 7, 9), ("Head", 0, 8, 7), ("Eyes", 0, 8.2, 11), ("Chest", 0, 6.7, 7)]
++    vertices, indices = [], []
++    for i, (_, x, y, parent) in enumerate(joints):
++        first = len(vertices)
++        horizontal = parent >= 0 and joints[parent][2] == y
++        for end, j in enumerate([max(parent, 0), i]):
++            for side in [-.08, .08]:
++                px = joints[j][1] + (0 if horizontal else side)
++                py = joints[j][2] + (side if horizontal else 0) + (.15*end if i == 0 else 0)
++                vertices.append(pack("<8fBBf", px, py, 0, 0, 0, -1, 0, 0, 0, j, 1))
++        indices.extend(first+n for n in (0, 2, 1, 1, 2, 3))
++    data = pack("<4sf9B", b"PMX ", 2., 8, 1, 0, 1, 1, 1, 1, 1, 1)
++    data += text("Walker") + text("")*3 + integer(len(vertices)) + b"".join(vertices)
++    data += integer(len(indices)) + bytes(indices) + integer(0) + integer(1)
++    data += text("rig") + text("") + pack("<11fB5f", .4,.6,.8,1,0,0,0,1,.1,.2,.3,1,0,0,0,0,0)
++    data += pack("<bbBBB", -1,-1,0,1,0) + text("") + integer(len(indices))
++    data += integer(len(joints))
++    for name, x, y, parent in joints:
++        data += text(name) + text("") + pack("<3fbiH3f", x, y, 0, parent, 0, 30, 0, 1, 0)
++    return data + integer(0)*4
+diff --git a/sample/retime_compare.py b/sample/retime_compare.py
+index ae683f31b516e4f1a9964d024a68c1f2dddf1a44..ce848d213045e798051699360b56992ffcc1e165 100644
+--- a/sample/retime_compare.py
++++ b/sample/retime_compare.py
+@@ -286,7 +286,31 @@ def external_review():
+     assert all(library.name.encode() not in path.read_bytes() for path in project.rglob("*") if path.is_file())
+     final = files()
+     assert all(final[k]==v for k,v in current.items())
++
+     print("PASS fresh binding for approval and reopen, protected prior review and dependencies",flush=True)
+
++    # The review must recompute the same protected candidate with fresh bindings.
++    def guarded(bone):
++        window = dict(actor=7,start=96,end=113,foot=bone,slideBudget=0)
++        return dict(read(plan),protection=dict(maxFrames=100,windows=[window]))
++    good, blocked = guarded("m7/b0"), guarded("m7/b3")
++    path = save("guarded",good)
++    accepted = cli(*bind,"retime-preview",base,path)
++    ticket = accepted["token"]
++    assert ticket and ticket!=approval and accepted["report"]["protection"]["passed"]
++    reject("stale preview",project=base,request=path,approval=approval,
++           destination=project/"invalid",prefix=bind)
++    dest = project/"guarded"
++    assert cli(*bind,"retime-compare",base,path,ticket,dest,selection)==accepted
++    assert read(dest/"mapping.json")==dict(read(result/"mapping.json"),token=ticket)
++    for item in result.iterdir():
++        if item.name!="mapping.json":
++            assert item.read_bytes()==(dest/item.name).read_bytes()
++    print("PASS protected external event review preserves all pairs and pixels",flush=True)
++    conflict = save("conflict",blocked)
++    assert cli(*bind,"retime-preview",base,conflict)["token"] is None
++    reject("timing protection failed",project=base,request=conflict,approval=ticket,
++           destination=project/"invalid",prefix=bind)
++
+
+ external_review()
+diff --git a/sample/rhythm.py b/sample/rhythm.py
+index a70f63a1773b9f304bfd0db7cb6e2864194e39e0..ed0eb18ebccf4f7f11a4a61c8fd97bda340668f7 100644
+--- a/sample/rhythm.py
++++ b/sample/rhythm.py
+@@ -3,10 +3,9 @@ from copy import deepcopy
+ import json
+ import math
+ from pathlib import Path
+-from struct import pack
+ import subprocess
+ import sys
+-from head_rig import integer, text
++from pmm.walker import walker
+
+ if not __debug__:
+     raise RuntimeError("assertions required")
+@@ -18,34 +17,6 @@ rig = out / "rig"
+ rig.mkdir()
+
+
+-def walker():
+-    joints = [
+-        ("Pelvis", 0, 4.7, -1),
+-        ("HipL", -.65, 4.7, 0), ("KneeL", -.65, 2.15, 1), ("FootL", -.65, -.4, 2),
+-        ("HipR", .65, 4.7, 0), ("KneeR", .65, 1.95, 4), ("FootR", .65, -.8, 5),
+-        ("Trunk", 0, 6, 0), ("Shoulder", 1, 7, 7), ("Wrist", 2, 7, 8),
+-        ("Finger", 2.2, 7, 9), ("Head", 0, 8, 7), ("Eyes", 0, 8.2, 11), ("Chest", 0, 6.7, 7)]
+-    vertices, indices = [], []
+-    for i, (_, x, y, parent) in enumerate(joints):
+-        first = len(vertices)
+-        horizontal = parent >= 0 and joints[parent][2] == y
+-        for end, j in enumerate([max(parent, 0), i]):
+-            for side in [-.08, .08]:
+-                px = joints[j][1] + (0 if horizontal else side)
+-                py = joints[j][2] + (side if horizontal else 0) + (.15*end if i == 0 else 0)
+-                vertices.append(pack("<8fBBf", px, py, 0, 0, 0, -1, 0, 0, 0, j, 1))
+-        indices.extend(first+n for n in (0, 2, 1, 1, 2, 3))
+-    data = pack("<4sf9B", b"PMX ", 2., 8, 1, 0, 1, 1, 1, 1, 1, 1)
+-    data += text("Walker") + text("")*3 + integer(len(vertices)) + b"".join(vertices)
+-    data += integer(len(indices)) + bytes(indices) + integer(0) + integer(1)
+-    data += text("rig") + text("") + pack("<11fB5f", .4,.6,.8,1,0,0,0,1,.1,.2,.3,1,0,0,0,0,0)
+-    data += pack("<bbBBB", -1,-1,0,1,0) + text("") + integer(len(indices))
+-    data += integer(len(joints))
+-    for name, x, y, parent in joints:
+-        data += text(name) + text("") + pack("<3fbiH3f", x, y, 0, parent, 0, 30, 0, 1, 0)
+-    return data + integer(0)*4
+-
+-
+ def cli(*args, error=None):
+     p = subprocess.run(["dotnet", dll, *map(str, args)], capture_output=True)
+     if error:
+diff --git a/sample/timing.py b/sample/timing.py
+index 90ae64c4ce6dec9ccd8d3eda4fbfac840f302629..a1d2834ee430055215ece354ff0f26ff96bc9e5a 100644
+--- a/sample/timing.py
++++ b/sample/timing.py
+@@ -1,5 +1,6 @@
+ """Sparse PMM timing oracle. Compare time fields and all untouched bytes independently."""
+ from fractions import Fraction
++from hashlib import sha256
+ import json
+ from pathlib import Path
+ import struct
+@@ -103,9 +104,21 @@ fast = save("fast", dict(start=420, end=480, speed=[9, 5], audioAnchors=[432, 45
+
+ def retime(book, request, label, raw, timing, start, end, ratio, cut=True):
+     preview = cli("retime-preview", book, request)
++    # Reconstruct the original five-field history independently, including the writer's line endings.
++    assert "protection" not in preview["report"]
++    raw_book = book.read_bytes()
++    legacy = json.loads(raw_book)
++    plan = json.loads(request.read_bytes())
++    fields = ("start", "end", "speed", "length", "audioAnchors")
++    legacy["history"].append({key: plan.get(key) for key in fields})
++    encoded = json.dumps(legacy, ensure_ascii=False, indent=2).encode()
++    if b"\r\n" in raw_book:
++        encoded = encoded.replace(b"\n", b"\r\n")
++    assert preview["token"] == sha256(encoded).hexdigest().upper()
+     save(label+"-preview", preview)
+     result = out/(label+".ydlp")
+     assert cli("retime-apply", book, request, preview["token"], result) == preview
++    assert result.read_bytes() == encoded
+     assert cli("info", result)["revision"] == preview["token"]
+     copy = out/(label+".pmm")
+     exported = cli("export", result, copy)
+diff --git a/sample/timing_contact.py b/sample/timing_contact.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..35a922a8ea33c39996435000fd9a3a4632e868b6
+--- /dev/null
++++ b/sample/timing_contact.py
+@@ -0,0 +1,181 @@
++"""Independent integer-time and world-space checks through the public PMM commands."""
++import json
++import math
++from pathlib import Path
++import struct
++import subprocess
++import sys
++from pmm.box import box
++from pmm.rig import bitmap, model
++from pmm.walker import walker
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++
++dll, out = sys.argv[1], Path(sys.argv[2])
++out.mkdir()
++
++
++def save(name, value):
++    path = out / (name + ".json")
++    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
++    return path
++
++
++def cli(*args, error=None):
++    p = subprocess.run(["dotnet", dll, *map(str, args)], capture_output=True)
++    if error:
++        assert p.returncode == 1 and error in json.loads(p.stderr)["error"], (args, p.stderr)
++        print("PASS reject", error, flush=True)
++        return
++    assert p.returncode == 0, (args, p.stderr)
++    return json.loads(p.stdout) if p.stdout else None
++
++
++def plan(*windows, **timing):
++    return dict(speed=[1, 2], protection=dict(maxFrames=100, windows=windows), **timing)
++
++
++def preview(book, name, request, allowed=True):
++    path = save(name, request)
++    review = cli("retime-preview", book, path)
++    save(name+"-review", review)
++    report = review["report"]["protection"]
++    assert report["passed"] == bool(review["token"]) == allowed
++    assert report["frames"] == sum(len(w[k]["samples"]) for w in report["windows"]
++                                   for k in ("original", "updated"))
++    if not allowed:
++        reject(book, path, "timing protection failed")
++    return review, report["windows"]
++
++
++def reject(book, path, error, token="invalid"):
++    before = {p: p.read_bytes() for p in out.iterdir()}
++    cli("retime-apply", book, path, token, out/"blocked.ydlp", error=error)
++    assert before == {p: p.read_bytes() for p in out.iterdir()}
++
++
++def accept(name, review, at):
++    changed = out/(name+".ydlp")
++    token = review["token"]
++    assert cli("retime-apply", book, out/(name+".json"), token, changed) == review
++    cli("info", changed)
++    native = changed.with_suffix(".pmm")
++    assert cli("export", changed, native) == cli("inspect", native, 932)
++    expected = bytearray(source.read_bytes())
++    for lane in inventory["tracks"]:
++        for key in lane["keys"][1:]:
++            struct.pack_into("<i", expected, key["offset"]+4, at(key["frame"]))
++    for marker in inventory["markers"]:
++        if marker["active"]:
++            struct.pack_into("<i", expected, marker["offset"], at(marker["frame"]))
++    assert expected == native.read_bytes()
++    undo = out/(name+"-undo.ydlp")
++    cli("undo", changed, token, undo)
++    assert undo.read_bytes() == book.read_bytes()
++    print("PASS", name, "exact timing bytes, unselected channels, reopen, native readback and undo", flush=True)
++
++
++def xyz(point):
++    return [point[c] for c in "xyz"]
++
++
++(out/"actor.pmx").write_bytes(model())
++(out/"white.bmp").write_bytes(bitmap((255,255,255)))
++for asset in ["table.x", "grip.x"]:
++    (out/asset).write_text(box(), encoding="ascii")
++source, book = out/"take.pmm", out/"take.ydlp"
++cli("camera-sample", source)
++lock = dict(track="m19/b3", start=16, end=21, pin="relative")
++scope = dict(actor=7, tracks=["m7/b0"], start=0, end=76, cuts=[19], locks=[lock])
++inventory = cli("import", source, 932, save("scope", scope), book)["timing"]
++hands = dict(actor=7, start=16, end=20, contact=dict(
++    source="m7/b3", point=[.34,-.16,-.19], axis=[1,0,0], targetBone="m19/b3",
++    targetPoint=[-.34,-.16,-.19], tolerance=.00001, vertex=60))
++prop = dict(actor=19, start=28, end=36, contact=dict(
++    source="m19/b3", point=[-.34,-.16,-.19], axis=[-1,0,0], accessory=8,
++    targetPoint=[1,0,0], tolerance=.00001, vertex=68))
++
++for name, options, start in [("local", dict(start=16, end=36), 16), ("global", {}, 0)]:
++    def at(f):
++        if f == 19:
++            return at(20)-1
++        return f+max(0, min(f, options.get("end", 76))-start)
++    review, (pair, grip) = preview(book, name, plan(hands, prop, **options))
++    assert review["scope"]["locks"] == [dict(lock, start=at(16), end=at(21))]
++    assert pair["links"][-1]["error"]["cutAdjustment"] == 1
++    for w in (pair, grip):
++        a, b = w["original"], w["updated"]
++        assert [(l["frame"],l["target"]) for l in w["links"]] == [
++            (f,at(f)) for f in range(a["start"], a["end"])]
++        assert [s["frame"] for s in b["samples"]] == list(range(at(a["start"])-1, at(a["end"])+1))
++        assert b["coveredFrames"] == b["end"]-b["start"]
++        for s in b["samples"]:
++            if not s["inside"]:
++                continue
++            c = s["contact"]
++            assert math.dist(xyz(c["anchor"]),xyz(c["target"])) <= .00001
++            assert math.dist(xyz(c["vertex"]),xyz(c["vertexHit"]["closest"])) <= .00001
++            if w is grip:
++                y = 9.94+(4-abs((s["frame"]-at(32))/2))/8
++                assert abs(c["target"]["y"]-y) < .00001
++    accept(name, review, at)
++    reject(book, save(name+"-changed", plan(hands, **options)), "stale preview", review["token"])
++
++rounded, (paired,) = preview(book, "rounded", dict(plan(hands), speed=[2,3]))
++tie = paired["links"][1]
++assert (tie["frame"], tie["target"], tie["error"]["numerator"], tie["error"]["denominator"]) == (17,26,1,2)
++print("PASS exact half frame rounded later", flush=True)
++
++# Force different vertical interpolation on the second root. All old samples still touch.
++data = bytearray(source.read_bytes())
++lane = next(t for t in inventory["tracks"] if t["track"] == "m19/b0")
++for key in lane["keys"]:
++    if key["frame"] in (29,30):
++        offset = key["offset"]+20
++        assert data[offset:offset+4] == bytes([20,20,107,107])
++        data[offset:offset+4] = bytes([80,0,120,20])
++(out/"curved.pmm").write_bytes(data)
++curved = out/"curved.ydlp"
++cli("import", out/"curved.pmm", 932, out/"scope.json", curved)
++for name, bounds in [("loss", {}), ("local-loss", dict(start=28, end=36))]:
++    _, (w,) = preview(curved, name, plan(prop, **bounds), False)
++    a, b = w["original"], w["updated"]
++    assert a["passed"] and b["firstDetached"] % 2 == 1
++    assert all(not s["detached"] for s in b["samples"] if s["inside"] and s["frame"]%2 == 0)
++    assert b["peakRange"] > .01
++    print("PASS inserted frame breaks contact despite matching old samples", flush=True)
++
++_, (hidden,) = preview(book, "hidden", plan(dict(prop, start=27)), False)
++assert hidden["updated"]["firstUnknown"] == 54
++assert hidden["updated"]["samples"][1]["detached"] is None
++reject(book, save("budget", dict(speed=[1,2], protection=dict(maxFrames=27, windows=[prop]))),
++       "timing protection frame budget")
++tampered = json.loads((out/"global.ydlp").read_bytes())
++tampered["history"][-1]["protection"]["windows"] = [dict(prop, start=27)]
++(out/"uncovered.ydlp").write_text(json.dumps(tampered), encoding="utf-8")
++cli("info", out/"uncovered.ydlp", error="timing protection failed")
++absolute = out/"absolute.ydlp"
++cli("import", source, 932, save("absolute", dict(scope, locks=[dict(lock,pin="absolute")])), absolute)
++reject(absolute, out/"global.json", "absolute lock")
++reject(book, save("partial", plan(hands, start=20, end=36)), "partial hard cut")
++reject(book, save("wrong", plan(dict(prop, actor=7))), "invalid timing probe bone")
++
++(out/"walker.pmx").write_bytes(walker())
++(out/"marker.x").write_text("xof 0303txt 0032\nMesh Marker { 3; 0;0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; }\n", encoding="ascii")
++support = dict(actor=7, foot="m7/b6", start=12, end=28, slideBudget=.01)
++for variant in ("natural","slide"):
++    path = out/(variant+".pmm")
++    project = path.with_suffix(".ydlp")
++    cli("rhythm-sample", path, variant)
++    cli("import", path, 932, save("walk-scope",dict(actor=7, tracks=["m7/b0"], start=0, end=125, locks=[])), project)
++    _, (w,) = preview(project, variant, plan(support), variant == "natural")
++    for k, scale in [("original",1),("updated",2)]:
++        rows = [s for s in w[k]["samples"] if s["inside"]]
++        for s in rows:
++            d = math.dist(xyz(rows[0]["foot"])[::2], xyz(s["foot"])[::2])
++            assert abs(s["drift"]-d) < .00001
++        if variant == "slide":
++            assert abs(w[k]["peakDrift"]-.5) < .00001 and w[k]["peakDriftFrame"] == 18*scale
++    print("PASS", variant, "support drift measured from world XZ", flush=True)
++reject(project, save("short", plan(dict(support, end=13))), "insufficient support evidence")

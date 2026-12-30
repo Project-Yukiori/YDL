@@ -1,0 +1,523 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 089bd5edd13dd2c6c2c13805d90ea435f7efb170..86090d25dd90497933ab966360d6cf86182084ca 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -89,6 +89,8 @@ jobs:
+         run: python -B sample/grip.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll grip-result
+       - name: Check local motion provenance, cross-rig transfer and native surface contact
+         run: python -B sample/retarget.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retarget-result
++      - name: Verify native bone and camera curve seams and reversible proposals
++        run: python -B sample/seam.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll seam-result
+       - name: Verify layered direction, native camera curves, cut guards and manual overrides
+         run: python -B sample/layers.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll layers-result
+       - name: Exercise bounded corrections, safety stops and same-frame CPU reviews
+diff --git a/.gitignore b/.gitignore
+index 6e5f14de300a4bb528d63c67d2878952d609a013..f0a3e282b67844d25e1977d28e50bd66fc6aa9c1 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -28,6 +28,7 @@ __pycache__/
+ /detach-result/
+ /grip-result/
+ /retarget-result/
++/seam-result/
+ /layers-result/
+ /feedback-result/
+ /bridge-result/
+diff --git a/Pmm/CurveSeam.cs b/Pmm/CurveSeam.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..241b50c9ef556a97cc1531142c72c9046b66949c
+--- /dev/null
++++ b/Pmm/CurveSeam.cs
+@@ -0,0 +1,188 @@
++using Yukiori.Application;
++using Yukiori.Formats;
++using static Template;
++
++record SeamGoal(int Frame, double Velocity, double Tolerance, double MaxSpeed, double MaxDeviation,
++    double MaxEdgeChange, int MaxSamples);
++record SeamRequest(string Revision, int Actor, string Track, int Start, int End, SeamGoal? Goal = null);
++
++// Both PMM channels store the curve on the destination key. Never infer world velocity
++// from a scalar local channel, or a continuous camera move from an adjacent pair.
++sealed class CurveSeam
++{
++    readonly bool camera;
++    readonly PmmKeyframe[] keys;
++    readonly Func<double, double> read;
++    readonly HashSet<int> cuts;
++
++    CurveSeam(Template scene, Scope scope, string track)
++    {
++        camera = track == "camera";
++        keys = scene.Tracks[track];
++        cuts = (scope.Cuts ?? []).ToHashSet();
++        Require(keys.Zip(keys.Skip(1)).All(pair => pair.First.Frame < pair.Second.Frame), "unordered seam track");
++        if (camera)
++        {
++            var tracks = new PmmSceneTracks(scene.Doc);
++            read = f => tracks.CameraAt(f).Distance;
++        }
++        else
++        {
++            Require(keys[0] is PmmBoneKeyframe, "expected bone or camera distance");
++            var curve = new SpliceCurve(track, keys);
++            read = f => curve.Read(f).Position.X;
++        }
++    }
++
++    record Side(int Start, int End, int Frames, double From, double To, int[] Controls,
++        double Mean, double? Tangent, string Endpoint, double Step);
++    record Joint(int Frame, Side Left, Side Right, double? TangentJump, double StepJump, string? Keep);
++    record Row(double Frame, double Before, double After);
++
++    Side Measure(int index, bool incoming)
++    {
++        var a = keys[index - 1];
++        var b = keys[index];
++        int duration = b.Frame - a.Frame;
++        var controls = b is PmmBoneKeyframe bone
++            ? bone.Interpolation.Take(4).Select(v => (int)v).ToArray()
++            : Plan.CameraField((PmmCameraKeyframe)b, "easeDistance").Values.Select(v => (int)v).ToArray();
++        Require(controls.Length == 4 && controls.All(v => v is >= 0 and <= 127), "invalid seam controls");
++        double from = read(a.Frame), to = read(b.Frame);
++        double mean = (to - from) / duration;
++        double step = incoming ? to - read(b.Frame - 1) : read(a.Frame + 1) - from;
++        Require(double.IsFinite(mean) && double.IsFinite(step), "nonfinite seam samples");
++
++        // At a repeated endpoint, the first noncoincident control determines the limiting slope.
++        int[] d = incoming ? [127-controls[2],127-controls[3],127-controls[0],127-controls[1]] : controls;
++        int first = d[0] != 0 || d[1] != 0 ? 0 : d[2] != 0 || d[3] != 0 ? 2 : 4;
++        bool vertical = first < 4 && d[first] == 0;
++        bool cut = camera && duration == 1;
++        double? tangent = cut ? null : mean == 0 ? 0 : vertical ? null :
++            first == 4 ? mean : mean * d[first+1] / d[first];
++        string endpoint = cut ? "camera cut" : vertical ? "vertical" : first == 0 ? "regular" : "repeated endpoint";
++        return new(a.Frame, b.Frame, duration, from, to, controls, mean, tangent, endpoint, step);
++    }
++
++    Joint At(int i)
++    {
++        var l = Measure(i, true);
++        var r = Measure(i+1, false);
++        string? reason = null;
++        if (camera && keys[(i-1)..(i+2)].Cast<PmmCameraKeyframe>().Any(k => k.ParentModelIndex >= 0))
++            reason = "parented camera distance unused";
++        else if (camera && (l.Frames == 1 || r.Frames == 1)) reason = "camera cut";
++        else if (cuts.Any(f => f+1 >= l.Start && f <= r.End)) reason = "declared cut";
++        else if (l.Frames == 1 || r.Frames == 1) reason = "adjacent keys";
++        else if (l.Mean == 0 || r.Mean == 0) reason = "hold";
++        else if (Math.Sign(l.Mean) != Math.Sign(r.Mean)) reason = "reversal";
++        else if (l.Endpoint != "regular" || r.Endpoint != "regular") reason = "singular endpoint";
++        else if (l.Tangent == 0 || r.Tangent == 0 || l.Step == 0 || r.Step == 0) reason = "stop or start";
++        else if (l.Tangent == r.Tangent || l.Step == r.Step) reason = "already matched";
++        return new(keys[i].Frame, l, r, r.Tangent-l.Tangent, r.Step-l.Step, reason);
++    }
++
++    public static object Review(string path, SeamRequest q)
++    {
++        var session = Workspace.Open(path);
++        var scope = session.Scope;
++        Require(q.Revision == session.Revision, "stale seam revision");
++        Require(q.Actor == scope.Actor && scope.Tracks.Contains(q.Track), "outside seam selection");
++        Require(q.Start >= scope.Start && q.End <= scope.End && q.Start < q.End, "outside seam window");
++        var lane = new CurveSeam(session.Current, scope, q.Track);
++        var joints = new List<Joint>();
++        object? proposal = null;
++        bool found = false;
++        for (int i = 1; i+1 < lane.keys.Length; i++)
++        {
++            int frame = lane.keys[i].Frame;
++            if (frame < q.Start || frame >= q.End) continue;
++            var joint = lane.At(i);
++            joints.Add(joint);
++            if (q.Goal is not { } goal || goal.Frame != frame) continue;
++            found = true;
++            Require(double.IsFinite(goal.Velocity) && goal.Velocity != 0 &&
++                double.IsFinite(goal.Tolerance) && goal.Tolerance >= 0 &&
++                double.IsFinite(goal.MaxSpeed) && goal.MaxSpeed >= Math.Abs(goal.Velocity) &&
++                double.IsFinite(goal.MaxDeviation) && goal.MaxDeviation >= 0 &&
++                double.IsFinite(goal.MaxEdgeChange) && goal.MaxEdgeChange >= 0 && goal.MaxSamples > 0,
++                "invalid seam goal");
++            int start = joint.Left.Start, end = joint.Right.End;
++            Require(start >= q.Start && end < q.End, "seam segments outside window");
++            Require(2L * (end-start) + 1 <= goal.MaxSamples, "seam sample budget");
++            if (joint.Keep == null)
++                proposal = lane.Propose(session.Current, scope, q.Track, goal, joint, i);
++        }
++        Require(q.Goal == null || found, "missing interior seam");
++        return new
++        {
++            session.Revision, request = q, joints, proposal,
++            space = lane.camera ? "raw independent camera distance" : "PMM local translation X",
++            units = "model units per frame, signed; jumps are right minus left",
++            samples = "one-frame steps from Yukiori; endpoint tangents from native controls",
++            unknown = new[] { "world motion", "IK and outside parents", "physics", "intent", "unsampled times" }
++        };
++    }
++
++    // Keep time handles and far-end tangents fixed. Quantize only the two near ordinates.
++    static int[]? Fit(Side side, double velocity, bool incoming)
++    {
++        int[] p = [..side.Controls];
++        if (p[0] > p[2] || p[1] > p[3]) return null;
++        double slope = velocity / side.Mean;
++        double ordinate = incoming ? 127 - (127-p[2]) * slope : p[0] * slope;
++        if (ordinate is < 0 or > 127) return null;
++        p[incoming ? 3 : 1] = (int)Math.Round(ordinate, MidpointRounding.AwayFromZero);
++        return p[1] <= p[3] && p[1] > 0 && p[3] < 127 ? p : null;
++    }
++
++    object Propose(Template scene, Scope scope, string track, SeamGoal goal, Joint old, int index)
++    {
++        object Keep(string reason) => new { reason, edits = Array.Empty<Edit>() };
++        if (Math.Sign(goal.Velocity) != Math.Sign(old.Left.Mean)) return Keep("direction change");
++        var edits = new List<Edit>();
++        foreach (var side in new[] { old.Left, old.Right })
++        {
++            var fit = Fit(side, goal.Velocity, side.End == old.Frame);
++            if (fit == null) return Keep("cannot represent target");
++            if (fit.SequenceEqual(side.Controls)) continue;
++            if (side.End == keys[^1].Frame) return Keep("terminal key");
++            edits.Add(new(track, side.End, camera ? "easeDistance" : "curveX",
++                fit.Select(v => (double)v).ToArray()));
++        }
++        if (edits.Count == 0) return Keep("unchanged after quantization");
++        var patch = Plan.Apply(scene, scope, edits.ToArray());
++        var updated = scene.Rebuild(patch.Data);
++        var candidate = new CurveSeam(updated, scope, track);
++        var next = candidate.At(index);
++        double Error(Joint j) => new[] { j.Left.Step, j.Right.Step, j.Left.Tangent!.Value, j.Right.Tangent!.Value }
++            .Max(value => Math.Abs(value-goal.Velocity));
++        if (next.Keep is not (null or "already matched") || Error(next) > goal.Tolerance ||
++            Error(next) >= Error(old) || Math.Abs(next.StepJump) >= Math.Abs(old.StepJump) ||
++            Math.Abs(next.TangentJump!.Value) >= Math.Abs(old.TangentJump!.Value))
++            return Keep("insufficient improvement");
++
++        var rows = new List<Row>();
++        int start = old.Left.Start, end = old.Right.End;
++        double peak = 0, speed = 0, edge = 0;
++        for (double f = start; f <= end; f += .5)
++        {
++            var row = new Row(f, read(f), candidate.read(f));
++            Require(double.IsFinite(row.Before) && double.IsFinite(row.After), "nonfinite seam sample");
++            if (f == start || f == old.Frame || f == end)
++                Require(row.Before == row.After, "seam endpoint changed");
++            peak = Math.Max(peak, Math.Abs(row.After-row.Before));
++            if (rows.Count > 0)
++            {
++                var prev = rows[^1];
++                speed = Math.Max(speed, 2*Math.Max(Math.Abs(row.Before-prev.Before), Math.Abs(row.After-prev.After)));
++            }
++            if (f == start+1 || f == end-1) edge = Math.Max(edge, Math.Abs(row.After-row.Before));
++            rows.Add(row);
++        }
++        if (speed > goal.MaxSpeed || new[] { old.Left, old.Right, next.Left, next.Right }
++            .Any(s => Math.Abs(s.Tangent!.Value) > goal.MaxSpeed)) return Keep("speed guard");
++        if (peak > goal.MaxDeviation || edge > goal.MaxEdgeChange) return Keep("deviation guard");
++        return new { edits, patch.Changes, next, peak, speed, edge, rows, pmOut = Hash(patch.Data) };
++    }
++}
+diff --git a/Pmm/Program.cs b/Pmm/Program.cs
+index d306e61895ef5f386310bf284fceed451afdf1b0..283b7b4df1375933606b5081cafe1bfb66f5d7ea 100644
+--- a/Pmm/Program.cs
++++ b/Pmm/Program.cs
+@@ -131,6 +131,9 @@ try
+                 clips = opened.Book.History.Where(s=>s.Clip!=null).Select(s=>new { digest=s.Clip!.Clip,s.Clip.Source })
+             });
+             break;
++        case ["seam", var project, var requestPath]:
++            Print(CurveSeam.Review(project, Load<SeamRequest>(requestPath)));
++            break;
+         case ["diagnose", var project]:
+             var session = Open(project, selection);
+             Print(new { session.Revision, session.Scope, tracks = Plan.Diagnose(session.Current, session.Scope), info = session.Current.Inspect() });
+@@ -184,7 +187,7 @@ try
+             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
+             Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
+             break;
+-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
++        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+     }
+     return 0;
+ }
+diff --git a/Pmm/README.md b/Pmm/README.md
+index 2bf7061e1f4264d1be573863f1df5a188a5aff3f..9052cf8274595d352447427b3f55e38bfc2b26df 100644
+--- a/Pmm/README.md
++++ b/Pmm/README.md
+@@ -1,5 +1,7 @@
+ # 用已有 PMM 调整一段表演
+
++[曲线接缝检查](SEAM.md) 对照骨骼 X 位移和独立镜头距离的端点切线、实际逐帧速度，并按指定目标生成可预览的控制点建议。
++
+ [原生稀疏键编辑](KEYS.md) 支持插入骨骼或表情键、删除末键、按误差预算重采样。
+
+ [本地 stdio MCP](MCP.md) 提供选区只读、内存草稿和确认另存。
+diff --git a/Pmm/SEAM.md b/Pmm/SEAM.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..c9b717445e258bd63fd3875bae29be2028d7302e
+--- /dev/null
++++ b/Pmm/SEAM.md
+@@ -0,0 +1,62 @@
++# 检查经过关键帧时的速度变化
++
++两个相邻区间都在每帧移动 0.125 个模型单位，为什么经过第 30 帧时仍有顿挫？[自制双人样例](../sample/seam.py)的左段在末端减速，右段在起点加速。两边平均速度相同，端点速度分别是 0.0625 和 0.1875。先比较原曲线和实际读数，再决定是否有必要改动。
++
++按[构建说明](README.md)准备命令。用空目录运行样例。以下检查只读原工程。
++
++~~~powershell
++$p = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
++python -B sample/seam.py $p seam-result
++$d = 'seam-result'
++$b = "$d/twins.ydlp"
++$r = dotnet $p seam $b "$d/arm-request.json" | ConvertFrom-Json
++$r.joints | Format-Table frame,tangentJump,stepJump,keep
++$r.proposal.changes
++$r.proposal.rows | Format-Table
++~~~
++
++在自己的工程上，用 info 的 revision 和导入时选定的角色编号、轨道填写请求。省略 goal 时只检查，不生成建议。参数值是示例，按原动作和创作意图设置。
++
++~~~json
++{
++  "revision":"替换为当前工程版本",
++  "actor":7, "track":"m7/b1", "start":25, "end":36,
++  "goal":{
++    "frame":30, "velocity":0.125, "tolerance":0.00001,
++    "maxSpeed":0.4, "maxDeviation":0.5, "maxEdgeChange":0.25, "maxSamples":100
++  }
++}
++~~~
++
++## 读数与范围
++
++- [start,end) 选取要检查的已有内部键。诊断可以引用窗口外的相邻键。申请建议时，目标键与两端邻键都必须在窗口内。仅支持 PMM 0002 的骨骼局部 X 位移 curveX 和独立相机的带符号距离 easeDistance。镜头示例见 push-request.json。跟随亲骨的原始距离不代表实际推拉。未推断世界运动、IK、外部亲、物理、遮挡、画面或意图。
++- left 和 right 给出起止帧、时长 frames、端值、平均速度 mean 和右端键保存的原生 controls，顺序为 X1、Y1、X2、Y2。tangent 是端点数学切线，step 是 Yukiori 在接缝前后各一帧的实际差分。两者单位均为模型单位每帧，保留方向。tangentJump 和 stepJump 均为右减左。旧 diagnose 的平均斜率与线性残差仍可使用。
++- 左切线为段均速乘 (127−Y2)/(127−X2)，右切线为段均速乘 Y1/X1。控制点与端点重合时，取下一个不重合点的方向。竖直且非恒值时切线记为 null。相邻相机键按切镜处理，保留离散差值，不计算跨切镜切线。相邻骨键只有一步证据。keep 提示原样保留的原因，空值不表示应该修改。
++- 保持、反转、急起或停顿、奇异端点、相邻帧、跨越或触及已声明的硬切两态和不独立的镜头都不生成建议。即使数值不连续，也可能是刻意动作。只有确定要匹配速度的键才填写 goal。需要保护其他动作时请在导入选区设置锁。
++
++## 审阅和确认
++
++建议保留时间控制点与远端控制点，只按目标带符号速度反求两侧近端纵坐标。四舍五入到 0 至 127 的整数后，按正式补丁规则检查锁、键身份和影响范围，重读候选 PMM。只允许两侧切线和逐帧速度都在 tolerance 内，两种速度差和最坏目标误差均须严格减小。对已匹配的接缝不作微调。无法表达、无改善或超预算时保留原件。
++
++检查两个区间的所有整数帧及半帧，含两端，每个采样时刻计一次 maxSamples。maxSpeed 约束原稿与候选的半帧差分速度绝对值以及接缝两侧切线。maxDeviation 约束最大位置偏移。maxEdgeChange 约束两段最外侧各一个整帧步长的变化。三个键的数值均须保持。未采样时刻不保证连续速度上限。
++
++建议本身不会保存。核对 edits、changes、next、rows 及影响范围后，把 edits 数组送入原有 preview。只在工程版本和候选摘要均与所审建议相同时使用正式令牌。以下文件名需空闲。
++
++~~~powershell
++if (-not $r.proposal.edits) { throw '没有可应用的建议' }
++$plan = "$d/reviewed.json"
++ConvertTo-Json -InputObject @($r.proposal.edits) -Depth 8 | Out-File $plan -Encoding utf8 -NoClobber
++$v = dotnet $p preview $b $plan | ConvertFrom-Json
++if ($v.revision -ne $r.revision -or $v.pmOut -ne $r.proposal.pmOut) { throw '请重新检查建议' }
++$v.changes
++~~~
++
++确认后另存并回读，或撤销这一步。
++
++~~~powershell
++dotnet $p apply $b $plan $v.token "$d/accepted.ydlp"
++dotnet $p export "$d/accepted.ydlp" "$d/accepted.pmm"
++dotnet $p inspect "$d/accepted.pmm" 932
++dotnet $p undo "$d/accepted.ydlp" $v.token "$d/reverted.ydlp"
++~~~
+diff --git a/sample/seam.py b/sample/seam.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c384dd12f1d4ff2ffa01bff4c5296cefe42b087c
+--- /dev/null
++++ b/sample/seam.py
+@@ -0,0 +1,195 @@
++"""Compare PMM seam proposals with independent Bezier inversion and a byte oracle."""
++import json
++from pathlib import Path
++import struct
++import subprocess
++import sys
++from pmm.rig import bitmap, model
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, out = sys.argv[1], Path(sys.argv[2])
++out.mkdir()
++bone = "m7/b1"
++linear = [20,20,107,107]
++left = [20,20,95,111]
++right = [32,48,107,107]
++
++
++def ok(label):
++    print("PASS", label, flush=True)
++
++
++def cli(*args, error=None):
++    process = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
++    if error:
++        assert process.returncode == 1 and error in json.loads(process.stderr)["error"], (args,process.stderr)
++        ok("reject "+error)
++        return
++    assert process.returncode == 0, (args,process.stderr)
++    return json.loads(process.stdout) if process.stdout else None
++
++
++def save(name, data):
++    path = out/(name+".json")
++    path.write_text(json.dumps(data,indent=2),encoding="utf-8")
++    return path
++
++
++(out/"actor.pmx").write_bytes(model())
++(out/"white.bmp").write_bytes(bitmap((255,255,255)))
++(out/"marker.x").write_text("xof 0303txt 0032\nMesh M { 3; 0;0;0;, 1;0;0;, 0;1;0;; 1; 3;0,1,2;; }\n",encoding="ascii")
++source = out/"source.pmm"
++cli("sample",source)
++inventory = cli("inspect",source,932)["timing"]
++offset = {(t["track"],k["frame"]):k["offset"] for t in inventory["tracks"] for k in t["keys"]}
++scope = dict(actor=7,start=0,end=76,tracks=[bone,"camera","m7/f0"],
++             locks=[dict(track="m7/b4",start=0,end=76),dict(track="m19/b1",start=0,end=76)])
++target = dict(frame=30,velocity=.125,tolerance=.00001,maxSpeed=.4,maxDeviation=.5,maxEdgeChange=.25,maxSamples=100)
++
++
++def project(name, incoming=left, outgoing=right, values=(0,.625,1.25), cut=False, rules=scope):
++    data = bytearray(source.read_bytes())
++    for frame,x,curve in zip([25,30,35],values,[linear,incoming,outgoing]):
++        pos = offset[bone,frame]
++        struct.pack_into("<f", data,pos+32,x)
++        data[pos+16:pos+20] = bytes(curve)
++    if not cut:
++        for old,frame,value,curve in [(19,8,-20,linear),(20,20,-21.5,left),(52,36,-23.5,right)]:
++            pos = offset["camera",old]
++            struct.pack_into("<i",data,pos+4,frame)
++            struct.pack_into("<f",data,pos+16,value)
++            data[pos+68:pos+72] = bytes(curve)
++    if name=="edge-cut":
++        struct.pack_into("<i",data,offset["camera",75]+4,37)
++    if name=="parented":
++        struct.pack_into("<ii",data,offset["camera",20]+44,7,1)
++    path = out/(name+".pmm")
++    path.write_bytes(data)
++    book = path.with_suffix(".ydlp")
++    cli("import",path,932,save(name+"-scope",rules),book)
++    return book
++
++
++def ask(book, label, track=bone, goal=target, error=None, **change):
++    q = dict(actor=7,track=track,start=0,end=76,revision=cli("info",book)["revision"],goal=goal)
++    q.update(change)
++    path = save(label+"-request",q)
++    before = {p:p.read_bytes() for p in out.iterdir()}
++    r = cli("seam",book,path,error=error)
++    assert before == {p:p.read_bytes() for p in out.iterdir()}
++    if r:
++        save(label+"-review",r)
++    return r
++
++
++def joint(report, frame):
++    return next(j for j in report["joints"] if j["frame"]==frame)
++
++
++def at(side, f):
++    x,y,u,v = [n/127 for n in side["controls"]]
++    ratio = (f-side["start"])/side["frames"]
++    def cubic(a,b,t):
++        return ((1+3*a-3*b)*t*t+3*(b-2*a)*t+3*a)*t
++    lo,hi = 0.,1.
++    for _ in range(60):
++        t = (lo+hi)/2
++        if cubic(x,u,t)<ratio:
++            lo = t
++        else:
++            hi = t
++    return side["from"]+(side["to"]-side["from"])*cubic(y,v,t)
++
++
++def verify(report, name, frame, track, positions):
++    j = joint(report,frame)
++    assert j["left"]["controls"]==left and j["right"]["controls"]==right
++    mean = j["left"]["mean"]
++    assert mean == j["right"]["mean"] == (.125 if track==bone else -.125)
++    assert j["left"]["tangent"]==.5*mean and j["right"]["tangent"]==1.5*mean
++    assert j["tangentJump"]==mean and abs(j["stepJump"])>.01
++    proposal = report["proposal"]
++    assert len(proposal["edits"])==2
++    assert proposal["next"]["tangentJump"]==0 and abs(proposal["next"]["stepJump"])<.00001
++    for row in proposal["rows"]:
++        f = row["frame"]
++        side = j["left" if f<=frame else "right"]
++        assert abs(row["before"]-at(side,f)) < .00001
++        assert abs(row["after"]-(side["from"]+(f-side["start"])*mean)) < .00001
++    edits = save(name+"-edits",proposal["edits"])
++    review = cli("preview",book,edits)
++    assert review["pmOut"]==proposal["pmOut"] and review["changes"]==proposal["changes"]
++    copy = out/(name+"-copy.ydlp")
++    cli("apply",book,edits,"stale",copy,error="stale preview")
++    assert not copy.exists()
++    assert cli("apply",book,edits,review["token"],copy)==review
++    assert cli("info",copy)["revision"]==review["token"]
++    native = copy.with_suffix(".pmm")
++    assert cli("export",copy,native)==cli("inspect",native,932)
++    expected = bytearray(book.with_suffix(".pmm").read_bytes())
++    expected[positions[0]]=95
++    expected[positions[1]]=32
++    assert native.read_bytes()==expected
++    after = ask(copy,name+"-after",track,None)
++    assert joint(after,frame)==proposal["next"]
++    restored = out/(name+"-restored.ydlp")
++    cli("undo",copy,review["token"],restored)
++    assert restored.read_bytes()==book.read_bytes()
++    ok(name+" tangents, half-frame inversion, ordinary preview, byte-exact native export and undo")
++
++
++book = project("twins")
++original = cli("diagnose",book)
++arm = ask(book,"arm")
++verify(arm,"arm",30,bone,[offset[bone,30]+19,offset[bone,35]+17])
++camera = ask(book,"push","camera",dict(target,frame=20,velocity=-.125))
++verify(camera,"push",20,"camera",[offset["camera",20]+71,offset["camera",52]+69])
++assert joint(camera,20)["left"]["frames"]==12 and joint(camera,20)["right"]["frames"]==16
++assert cli("diagnose",book)==original
++ok("unequal time scale, signed camera push and legacy diagnose")
++scan = ask(book,"scan",goal=None,start=30,end=31)
++assert scan["proposal"] is None and scan["joints"]==[joint(arm,30)]
++assert joint(arm,51)["keep"]=="adjacent keys"
++ok("diagnostic window alone never authorizes smoothing")
++
++for name,inc,outgoing,values,reason in [
++    ("linear",linear,linear,(0,.625,1.25),"already matched"),
++    ("ease",[20,20,95,127],[32,0,107,107],(0,.625,1.25),"stop or start"),
++    ("hold",left,right,(0,.625,.625),"hold"),
++    ("flick",left,right,(0,.625,0),"reversal"),
++    ("repeat",[20,10,127,127],right,(0,.625,1.25),"singular endpoint"),
++    ("vertical",[20,10,127,126],right,(0,.625,1.25),"singular endpoint")]:
++    r = ask(project(name,inc,outgoing,values),name)
++    j = joint(r,30)
++    assert r["proposal"] is None and j["keep"]==reason
++    if name=="repeat":
++        assert j["left"]["tangent"]==.125*117/107
++    if name=="vertical":
++        assert j["left"]["tangent"] is None
++    ok(name+" remains untouched")
++
++cuts = ask(project("cut",cut=True,rules=dict(scope,cuts=[19])),"cut","camera",dict(target,frame=20))
++assert cuts["proposal"] is None and all(joint(cuts,f)["keep"]=="camera cut" for f in (19,20))
++assert joint(cuts,20)["left"]["tangent"] is None
++ok("both sides of adjacent camera cut")
++for name,rules,reason in [("edge-cut",dict(scope,cuts=[36]),"declared cut"),
++                          ("parented",scope,"parented camera distance unused")]:
++    r = ask(project(name,rules=rules),name,"camera",dict(target,frame=20,velocity=-.125))
++    assert r["proposal"] is None and joint(r,20)["keep"]==reason
++    ok(name+" protected")
++for name,change,reason in [
++    ("fast",dict(maxSpeed=.15),"speed guard"),("protect",dict(maxDeviation=0),"deviation guard"),
++    ("edge",dict(maxEdgeChange=0),"deviation guard"),("reverse",dict(velocity=-.125),"direction change"),
++    ("quantized",dict(velocity=.124),"insufficient improvement")]:
++    r = ask(book,name,goal=dict(target,**change))
++    assert r["proposal"]==dict(reason=reason,edits=[]),r["proposal"]
++    ok(name+" retains original")
++locked = project("locked",rules=dict(scope,locks=[dict(track=bone,start=28,end=29)]))
++ask(locked,"locked",error="manual lock")
++ask(book,"outside",start=26,error="seam segments outside window")
++ask(book,"other",track="m19/b1",error="outside seam selection")
++ask(book,"wrong",actor=19,error="outside seam selection")
++ask(book,"stale",revision="old",error="stale seam revision")
++ask(book,"budget",goal=dict(target,maxSamples=20),error="seam sample budget")
++ask(book,"morph",track="m7/f0",error="expected bone or camera distance")

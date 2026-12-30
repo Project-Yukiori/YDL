@@ -1,0 +1,837 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..ddcc4a6fcfa241a9723e7c047f47559447ad4dcf 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -83,6 +83,10 @@ jobs:
+         run: python -B sample/contact.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll contact-result
+       - name: Verify bounded FK corrections, world readback and reversible native keys
+         run: python -B sample/solve.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-result
++      - name: Verify directional FK candidates and equal-position counterexamples
++        run: |
++          dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --fk-pose
++          python -B sample/pose_solve.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-result pose-solve-result
+       - name: Check encoded FK limits and local samples under rotating parents
+         run: python -B sample/fk_limits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll limits-result
+       - name: Check stage geometry, keypoint visibility and orbit samples
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..e7e4e853e02851bd24f3e0bc7b5a69daed163412 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -24,6 +24,7 @@ __pycache__/
+ /rhythm-result/
+ /contact-result/
+ /solve-result/
++/pose-solve-result/
+ /limits-result/
+ /camera-result/
+ /continuity-result/
+diff --git a/Pmm/Checks/FkPoseChecks.cs b/Pmm/Checks/FkPoseChecks.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd13e36ab7daec381aebae7d07ceeb41ce5b3bfa
+--- /dev/null
++++ b/Pmm/Checks/FkPoseChecks.cs
+@@ -0,0 +1,71 @@
++using System.Numerics;
++using End = FkPoseSearch.End;
++using Pivot = FkSearch.Pivot;
++
++static class FkPoseChecks
++{
++    static Pivot Joint(Vector3 at, Vector3 axis, double original = 0, double min = -120, double max = 120) =>
++        new(at,axis,original,new("test",0,"X",min,max));
++
++    public static void Run()
++    {
++        var o = Vector3.Zero;
++        var x = Vector3.UnitX;
++        var y = Vector3.UnitY;
++        var z = Vector3.UnitZ;
++        static void Check(bool ok, string label)
++        {
++            if (!ok) throw new Exception(label);
++            Console.WriteLine("PASS " + label);
++        }
++        static FkPoseSearch.Search Search(End input, End target, params Pivot[] joints) =>
++            FkPoseSearch.Find(input,target,joints,.00005,.001,48);
++        static bool Meets(FkPoseSearch.Candidate c) => c.Distance <= .00005 && c.Degrees <= .001;
++
++        var same = Search(new(o,x),new(o,x),Joint(o,y,19));
++        Check(same.Choices[0] is { Changed: 0, Travel: 0 } && Meets(same.Choices[0]),"unchanged first");
++        var flip = Search(new(o,x),new(o,-x),Joint(o,y,90));
++        Check(Meets(flip.Choices[0]) && flip.Choices[0].Angles[0]==-90,"opposite calibrated axes at one pivot");
++        var side = Search(new(o,z),new(o,x),Joint(o,y),Joint(o,y));
++        Check(side.Choices[0].Changed==1 && side.Choices.Count(c => Meets(c) && c.Changed==1)==2,
++            "two single-joint alternatives before coordinated motion");
++        var limited = Search(new(o,z),new(o,x),Joint(o,y,0,-55,55),Joint(o,y,0,-55,55));
++        Check(Meets(limited.Choices[0]) && limited.Choices[0].Changed==2 && limited.Choices.All(c => c.Margin>=0),
++            "bounded simultaneous axes");
++        // +90 around distal Z sends the point to (0,-2,0) and X to Y.
++        // +90 around proximal X restores the origin and sends Y to Z.
++        var pair = Search(new(o,x),new(o,z),Joint(new(1,-1,0),z),Joint(new(0,-1,1),x));
++        Check(pair.Choices[0].Changed==2 && Meets(pair.Choices[0]) &&
++            pair.Choices[0].Angles.All(a => Math.Abs(a-90)<.001),"non-coaxial compensation at one position");
++        foreach (int deg in new[] { -72,-13,21,58 })
++        {
++            double a = deg*Math.PI/180;
++            var d = new Vector3((float)Math.Cos(a),(float)Math.Sin(a),0);
++            var moving = Search(new(x,x),new(d,d),Joint(o,z));
++            Check(Meets(moving.Choices[0]) && Math.Abs(moving.Choices[0].Angles[0]-deg)<.001,
++                "moving anchor and direction " + deg);
++        }
++        var conflict = Search(new(x,x),new(x,y),Joint(o,z));
++        Check(!conflict.Choices.Any(Meets),"no proposal satisfies incompatible goals");
++        var wrap = Search(new(o,x),new(o,-x),Joint(o,z,0,-35,165));
++        Check(wrap.Choices.Any(c => c.Angles[0]==165) && !wrap.Choices.Any(Meets),"nearest limit across wrap");
++        static FkPoseSearch.Candidate Key(double angle) =>
++            new([angle],0,0,angle==0 ? 0 : 1,Math.Abs(angle),120-Math.Abs(angle));
++        var smooth = FkPosePath.Select([[Key(0),Key(10)],[Key(20)]],[0],[30],20,10);
++        Check(smooth != null && smooth[0].Angles[0]==10,"choose continuous alternative over locally cheaper key");
++        Check(FkPosePath.Select([[Key(10)]],[0],[20],10,10,[-25],[30])==null,
++            "entry acceleration includes previous fixed step");
++        Check(FkPosePath.Select([[Key(10)]],[0],[20],10,10,[-10],[9])==null,
++            "exit acceleration includes following fixed step");
++        Check(FkPosePath.Select([[Key(10)]],[0],[20],10,10,[-20],[40])!=null,
++            "exact acceleration boundary, outside steps unchanged");
++        Check(FkPosePath.Select([[Key(10)]],[0],[20],9,20)==null,"step budget blocks entire path");
++        try { Search(new(o,o),new(o,x),Joint(o,y)); }
++        catch (InvalidDataException e) when (e.Message.Contains("unknown pose direction"))
++        {
++            Check(true,"unknown direction rejected");
++            return;
++        }
++        throw new Exception("missing direction accepted");
++    }
++}
+diff --git a/Pmm/Checks/Program.cs b/Pmm/Checks/Program.cs
+index ec612cd170ddd2c1f46d3e6260f7e0ad16f7c792..404f5582a15e4e5be37a7ab471a0afeb880daebc 100644
+--- a/Pmm/Checks/Program.cs
++++ b/Pmm/Checks/Program.cs
+@@ -1,6 +1,12 @@
+ using System.Numerics;
+ using Yukiori.Core;
+
++if (args is ["--fk-pose"])
++{
++    FkPoseChecks.Run();
++    return;
++}
++
+ if (args is ["--groups", var portraits])
+ {
+     PortraitChecks.Run(portraits);
+diff --git a/Pmm/DirectedFk.cs b/Pmm/DirectedFk.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef1de7b49ba64b4e43f7a8ed3b195161aae8fbaa
+--- /dev/null
++++ b/Pmm/DirectedFk.cs
+@@ -0,0 +1,133 @@
++using System.Numerics;
++using Yukiori.Application;
++using static Template;
++using Candidate = FkPoseSearch.Candidate;
++
++// Restrict only the explicitly requested pose mode. Position-only solves
++// still take the existing search path and serialize exactly the old request.
++sealed class DirectedFk
++{
++    readonly Template source;
++    readonly Scope scope;
++    readonly SolveRequest request;
++    readonly FkSolve.Joint[] joints;
++    readonly PoseIntentRequest intent;
++    readonly PoseIntent original;
++    readonly List<Candidate[]> rows = [];
++    readonly List<PoseIntent.Measurement> baseline = [];
++
++    public DirectedFk(Template scene, Scope scope, SolveRequest request, FkSolve.Joint[] joints, PoseIntentRequest intent)
++    {
++        source = scene;
++        this.scope = scope;
++        this.request = request;
++        this.joints = joints;
++        this.intent = intent;
++        Require(request.Mode == "contact" && intent.Source == request.Goal.Source &&
++            intent.Point.SequenceEqual(request.Goal.Point), "pose requires the contact anchor");
++        Require(intent.Axis != null && intent.Limits?.FacingDegrees is >= 0 and <= 180,
++            "pose requires calibrated axis and facing limit");
++        original = Bind(scene);
++    }
++
++    PoseIntent Bind(Template scene) => new(scene,request.Revision,
++        new(request.Actor,[intent.Source],request.Start,request.End),intent);
++
++    static Vector3 V(ContactPoint p) => new((float)p.X,(float)p.Y,(float)p.Z);
++
++    IEnumerable<Edit> Edits(int f, Candidate choice)
++    {
++        for (int i = 0; i < joints.Length; i++)
++        {
++            var joint = joints[i];
++            double angle = choice.Angles[i];
++            if (angle == joint.Angle(f) || joint.Keys[f].Rotation == Hinge.Rotation(joint.Axis,angle)) continue;
++            yield return new(joint.Limit.Track,f,"hinge"+joint.Limit.Axis,[angle]);
++        }
++    }
++
++    public void Propose(PmmProjectPlayback playback, ContactFrame contact, FkSearch.Pivot[] pivots, List<object> trials)
++    {
++        var m = original.Sample(playback);
++        int frame = m.Frame;
++        baseline.Add(m);
++        if (m.Target == null || m.Desired == null || m.Axis == null || m.Target != contact.Target)
++            throw new SolveFailure("unknown pose direction or conflicting contact reference",new { frame,m.Target,contactTarget = contact.Target,m.Desired });
++        var search = FkPoseSearch.Find(new(V(m.Anchor),V(m.Axis.Value)),
++            new(V(contact.Target),V(m.Desired.Value)),pivots,
++            Math.Min(request.MaxError,intent.Limits!.Position ?? request.MaxError),
++            intent.Limits.FacingDegrees!.Value,request.Iterations);
++        var feasible = new List<Candidate>();
++        var considered = new List<object>();
++        foreach (var choice in search.Choices)
++        {
++            var edits = Edits(frame,choice).ToArray();
++            var scene = edits.Length == 0 ? source : source.Rebuild(Plan.Apply(source,scope,edits).Data);
++            using var p = scene.Playback(Observation.ForPlayback(scene.Doc),bonesOnly:true);
++            p.Seek(frame);
++            var reader = Bind(scene);
++            var measured = reader.Sample(p);
++            var checks = reader.Add(measured,false);
++            var hit = FkSolve.Probe(scene,request,request.Goal).Sample(p);
++            bool ok = checks.Values.All(x => x == true) && measured.Target == m.Target &&
++                measured.FacingFrame == m.FacingFrame && hit.Target == contact.Target &&
++                FkAudit.MeetsGoal(request,hit,hit.Range);
++            string? protection = null;
++            if (ok)
++            {
++                foreach (var spec in request.Protect ?? [])
++                {
++                    var old = FkSolve.Probe(source,request,spec).Sample(playback);
++                    var current = FkSolve.Probe(scene,request,spec).Sample(p);
++                    try { FkAudit.Watch(old,current,spec); }
++                    catch (SolveFailure failure)
++                    {
++                        protection = failure.Message;
++                        ok = false;
++                        break;
++                    }
++                }
++            }
++            considered.Add(new { choice, checks, measured.FacingDegrees, measured.TwistDegrees,
++                measured.BendDegrees, hit.Range, protection, eligible = ok });
++            if (ok) feasible.Add(choice);
++        }
++        trials.Add(new { frame, before = m.FacingDegrees, search.Tested, considered });
++        if (feasible.Count == 0)
++            throw new SolveFailure("no verified pose in bounded search",new { frame,trials });
++        rows.Add(feasible.ToArray());
++    }
++
++    public IEnumerable<Edit> Select(List<object> trials)
++    {
++        double[] Values(int f) => joints.Select(j => j.Angle(f)).ToArray();
++        var selected = FkPosePath.Select(rows.ToArray(),Values(request.Start),Values(request.End-1),
++            request.MaxStep,request.MaxAcceleration);
++        if (selected == null)
++            throw new SolveFailure("no continuous path among pose candidates",new { request.MaxStep,request.MaxAcceleration,trials });
++        trials.Add(new { selected, priority = "fewest changed keys, least angular travel, then largest minimum margin" });
++        return selected.SelectMany((choice,i) => Edits(request.Start+i+1,choice));
++    }
++
++    public void Verify(Template scene, List<object> trials)
++    {
++        var reader = Bind(scene);
++        var doc = Observation.ForPlayback(scene.Doc);
++        using var p = scene.Playback(doc,bonesOnly:true);
++        using var independent = scene.Playback(doc,bonesOnly:true);
++        for (int f = request.Start; f < request.End; f++)
++        {
++            if (f == request.Start) p.Seek(f);
++            else p.Advance(f,1d/30);
++            independent.Seek(f);
++            var m = reader.Sample(p);
++            var checks = reader.Add(m,(scope.Cuts ?? []).Contains(f-1));
++            bool interior = f > request.Start && f < request.End-1;
++            bool violated = checks.Any(c => (interior || c.Key is "travel" or "world step" or "joint step") && c.Value != true);
++            if (violated || !Workspace.Encode(m).AsSpan().SequenceEqual(Workspace.Encode(reader.Sample(independent))) ||
++                interior && (m.Target != baseline[f-request.Start-1].Target || m.FacingFrame != baseline[f-request.Start-1].FacingFrame))
++                throw new SolveFailure("pose readback conflict",new { frame = f,checks, observed = reader.Report() });
++        }
++        trials.Add(new { poseIntent = reader.Report(), window = "interior targets, fixed guards included for steps" });
++    }
++}
+diff --git a/Pmm/FkAudit.cs b/Pmm/FkAudit.cs
+index 0f47e3e8fc2837f930646b94fc5465fa1d0fd3cd..4e3e75ae3d064683b687c2b4384cc88f7331d206 100644
+--- a/Pmm/FkAudit.cs
++++ b/Pmm/FkAudit.cs
+@@ -74,6 +74,13 @@ static class FkAudit
+         return new { request.Source, request.Vertex, drift, before = old, after = current };
+     }
+
++    internal static bool MeetsGoal(SolveRequest r, ContactFrame current, double error)
++    {
++        bool missedVertex = r.Goal.Vertex != null && (current.VertexHit?.NearSurface != true ||
++            current.Vertex == null || (current.Vertex.Value-current.Target).Length() > r.Goal.Tolerance);
++        return error <= r.MaxError && (r.Mode != "contact" || current.AnchorHit?.NearSurface == true && !missedVertex);
++    }
++
+     public static object Check(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
+         Dictionary<int,ContactFrame> original, List<object> trials, int? contactFrame = null)
+     {
+@@ -131,9 +138,7 @@ static class FkAudit
+             Require(current.Target == old.Target, "moving target changed by candidate");
+             double error = FkSolve.Residual(r,current);
+             peakError = Math.Max(peakError,error);
+-            bool missedVertex = r.Goal.Vertex != null && (current.VertexHit?.NearSurface != true ||
+-                current.Vertex == null || (current.Vertex.Value - current.Target).Length() > r.Goal.Tolerance);
+-            if (error > r.MaxError || r.Mode == "contact" && (current.AnchorHit?.NearSurface != true || missedVertex))
++            if (!MeetsGoal(r,current,error))
+                 throw new SolveFailure("target not reached", new
+                 {
+                     frame = t, bestMeasured = Math.Min(FkSolve.Residual(r,old),error), error,
+diff --git a/Pmm/FkPosePath.cs b/Pmm/FkPosePath.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b0fd263336f297160e9ac4c44922eb786bf5012
+--- /dev/null
++++ b/Pmm/FkPosePath.cs
+@@ -0,0 +1,68 @@
++using Candidate = FkPoseSearch.Candidate;
++
++// Input rows contain only proposals eligible for that frame. The two window
++// endpoints and any available neighbors are fixed, never proposed edits.
++static class FkPosePath
++{
++    sealed record State(State? Prior, double[] Angles, Candidate? Choice, int Changes, double Travel, double Margin)
++    {
++        public bool BetterThan(State other) => Changes != other.Changes ? Changes < other.Changes :
++            Travel != other.Travel ? Travel < other.Travel : Margin > other.Margin;
++    }
++
++    static bool Connect(State from, double[] to, double? step, double acceleration)
++    {
++        for (int i = 0; i < to.Length; i++)
++        {
++            double velocity = to[i]-from.Angles[i];
++            if (!double.IsFinite(velocity) || step is double bound && (Math.Abs(velocity) >= 180 || Math.Abs(velocity) > bound)) return false;
++            if (from.Prior is not null &&
++                Math.Abs(velocity-(from.Angles[i]-from.Prior.Angles[i])) > acceleration) return false;
++        }
++        return true;
++    }
++
++    public static Candidate[]? Select(Candidate[][] rows, double[] first, double[] last,
++        double maxStep, double maxAcceleration, double[]? before = null, double[]? after = null)
++    {
++        static State Guard(State? prior, double[] angles) => new(prior,angles,null,0,0,double.PositiveInfinity);
++        State start = Guard(before == null ? null : Guard(null,before),first);
++        IEnumerable<State> frontier = [start];
++        foreach (var row in rows)
++        {
++            // Future acceleration depends on two consecutive poses. Paths with
++            // the same pair have identical remaining options.
++            var next = new Dictionary<(Candidate?,Candidate),State>();
++            foreach (var previous in frontier)
++            foreach (var candidate in row)
++            {
++                if (!Connect(previous,candidate.Angles,maxStep,maxAcceleration)) continue;
++                var key = (previous.Choice,candidate);
++                var state = new State(previous,candidate.Angles,candidate,
++                    previous.Changes+candidate.Changed, previous.Travel+candidate.Travel,
++                    Math.Min(previous.Margin,candidate.Margin));
++                if (!next.TryGetValue(key,out var old) || state.BetterThan(old)) next[key] = state;
++            }
++            if (next.Count == 0) return null;
++            frontier = next.Values;
++        }
++
++        State? best = null;
++        foreach (var end in frontier)
++        {
++            if (!Connect(end,last,maxStep,maxAcceleration)) continue;
++            // The old step outside the window is fixed. Only its acceleration
++            // relative to our last edited step is part of the solve budget.
++            if (after != null && !Connect(Guard(end,last),after,null,maxAcceleration)) continue;
++            if (best == null || end.BetterThan(best)) best = end;
++        }
++        if (best == null) return null;
++        var choices = new Candidate[rows.Length];
++        for (int i = rows.Length-1; i >= 0; i--)
++        {
++            choices[i] = best!.Choice!;
++            best = best.Prior;
++        }
++        return choices;
++    }
++}
+diff --git a/Pmm/FkPoseSearch.cs b/Pmm/FkPoseSearch.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..28a49460954a85ccc8afef183df4d3e1285ec570
+--- /dev/null
++++ b/Pmm/FkPoseSearch.cs
+@@ -0,0 +1,124 @@
++using System.Numerics;
++using Pivot = FkSearch.Pivot;
++
++// Proposals only. The caller must check stored keys, observation limits and protected contacts.
++static class FkPoseSearch
++{
++    internal readonly record struct End(Vector3 Point, Vector3 Direction);
++    internal record Candidate(double[] Angles, double Distance, double Degrees,
++        int Changed, double Travel, double Margin);
++    internal record Search(Candidate[] Choices, int Tested);
++
++    static End Turn(End value, Pivot p, double delta)
++    {
++        if (delta == 0) return value;
++        var q = Quaternion.CreateFromAxisAngle(p.Axis, (float)(delta * Math.PI / 180));
++        return new(Vector3.Transform(value.Point-p.Position,q)+p.Position, Vector3.Transform(value.Direction,q));
++    }
++
++    // A hinge traces circles in the plane perpendicular to its axis. The dot
++    // product of each rotated projection with its target is A cos(t) + B sin(t).
++    static (double A, double B) Projection(Vector3 axis, Vector3 from, Vector3 to)
++    {
++        var u = Vector3.Cross(axis,from);
++        return (Vector3.Dot(u,Vector3.Cross(axis,to)), Vector3.Dot(u,to));
++    }
++
++    public static Search Find(End initial, End goal, Pivot[] chain,
++        double distanceLimit, double angleLimit, int iterations)
++    {
++        Template.Require(chain.Length is >= 1 and <= 4 && iterations > 0 &&
++            double.IsFinite(distanceLimit) && distanceLimit >= 0 && angleLimit is >= 0 and <= 180,
++            "invalid pose search bounds");
++        static Vector3 Unit(Vector3 v)
++        {
++            Template.Require(float.IsFinite(v.LengthSquared()) && v.LengthSquared() > 0, "unknown pose direction");
++            return Vector3.Normalize(v);
++        }
++        initial = initial with { Direction = Unit(initial.Direction) };
++        goal = goal with { Direction = Unit(goal.Direction) };
++        var original = chain.Select(p => p.Original).ToArray();
++        var angles = original.ToArray();
++        var choices = new List<Candidate>();
++        int tested = 0;
++
++        End Forward(int count)
++        {
++            var v = initial;
++            for (int i = 0; i < count; i++) v = Turn(v,chain[i],angles[i]-original[i]);
++            return v;
++        }
++
++        void Record()
++        {
++            tested++;
++            if (choices.Any(c => c.Angles.SequenceEqual(angles))) return;
++            var v = Forward(chain.Length);
++            double distance = Vector3.Distance(v.Point,goal.Point);
++            double degrees = Math.Atan2(Vector3.Cross(v.Direction,goal.Direction).Length(),
++                Vector3.Dot(v.Direction,goal.Direction))*180/Math.PI;
++            Template.Require(double.IsFinite(distance) && double.IsFinite(degrees), "invalid pose geometry");
++            var deltas = angles.Zip(original,(a,b) => Math.Abs(a-b)).ToArray();
++            var margin = chain.Select((p,i) => Math.Min(angles[i]-p.Limit.Min,p.Limit.Max-angles[i])).Min();
++            choices.Add(new(angles.ToArray(),distance,degrees,deltas.Count(d => d != 0),deltas.Sum(),margin));
++        }
++
++        // Normalize the direction chord into model units using this chain's reach.
++        // This weight only guides iteration. Neither author's limit is relaxed.
++        double radius = chain.Max(p => (double)Vector3.Distance(initial.Point,p.Position));
++        double weight = radius == 0 ? 1 : radius*radius;
++        void Improve(int j)
++        {
++            var p = chain[j];
++            var from = Forward(j);
++            var to = goal;
++            for (int i = chain.Length-1; i > j; i--) to = Turn(to,chain[i],original[i]-angles[i]);
++            var point = Projection(p.Axis,from.Point-p.Position,to.Point-p.Position);
++            var aim = Projection(p.Axis,from.Direction,to.Direction);
++            double a = point.A+weight*aim.A, b = point.B+weight*aim.B;
++            if (a == 0 && b == 0) return;
++            double preferred = p.Original + Math.Atan2(b,a)*180/Math.PI;
++            // The nearest end of the bounded arc can lie across the signed wrap.
++            double arc = Math.IEEERemainder(preferred,360);
++            if (arc >= p.Limit.Min && arc <= p.Limit.Max) angles[j] = arc;
++            else
++            {
++                double Error(double angle) => Math.Abs(Math.IEEERemainder(angle-arc,360));
++                angles[j] = Error(p.Limit.Min) < Error(p.Limit.Max) ? p.Limit.Min : p.Limit.Max;
++            }
++        }
++
++        Record();
++        // Enumerate distinct joint subsets, including a proximal hinge alone.
++        // Retain alternatives for subsequent continuity and contact checks.
++        for (int mask = 1; mask < 1 << chain.Length; mask++)
++        {
++            int[] active = Enumerable.Range(0,chain.Length).Where(i => (mask & (1 << i)) != 0).ToArray();
++            void Refine(int seed, double angle)
++            {
++                original.CopyTo(angles,0);
++                if (seed >= 0) angles[seed] = angle;
++                for (int pass = 0; pass < iterations; pass++)
++                {
++                    bool changed = false;
++                    foreach (int j in active)
++                    {
++                        var old = angles[j];
++                        Improve(j);
++                        changed |= angles[j] != old;
++                    }
++                    if (!changed) break;
++                }
++                Record();
++            }
++            Refine(-1,0);
++            foreach (int i in active.Skip(1))
++            {
++                Refine(i,chain[i].Limit.Min);
++                Refine(i,chain[i].Limit.Max);
++            }
++        }
++        return new(choices.OrderByDescending(c => c.Distance <= distanceLimit && c.Degrees <= angleLimit)
++            .ThenBy(c => c.Changed).ThenBy(c => c.Travel).ThenByDescending(c => c.Margin).ToArray(),tested);
++    }
++}
+diff --git a/Pmm/FkSolve.cs b/Pmm/FkSolve.cs
+index f5b2f725301e85fd593cd55b442cf7caf774ba2d..586de9bbbba718875f5277dbf3e0efdfb48de18b 100644
+--- a/Pmm/FkSolve.cs
++++ b/Pmm/FkSolve.cs
+@@ -7,7 +7,9 @@ using static Workspace;
+ record JointLimit(string Track, int PmxIndex, string Axis, double Min, double Max);
+ record SolveRequest(string Revision, int Actor, int Start, int End, string Mode, ContactRequest Goal,
+     JointLimit[] Joints, int Iterations, double MaxError, double MaxStep, double MaxAcceleration,
+-    ContactRequest[]? Protect = null);
++    ContactRequest[]? Protect = null,
++    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
++    PoseIntentRequest? PoseIntent = null);
+ sealed class SolveFailure(string message, object evidence) : Exception(message)
+ {
+     public object Evidence { get; } = evidence;
+@@ -96,6 +98,7 @@ static class FkSolve
+         Require(r.Revision == revision, "stale solve revision");
+         var joints = Bind(scene,scope,r);
+         var probe = Probe(scene,r,r.Goal);
++        var directed = r.PoseIntent == null ? null : new DirectedFk(scene,scope,r,joints,r.PoseIntent);
+         var edits = new List<Edit>();
+         var trials = new List<object>();
+         var original = new Dictionary<int,ContactFrame>();
+@@ -119,7 +122,13 @@ static class FkSolve
+                     if (scope.Locks.Any(g => g.Track == joint.Limit.Track && g.Start <= f && f < g.End))
+                         throw new SolveFailure("manual lock " + joint.Limit.Track,
+                             new { frame = f, bestMeasured = initial, blocked = joint.Limit, tested = 1 });
+-                var result = FkSearch.Find(measurement, joints.Select(j => j.Pivot(playback,f)).ToArray(), r);
++                var pivots = joints.Select(j => j.Pivot(playback,f)).ToArray();
++                if (directed != null)
++                {
++                    directed.Propose(playback,measurement,pivots,trials);
++                    continue;
++                }
++                var result = FkSearch.Find(measurement, pivots, r);
+                 trials.Add(new { frame = f, result });
+                 for (int i = 0; i < joints.Length; i++)
+                 {
+@@ -131,6 +140,7 @@ static class FkSolve
+             }
+         }
+
++        if (directed != null) edits.AddRange(directed.Select(trials));
+         if (edits.Count == 0)
+         {
+             var worst = original.Values.MaxBy(m => Residual(r,m))!;
+@@ -140,6 +150,7 @@ static class FkSolve
+         var (data,changes) = Plan.Apply(scene,scope,edits.ToArray());
+         var candidate = new Template(scene.FileName,book.Page,data);
+         var audit = FkAudit.Check(scene,candidate,r,joints,original,trials);
++        directed?.Verify(candidate,trials);
+         var next = book with { History = [..book.History, new Step(edits.ToArray(),null)] };
+         string nextRevision = Hash(Encode(next));
+         string token = Hash(Encode(new { revision, request = r, nextRevision }));
+diff --git a/Pmm/PoseIntent.cs b/Pmm/PoseIntent.cs
+index 451a1e5b8899cf0da3191398db6e8658c731ce3c..3bf4e24db1c93d50d5270ccfdb0bad889234694b 100644
+--- a/Pmm/PoseIntent.cs
++++ b/Pmm/PoseIntent.cs
+@@ -138,7 +138,7 @@ sealed class PoseIntent
+     }
+
+     record Run(int Start, int End);
+-    public void Add(Measurement m, bool cut)
++    public IReadOnlyDictionary<string,bool?> Add(Measurement m, bool cut)
+     {
+         var limits = request.Limits;
+         var issues = new List<string>();
+@@ -184,6 +184,7 @@ sealed class PoseIntent
+             m.FacingDegrees, m.BendDegrees, m.TwistDegrees, m.CameraDegrees, m.AnchorFraming, m.View,
+             cut, travel, worldStep, jointStep, pose = m.Pose.Describe(null), checks, issues });
+         previous = m;
++        return checks;
+     }
+
+     public object Report() => new
+diff --git a/Pmm/SOLVE.md b/Pmm/SOLVE.md
+index 70ba91f7044d0ec67cd2b2bd7321503b39138f8a..48dbfc44a14c7029bb7862552035fc7613eba98f 100644
+--- a/Pmm/SOLVE.md
++++ b/Pmm/SOLVE.md
+@@ -67,3 +67,22 @@ dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
+ 角度范围含两端。PMM 用单精度四元数存储旋转。仅当读回角度越过端点且四元数与该端点写入的值逐分量相等时，按端点角度检查。相邻的其他可表示值仍按实测角度检查。连续性检查对窗外邻帧优先读取原生键，没有键时直接采样同一局部轨道和插值曲线，避免父骨旋转影响单轴判断。
+
+ 从仓库根运行 `python -B sample/fk_limits.py $cli limits-result`，用新目录复验正负限位、单精度相邻值、旋转父级下的稀疏与逐帧键及非单轴拒绝。
++
++## 同时约束作用位置与方向
++
++在已有 contact 求解请求中加入可选的 poseIntent，字段和单位沿用[姿态观测](OBSERVE.md)。省略时仍走原求解。先用自制样例生成请求，再核对编辑结果。
++
++~~~powershell
++python -B sample/solve.py $cli solve-result
++python -B sample/pose_solve.py $cli solve-result pose-solve-result
++$book = 'pose-solve-result/pair.ydlp'
++$plan = 'pose-solve-result/directed.json'
++$p = dotnet $cli solve-preview $book $plan | ConvertFrom-Json
++$p.trials | ConvertTo-Json -Depth 60
++~~~
++
++- poseIntent.revision 与外层 revision 都取当前工程修订。modelSha256 绑定求解角色。source 和 point 必须与 goal 的骨轨及局部点一致，target 必须逐帧与 contact 的世界目标一致。按骨或附件引用时附上对应模型或附件摘要。不能用随修正一起移动的参照制造达标。
++- intent 说明作者意图，axis 为有方向的局部作用轴，facing 给出参考系和局部方向或瞄准点。limits.facingDegrees 是必填的角度上限。位置误差同时受 maxError、接触带和已声明的 limits.position 约束。需要弯折或扭转检查时标定 twistAxis。需要 clearRays 时给出表面 vertices。腕心投影只说明构图。必要测量未知时不给确认令牌。
++- 窗口起止保护键不动，位置、朝向、弯折、扭转和射线要求施加在内部帧。帧间量包括与两端保护键的连接，观测的帧间量按已声明的硬切分段，关节运动预算仍按原规则检查。报告也列出保护键观测，便于比较边界。每个关节仍为一个标定轴，不同关节可使用不同轴。
++- trials 列出每帧参与比较的候选、距离和方向误差、关节余量及读回检查。选择时先少改键，再少改角度，最后比较最低关节余量。整段仍须通过接触、保护点、连续性、实际回读和独立跳帧验证。有限搜索或最终复核失败只说明本次未得到可确认的结果，不能证明全局不可达。
++- 审核 changes 和 trials 后再用 solve-apply 以同一请求和 token 另存。工程保存普通可编辑的 FK 键。需要再次 observe 时更新 poseIntent.revision 为新工程修订。样例用普通 preview 和 compare 重现相同修订并核对第 17 至 19 帧，另含跟随另一角色、非共轴补偿和真实掌面遮挡对照。几何通过不等于作者认可表演。
+diff --git a/sample/pose_solve.py b/sample/pose_solve.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..afb281468e9c47dc80e3e21259c02eb7fe370003
+--- /dev/null
++++ b/sample/pose_solve.py
+@@ -0,0 +1,236 @@
++"""Synthetic point-matched, opposite wrist axes. Run after sample/solve.py."""
++import hashlib
++import json
++import math
++from pathlib import Path
++import struct
++import subprocess
++import sys
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, fixture, out = map(Path,sys.argv[1:])
++out.mkdir()
++rig = fixture/"rig"
++for asset in ["actor.pmx","white.bmp","marker.x","table.x","grip.x"]:
++    (out/asset).write_bytes((rig/asset).read_bytes())
++
++
++def save(name,data):
++    p = out/(name+".json")
++    p.write_text(json.dumps(data,indent=2),encoding="utf8")
++    return p
++
++
++def cli(*args, error=None):
++    p = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
++    if error:
++        assert p.returncode==1 and error in json.loads(p.stderr)["error"],(args,p.stderr)
++        return json.loads(p.stderr)
++    assert p.returncode==0,(args,p.stderr)
++    return json.loads(p.stdout) if p.stdout else None
++
++
++def snapshot():
++    return {p.relative_to(out):p.read_bytes() if p.is_file() else None for p in out.rglob("*")}
++
++
++def xyz(v):
++    return tuple(v[k] for k in "xyz")
++
++
++raw = rig/"source.pmm"
++keys = {(t["track"],k["frame"]): k["offset"] for t in cli("inspect",raw,932)["timing"]["tracks"] for k in t["keys"]}
++track = "m7/b3"
++policy = save("scope",dict(actor=7,start=0,end=49,tracks=["m7/b1","m7/b2",track],locks=[]))
++goal = dict(source=track,point=[0,0,0],axis=[0,0,1],accessory=2,targetPoint=[0,.5,0],tolerance=.00005)
++query = save("probe",dict(actor=7,tracks=[track],start=3,end=6,detail=True,contact=goal,verifyFrames=[3,4,5]))
++joint = dict(track=track,pmxIndex=3,axis="Y",min=-135,max=135)
++for label,angle in [("right",90),("left",-90),("side",0)]:
++    data = bytearray(raw.read_bytes())
++    # Both actors start at identity in this window. Place the wrist pivot
++    # on the authored table top, so wrist rotation cannot affect its position.
++    rad = math.radians(angle)
++    struct.pack_into("<7f",data,keys[track,4]+32,0,-.56,-.19,0,math.sin(rad/2),0,math.cos(rad/2))
++    source = out/(label+".pmm")
++    source.write_bytes(data)
++    book = out/(label+".ydlp")
++    cli("import",source,932,policy,book)
++    info = cli("info",book)
++    request = dict(actor=7,start=3,end=6,revision=info["revision"],mode="contact",goal=goal,
++                   joints=[joint],iterations=32,maxError=.00005,maxStep=110,maxAcceleration=200)
++    path = save(label+"-position",request)
++    prior = snapshot()
++    sample = cli("observe",book,query)["contact"]["samples"][1]
++    assert sample["frame"]==4 and sample["anchorHit"]["nearSurface"]
++    assert sample["range"]<=request["maxError"]
++    assert math.dist(xyz(sample["anchor"]),(-2.205,9.54,-.19))<1e-5
++    assert math.dist(xyz(sample["axis"]),(math.sin(rad),0,math.cos(rad)))<1e-6
++    refusal = cli("solve-preview",book,path,error="no FK change")
++    cli("solve-apply",book,path,"none",out/"rejected.ydlp",error="no FK change")
++    assert prior==snapshot()
++    save(label+"-before",dict(sample=sample,refusal=refusal))
++    print("PASS position only",label,"anchor",xyz(sample["anchor"]),"axis",xyz(sample["axis"]),flush=True)
++
++data = bytearray(raw.read_bytes())
++for trackId,frame in [("accessory/2",0),("accessory/8",28)]:
++    flag=keys[trackId,frame]+(12 if frame==0 else 16)
++    assert data[flag]==1, (trackId,flag,data[flag])
++    data[flag]=0
++for f in range(16,21):
++    rad = math.radians(90 if f==18 else 0)
++    struct.pack_into("<7f",data,keys[track,f]+32,.34,-.16,-.19,0,math.sin(rad/2),0,math.cos(rad/2))
++source = out/"pair.pmm"
++source.write_bytes(data)
++book = out/"pair.ydlp"
++cli("import",source,932,policy,book)
++contact = dict(source=track,point=[0,0,0],axis=[0,0,1],targetBone="m19/b3",targetPoint=[-.34,-.16,-.19],tolerance=.00005)
++query = save("pair-observe",dict(actor=7,tracks=[track],start=16,end=21,detail=True,contact=contact,verifyFrames=[17,18,19]))
++samples = cli("observe",book,query)["contact"]["samples"]
++assert all(s["range"]<=contact["tolerance"] and s["anchorHit"]["nearSurface"] for s in samples)
++assert math.dist(xyz(samples[2]["axis"]),(1,0,0))<1e-6
++
++
++def digest(p):
++    return hashlib.sha256(p.read_bytes()).hexdigest().upper()
++
++
++sha = digest(out/"actor.pmx")
++revision = cli("info",book)["revision"]
++intent = dict(revision=revision,modelSha256=sha,source=track,point=[0,0,0],axis=[0,0,1],twistAxis=[0,1,0],
++              target=dict(frame="m19/b3",sha256=sha,point=contact["targetPoint"]),
++              facing=dict(frame="world",point=[0,0,0],axis=[-1,0,0]),vertices=[60,64,68],
++              intent="present sideways",limits=dict(position=.00005,facingDegrees=.001,
++                  bendDegrees=.001,absoluteTwistDegrees=91,jointStepDegrees=91))
++options = dict(revision=revision,actor=7,start=17,end=20,mode="contact",goal=contact,joints=[joint],
++               iterations=32,maxError=.00005,maxStep=91,maxAcceleration=181,poseIntent=intent)
++plan = save("directed",options)
++before = snapshot()
++preview = cli("solve-preview",book,plan)
++assert before==snapshot()
++save("solution",preview)
++assert len(preview["changes"])==1
++change = preview["changes"][0]
++assert change["frame"]==18 and change["track"]==track and change["action"]=="hingeY"
++assert abs(change["after"][0]+90)<.001
++assert preview["audit"]["peakError"]<=.00005
++assert preview["audit"]["unchangedGuards"]==[16.5,17,19,19.5]
++report = preview["trials"][-1]["poseIntent"]
++center = report["samples"][1]
++assert center["checks"]["facing"] and center["checks"]["twist"]
++assert center["anchorFraming"]["visibility"]=="not cast"
++assert len(center["view"]["points"])==3
++assert math.dist(xyz(center["axis"]),(-1,0,0))<1e-5
++assert math.dist(xyz(center["anchor"]),xyz(samples[2]["anchor"]))<1e-5
++print("PASS opposite directions at identical contact, calibrated side facing and fixed guards")
++
++
++def reject(label,spec,error,project=book):
++    path = save(label,spec)
++    prior = snapshot()
++    cli("solve-apply",project,path,preview["token"],out/"rejected.ydlp",error=error)
++    assert snapshot()==prior
++    print("PASS refused",label)
++
++
++reject("stale",dict(options,maxAcceleration=182),"stale solve preview")
++reject("unbound",dict(options,poseIntent=dict(intent,axis=None)),"calibrated axis")
++reject("revision",dict(options,revision="old"),"stale solve revision")
++reject("digest",dict(options,poseIntent=dict(intent,modelSha256="old")),"stale pose binding")
++reject("step",dict(options,maxStep=45),"no continuous path")
++reject("protected",dict(options,protect=[dict(contact,point=[.2,0,0])]),"no verified pose")
++reject("vertex",dict(options,goal=dict(contact,vertex=0)),"no verified pose")
++for label,adjust in [("unknown-view",dict(vertices=[],limits=dict(intent["limits"],clearRays=True))),
++                     ("unknown-twist",dict(twistAxis=None)),
++                     ("limited",dict(limits=dict(intent["limits"],absoluteTwistDegrees=30)))]:
++    reject(label,dict(options,poseIntent=dict(intent,**adjust)),"no verified pose")
++locked = out/"locked.ydlp"
++lockedScope = save("locked",dict(json.loads(policy.read_bytes()),locks=[dict(track=track,start=18,end=19)]))
++cli("import",source,932,lockedScope,locked)
++rev = cli("info",locked)["revision"]
++reject("manual-lock",dict(options,revision=rev,poseIntent=dict(intent,revision=rev)),"manual lock",locked)
++
++after = out/"after.ydlp"
++assert cli("solve-apply",book,plan,preview["token"],after)==preview
++assert cli("info",after)["revision"]==preview["nextRevision"]
++obs = dict(actor=7,tracks=[track],start=17,end=20,detail=True,verifyFrames=[17,18,19],
++           poseIntent=dict(intent,revision=preview["nextRevision"]))
++result = cli("observe",after,save("readback",obs))
++assert result["poseIntent"]==report and all(v["equal"] for v in result["observation"]["verified"])
++native = out/"solved.pmm"
++assert cli("export",after,native)==cli("inspect",native,932)
++offset = keys[track,18]+44
++updated = native.read_bytes()
++assert updated[:offset]==data[:offset] and updated[offset+16:]==data[offset+16:]
++assert math.dist(struct.unpack_from("<4f",updated,offset),(0,-math.sqrt(.5),0,math.sqrt(.5)))<1e-6
++fresh = out/"fresh.ydlp"
++cli("import",native,932,policy,fresh)
++again = dict(obs,poseIntent=dict(intent,revision=cli("info",fresh)["revision"]))
++assert cli("observe",fresh,save("native-readback",again))["poseIntent"]==report
++undo = out/"undo.ydlp"
++cli("undo",after,preview["nextRevision"],undo)
++assert undo.read_bytes()==book.read_bytes() and source.read_bytes()==data
++print("PASS approved native rotation only, reimport, observe and exact undo")
++
++edit = save("edit",[dict(track=track,frame=18,action="hingeY",values=change["after"])])
++patch = cli("preview",book,edit)
++assert patch["token"]==preview["nextRevision"]
++cli("compare",book,edit,patch["token"],out/"review","17,18,19")
++rows=json.loads((out/"review/compare.json").read_bytes())
++assert [r["f"] for r in rows]==[17,18,19] and [r["changed"]>0 for r in rows]==[False,True,False]
++print("PASS public key review matches solved revision and both neighboring images")
++
++# Require actual surface rays, not a ray to the wrist inside the hand.
++assert [p["visibility"] for p in center["view"]["points"]]==["blocked","blocked","clear"]
++rays = dict(intent,limits=dict(intent["limits"],clearRays=True))
++reject("real-obstruction",dict(options,poseIntent=rays),"no verified pose")
++clear = save("clear",dict(options,poseIntent=dict(rays,vertices=[68])))
++assert cli("solve-preview",book,clear)["trials"][-1]["poseIntent"]["samples"][1]["checks"]["clearRays"]
++print("PASS selected surface rays only, real occluder and clear endpoint")
++
++# A moving target on actor 19. Its wrist turns around Z and the other
++# wrist follows the rotated rim. Use the independent 2D rotation equation.
++def variant(name,blob,spec):
++    src = out/(name+".pmm")
++    src.write_bytes(blob)
++    take = out/(name+".ydlp")
++    cli("import",src,932,policy,take)
++    rev = cli("info",take)["revision"]
++    spec = dict(spec,revision=rev,poseIntent=dict(spec["poseIntent"],revision=rev))
++    path = save(name+"-solve",spec)
++    proposal = cli("solve-preview",take,path)
++    assert src.read_bytes()==blob and proposal["audit"]["peakError"]<=spec["maxError"]
++    save(name+"-proposal",proposal)
++    return proposal
++
++
++zjoint = dict(joint,axis="Z")
++moving = bytearray(data)
++for f,deg in [(17,10),(18,20),(19,30)]:
++    a = math.radians(deg)
++    struct.pack_into("<4f",moving,keys["m19/b3",f]+44,0,0,math.sin(a/2),math.cos(a/2))
++    dx = .68-.34*math.cos(a)+.16*math.sin(a)
++    dy = -.34*math.sin(a)-.16*math.cos(a)
++    struct.pack_into("<7f",moving,keys[track,f]+32,dx,dy,-.19,0,0,0,1)
++follow = dict(intent,axis=[1,0,0],twistAxis=[0,0,1],
++              facing=dict(intent["target"],axis=[1,0,0]))
++motion = variant("moving",moving,dict(options,start=16,end=21,joints=[zjoint],poseIntent=follow))
++assert [c["frame"] for c in motion["changes"]]==[17,18,19]
++assert all(abs(c["after"][0]-10*(c["frame"]-16))<.001 for c in motion["changes"])
++print("PASS moving reference on partner and locally calibrated X")
++
++# The contact point is the origin for this independent construction.
++# A 90 degree wrist turn about Z at (1,-1,0) moves it to (0,-2,0).
++# The elbow about X at (0,-1,1) restores the point, sending +Y to +Z.
++two = bytearray(data)
++struct.pack_into("<3f",two,keys["m7/b2",18]+32,.34,-2.56,.81)
++struct.pack_into("<7f",two,keys[track,18]+32,1,1.4,-1,0,0,0,1)
++offset = [-1,1,0]
++pose = dict(intent,point=offset,axis=[1,0,0],twistAxis=[0,0,1],
++            facing=dict(intent["facing"],axis=[0,0,1]))
++elbow = dict(joint,track="m7/b2",pmxIndex=2,axis="X")
++pair = variant("compensation",two,dict(options,joints=[zjoint,elbow],goal=dict(contact,point=offset),poseIntent=pose))
++assert {c["track"] for c in pair["changes"]}=={track,"m7/b2"}
++assert all(abs(c["after"][0]-90)<.001 for c in pair["changes"])
++assert pair["trials"][0]["before"]>89
++print("PASS two non-coaxial joints restore the same contact while changing direction")

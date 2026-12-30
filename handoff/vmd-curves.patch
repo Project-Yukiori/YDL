@@ -1,0 +1,546 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..7febe422ab5e2a210412fd1ef903a3c4cbfe6953 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -61,6 +61,11 @@ jobs:
+         run: python -B sample/reopen.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll reopen-result
+       - name: Verify VMD model and scene interchange against independent bytes
+         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
++      - name: Verify VMD incoming curves by native offsets and playback
++        run: |
++          python -B sample/vmd_curves.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-curves-result
++          if ($LASTEXITCODE) { throw 'VMD curve checks failed' }
++          dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --vmd-curves vmd-curves-result/edited.vmd
+       - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
+         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
+       - name: Compare original and retimed PMM events, cut pairs and reopened pixels
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..44bd16d575298b585c35c39c57cf4480cf096985 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -36,4 +36,5 @@ __pycache__/
+ /bridge-result/
+ /keys-result/
+ /relink-result/
++/vmd-curves-result/
+ /capacity-result/
+diff --git a/Audit.cs b/Audit.cs
+index 1e764679882ca30824dc0a4dd79f65980cb3413e..f54e6bd11b143c6ba31534f4ba8289551a462dc0 100644
+--- a/Audit.cs
++++ b/Audit.cs
+@@ -2,9 +2,10 @@ using System.Text.Json;
+
+ static partial class Scene
+ {
+-    static byte[] Audit(View before, View after)
++    static byte[] Audit(View before, View after, CurvePlan curves)
+     {
+         var edits = new List<object>();
++        var segments = new List<object>();
+         var shifts = new List<object>();
+         var guards = before.Protected.Concat(after.Protected).ToLookup(x => x.Track);
+         foreach (var (id,b) in before.Beats)
+@@ -35,6 +36,27 @@ static partial class Scene
+                 // there is no evaluator here to disprove an effect, so protect the hold.
+                 int start = i == 0 ? 0 : Math.Min(old[i-1].AbsoluteFrame,next[i-1].AbsoluteFrame)+1;
+                 int end = i+1 == old.Length ? int.MaxValue : Math.Max(old[i+1].AbsoluteFrame,next[i+1].AbsoluteFrame);
++                var changes = curves.Changes(a.Id);
++                if (changes != null)
++                {
++                    Require(i > 0 && old[i-1].Beat == a.Beat && a.AbsoluteFrame-old[i-1].AbsoluteFrame > 1,
++                        $"{a.Id}: curve needs an incoming segment within one beat with an interior frame");
++                    var left = old[i-1];
++                    var movedLeft = next[i-1];
++                    segments.Add(new
++                    {
++                        id=a.Id, track=a.Track, beat=a.Beat, order=a.Key.N("order"),
++                        left=left.Id, from=left.AbsoluteFrame, to=a.AbsoluteFrame,
++                        newFrom=movedLeft.AbsoluteFrame, newTo=b.AbsoluteFrame,
++                        incoming=new[] { movedLeft.AbsoluteFrame+1,b.AbsoluteFrame }, changes
++                    });
++                    // Pure control changes affect the open segment. Protect the
++                    // stored destination key as well. A move or pose edit keeps
++                    // the original, wider protection on both sides.
++                    if (a.AbsoluteFrame == b.AbsoluteFrame &&
++                        a.Key.GetProperty("value").GetRawText() == b.Key.GetProperty("value").GetRawText())
++                        end = checked(b.AbsoluteFrame+1);
++                }
+                 var hits = guards[track.Key].Where(g => g.Start < end && g.End > start)
+                     .Distinct().OrderByDescending(g => g.Pin is "timeline" or "beat")
+                     .Select(g => $"{g.Pin}/{g.Id} [{g.Start},{g.End})").ToArray();
+@@ -46,6 +68,10 @@ static partial class Scene
+             }
+         }
+         Require(edits.Count + shifts.Count > 0, "no changes");
++        if (segments.Count > 0)
++            return JsonSerializer.SerializeToUtf8Bytes(new {
++                sourceSha256=before.SourceSha256, resultSha256=after.SourceSha256, shifts, edits, segments
++            },ViewJson);
+         return JsonSerializer.SerializeToUtf8Bytes(new {
+             sourceSha256=before.SourceSha256, resultSha256=after.SourceSha256, shifts, edits
+         },ViewJson);
+diff --git a/Pmm/Checks/Program.cs b/Pmm/Checks/Program.cs
+index ec612cd170ddd2c1f46d3e6260f7e0ad16f7c792..a5902c8caa1a7c345a5cf8471e1f78042fb9507a 100644
+--- a/Pmm/Checks/Program.cs
++++ b/Pmm/Checks/Program.cs
+@@ -1,6 +1,30 @@
+ using System.Numerics;
+ using Yukiori.Core;
+
++if (args is ["--vmd-curves", var motionPath])
++{
++    using var input = File.OpenRead(motionPath);
++    var motion = Yukiori.Formats.VmdReader.Read(input);
++    var clip = Yukiori.Application.MmdBoneMotionAdapter.Convert(motion);
++    var curves = clip.Tracks.Single(t => t.BoneName == "Arm").Keys.Single(k => k.Frame == 20).Curves;
++    var camera = new Yukiori.Application.RuntimeSceneTrackSampler(motion).CameraAt(10)
++        ?? throw new InvalidDataException("missing camera");
++    // The authored controls have x1+x2=127, so t=1/2 gives exactly half progress.
++    // y1+y2=169-3i. Normalize the camera channels back to progress.
++    double[] samples = [curves.X.Evaluate(.5),curves.Y.Evaluate(.5),curves.Z.Evaluate(.5),curves.Rotation.Evaluate(.5),
++        camera.LookAt.X,camera.LookAt.Y/2,camera.LookAt.Z/3,camera.Angle.X,
++        (-20-camera.Distance)/10,(camera.Fov-30)/20];
++    for (int i=0; i<samples.Length; i++)
++    {
++        int channel = i<4 ? i : i-4;
++        double expected = .125 + 3.0*(169-3*channel)/(8*127);
++        if (!double.IsFinite(samples[i]) || Math.Abs(samples[i]-expected)>1e-6)
++            throw new InvalidDataException($"sample {i}: {samples[i]} vs {expected}");
++    }
++    Console.WriteLine("PASS effective bone slices and camera playback at frame 10");
++    return;
++}
++
+ if (args is ["--groups", var portraits])
+ {
+     PortraitChecks.Run(portraits);
+diff --git a/Shot.cs b/Shot.cs
+index 5021020c7d8c167eaf2e3dcb06f22bbe4f2e94bb..ff47be587f0d7690ca4ab55b2a8761b7f392ad82 100644
+--- a/Shot.cs
++++ b/Shot.cs
+@@ -12,6 +12,7 @@ static partial class Scene
+         var view = Expand(source);
+         var tracks = Index(view.ProjectRoot,"tracks");
+         var fields = new Dictionary<J,byte[]>();
++        var curves = new CurvePlan();
+         var shifted = new Dictionary<string,int>();
+         foreach (string line in text.Split('\n'))
+         {
+@@ -21,16 +22,23 @@ static partial class Scene
+             string id = tokens[1];
+             var keys = view.Keys.Values.Where(k => k.Track == id).ToArray();
+             Require(keys.Length != 0,"empty track "+id);
+-            J At(string at,string kind)
++            Moment KeyAt(string at,string kind)
+             {
+                 Require(tracks[id].S("kind")==kind && at.StartsWith('@'),id+": expected "+kind+" @frame");
+                 int target = int.Parse(at[1..],System.Globalization.CultureInfo.InvariantCulture);
+                 var key = keys.SingleOrDefault(k => checked(k.AbsoluteFrame+shifted.GetValueOrDefault(id)) == target);
+                 Require(key != null,"missing key "+id+at);
+-                return key!.Key.GetProperty("value");
++                return key!;
+             }
++            J At(string at,string kind) => KeyAt(at,kind).Key.GetProperty("value");
+             switch (tokens)
+             {
++                case ["curve",_,var at,var channel,var x1,var y1,var x2,var y2]:
++                    string kind = tracks[id].S("kind");
++                    Require(view.ProjectRoot.N("version")==2 && at.Length>1 && at[1..].All(char.IsAsciiDigit),
++                        "expected v2 curve track @frame channel x1 y1 x2 y2");
++                    curves.Add(KeyAt(at,kind),kind,channel,[x1,y1,x2,y2],fields);
++                    break;
+                 case ["shift",_,var offset]:
+                     int delta = int.Parse(offset,System.Globalization.CultureInfo.InvariantCulture);
+                     Require(delta != 0 && shifted.TryAdd(id,delta),"duplicate or zero shift "+id);
+@@ -56,8 +64,9 @@ static partial class Scene
+                 default: throw new InvalidDataException("syntax: "+line);
+             }
+         }
++        curves.Finish(view,fields);
+         byte[] result = Rewrite(source,view,fields);
+         var next = Expand(result);
+-        return (result,Audit(view,next),scriptBytes);
++        return (result,Audit(view,next,curves),scriptBytes);
+     }
+ }
+diff --git a/VMD.md b/VMD.md
+index 9c74882da901c3b8113b06fd46d364077edf1b5e..15d09832b84a9890f8370bb69dbbf067d6853c43 100644
+--- a/VMD.md
++++ b/VMD.md
+@@ -52,9 +52,34 @@ VMD 不携带锁、资源、模型绑定、PMX 下标、角色身份、节拍结
+ dotnet $io export-vmd vmd-result/guarded.ydlp vmd-result/motion-only.vmd --motion-only
+ ```
+
++## 精修已有键的入段曲线
++
++在已导入的 YDLP1 v2 中，以轨道 ID、目标键的绝对帧和通道为准。使用前请用 `show` 核实轨道与相邻键。示例基于下面自制的 source.ydlp。
++
++~~~text
++curve t0 @20 rotation 11 21 101 109
++curve t3 @20 distance 17 98 110 71
++~~~
++
++四个数依次为 x1、y1、x2、y2，均为 0 到 127 的无符号十进制整数。骨骼可选 x、y、z、rotation。镜头另有 distance、fov，前三个通道作用于观察目标。指令顺序有效，shift 后要写移动后的帧号。仍通过 preview 核对，再用 apply 携带两端修订另存，undo 需保留旧包与脚本。修改不同通道可合在同一批。重复改同一键同一通道、无变化、无显式曲线、首键、相邻帧无内部整数采样、跨拍点、表情或不存在的键均拒绝，不自动插入。
++
++预览的 segments 按键列出原记录 order、左键 left、原端点 from/to 和新端点 newFrom/newTo。incoming 是新入段内可能变化的整数帧区间，含起点不含终点。纯曲线还保护存储控制点的右键本身，edits.possibleImpact 包含该键。合并姿态修改或时移时仍检查原有的较宽邻域。锁、keep、solve 和容量约束照常生效。
++
++changes 的 previous、controls 是固定版 Yukiori 读取的有效值。storedBefore、storedAfter 对应 show 的 curves 表。骨骼 64 字节表中，通道 c 的有效值在 16c 加 0、4、8、12。第 s 个分片包含从平坦表第 s 个字节开始的副本，可能跨过通道行边界。只同步所选通道可核对的副本。首表偏移 2、3 可能承载物理标记，无条件保留，因此 Z 和 rotation 的首表 x1 可与有效值不同。选中通道的非保留副本冲突则拒绝该项。其余通道、填充和未知字节保留。镜头每组线格式为 x1、x2、y1、y2。
++
++以下命令从仓库根运行，前两项要求已构建编辑器和交换工具，第三项需要先由 Pmm/Checks/run.ps1 构建检查程序。输出目录必须未占用。
++
++~~~powershell
++python -B sample/vmd_curves.py $editor $io vmd-curves-result
++dotnet $editor preview vmd-curves-result/source.ydlp vmd-curves-result/one.ydl
++dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --vmd-curves vmd-curves-result/edited.vmd
++~~~
++
++样例按独立字节偏移检查十个通道，再用固定版的骨骼曲线解码和镜头采样检查第 10 帧。只读首表的程序可能得到不同结果。未验证外部播放器的物理、显示或插值。
++
+ ## 支持边界
+
+ - 仅 VMD 0002，固定 CP932、30 fps。头名称最多 20 字节，骨骼与表情名各 15 字节。保留尾空格、原始段内记录顺序和省略的尾部空段计数。同类同名不同帧属于同一轨道。同名同帧、两个轨道导出同名、不可编码、非规范重复字节拼法、非零填充或其他不能逐字节回写的数据拒绝处理。
+ - 采用 MMD 左手坐标，Y 向上。骨骼为模型单位位移与局部 xyzw 四元数，表情为标量权重，镜头为目标、欧拉弧度、有符号距离、1 至 179 度整数视角和透视标志。存储使用有限 float32，导出时按最短往返十进制核对。零四元数拒绝。非零四元数在未编辑时原样保留，旋转指令会归一化目标键。
+-- YDLP1 场景 v2 的 curves 统一为各通道 [x1,y1,x2,y2]，控制点 0 至 127。骨骼前 16 字节按四通道交织，余下 48 字节用 tail 原样保存。镜头六通道各按 x1、x2、y1、y2 保存。表情无曲线。导入后可查看控制点，当前编辑指令不直接改写曲线。
++- YDLP1 场景 v2 的 curves 统一为各通道 [x1,y1,x2,y2]，控制点 0 至 127。骨骼前 16 字节按四通道交织，余下 48 字节用 tail 原样保存。镜头六通道各按 x1、x2、y1、y2 保存。表情无曲线。导入和未改曲线的导出仍保存原表。编辑入段时见上文的分片约定。
+ - 帧号范围 [0,2147483647)。VMD 与场景 JSON 各限 4 MiB，合计最多 41943 条动作和镜头记录。拒绝空文件、非空灯光、自阴影、IK 或显隐段，以及多角色、solve 或 keep 烘焙。输出写新文件，发布前再次解码并校验。未验证其他创作软件的实际播放。
+diff --git a/VmdCurves.cs b/VmdCurves.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7b6a9f3d678e2edc8e930fd7aa7a45ee79532b5
+--- /dev/null
++++ b/VmdCurves.cs
+@@ -0,0 +1,93 @@
++using System.Globalization;
++using System.Text.Json;
++using J = System.Text.Json.JsonElement;
++
++static partial class Scene
++{
++    sealed record CurveChange(string Channel, int[] Previous, int[] Controls, int[] StoredBefore, int[] StoredAfter);
++
++    // Slice s is the row-major 4 x 4 control table shifted left by s bytes.
++    // Playback reads the selected channel from its own slice. Positions 2 and
++    // 3 in slice zero are reserved and cannot be used as duplicate evidence.
++    static int[] BoneCurve(J curve, byte[] tail, int channel, int[] controls)
++    {
++        int[] previous = new int[4];
++        for (int p=0; p<4; p++)
++        {
++            int flat = 4*p + channel;
++            int value = channel == 0 ? curve[p].GetInt32() : tail[16*(channel-1)+4*p];
++            Require(value <= 127, "invalid bone slice control");
++            previous[p] = value;
++            if (flat is not (2 or 3))
++                Require(curve[p].GetInt32() == value, "inconsistent bone curve copies");
++            for (int s=1; s<=Math.Min(flat,3); s++)
++            {
++                int index = 16*(s-1) + flat-s;
++                Require(tail[index] == value, "inconsistent bone curve copies");
++                tail[index] = (byte)controls[p];
++            }
++        }
++        return previous;
++    }
++
++    sealed class CurvePlan
++    {
++        readonly Dictionary<string,byte[]> tails = [];
++        readonly Dictionary<string,List<CurveChange>> edits = [];
++
++        public void Add(Moment target, string kind, string channel, string[] words, Dictionary<J,byte[]> fields)
++        {
++            string[] channels = kind switch
++            {
++                "bone" => ["x","y","z","rotation"],
++                "camera" => ["x","y","z","rotation","distance","fov"],
++                _ => throw new InvalidDataException("curve requires bone or camera")
++            };
++            int index = Array.IndexOf(channels, channel);
++            Require(index >= 0, "invalid "+kind+" curve channel "+channel);
++            int[] controls = words.Select(w =>
++            {
++                Require(int.TryParse(w,NumberStyles.None,CultureInfo.InvariantCulture,out int n) && n <= 127,
++                    "expected integer curve control in [0,127]");
++                return n;
++            }).ToArray();
++            var key = target.Key;
++            var curves = key.GetProperty("curves");
++            Require(curves.GetArrayLength() == channels.Length, target.Id+": missing explicit curves");
++            var curve = curves[index];
++            if (!edits.TryGetValue(target.Id,out var changed)) edits.Add(target.Id,changed=[]);
++            Require(!changed.Any(c => c.Channel == channel), target.Id+": duplicate curve "+channel);
++            int[] stored = curve.EnumerateArray().Select(v => v.GetInt32()).ToArray();
++            int[] previous;
++            if (kind == "bone")
++            {
++                if (!tails.TryGetValue(target.Id,out var tail))
++                    tails.Add(target.Id,tail=key.GetProperty("tail").GetBytesFromBase64());
++                previous = BoneCurve(curve,tail,index,controls);
++            }
++            else previous = stored;
++            Require(!previous.SequenceEqual(controls), target.Id+": unchanged curve "+channel);
++            int[] updated = [..stored];
++            for (int i=0; i<4; i++)
++            {
++                if (kind == "bone" && index >= 2 && i == 0) continue;
++                updated[i] = controls[i];
++                if (controls[i] != previous[i])
++                    fields.Add(curve[i],JsonSerializer.SerializeToUtf8Bytes(controls[i]));
++            }
++            changed.Add(new(channel,previous,controls,stored,updated));
++        }
++
++        public void Finish(View view, Dictionary<J,byte[]> fields)
++        {
++            foreach (var (id,bytes) in tails)
++            {
++                var tail = view.Keys[id].Key.GetProperty("tail");
++                if (!tail.GetBytesFromBase64().AsSpan().SequenceEqual(bytes))
++                    fields.Add(tail,JsonSerializer.SerializeToUtf8Bytes(bytes));
++            }
++        }
++
++        public List<CurveChange>? Changes(string id) => edits.GetValueOrDefault(id);
++    }
++}
+diff --git a/sample/vmd_curves.py b/sample/vmd_curves.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d6e3d72ecbef0a9175e70c10a75d09d4136184f
+--- /dev/null
++++ b/sample/vmd_curves.py
+@@ -0,0 +1,236 @@
++"""Authored VMD 0002 records and independent offsets for incoming channel edits."""
++import base64
++from hashlib import sha256
++import json
++from pathlib import Path
++from struct import pack
++import subprocess
++import sys
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++editor, exchange, folder = sys.argv[1:]
++out = Path(folder)
++out.mkdir()
++
++
++def snapshot():
++    return {p:p.read_bytes() for p in out.iterdir()}
++
++
++def run(dll,*args,error=None):
++    if error:
++        prior = snapshot()
++    p = subprocess.run(["dotnet",dll,*map(str,args)],capture_output=True)
++    if error:
++        assert p.returncode==1 and not p.stdout and error in json.loads(p.stderr)["error"],p.stderr
++        assert prior==snapshot()
++        return
++    assert p.returncode==0 and not p.stderr,p.stderr
++    return json.loads(p.stdout) if p.stdout else None
++
++
++def write(name,data):
++    p = out/name
++    assert not p.exists()
++    p.write_bytes(data.encode() if isinstance(data,str) else data)
++    return p
++
++
++def fixed(text,n=15):
++    return text.encode("cp932").ljust(n,b"\0")
++
++
++# Native offsets grouped by x1, y1, x2, y2. Slots 2 and 3 are reserved.
++slots = [
++    [[0],[4,19,34,49],[8,23,38,53],[12,27,42,57]],
++    [[1,16],[5,20,35,50],[9,24,39,54],[13,28,43,58]],
++    [[17,32],[6,21,36,51],[10,25,40,55],[14,29,44,59]],
++    [[18,33,48],[7,22,37,52],[11,26,41,56],[15,30,45,60]],
++]
++old = [20,20,107,107]
++table = bytearray(range(160,224))
++for row in slots:
++    for offsets,value in zip(row,old):
++        for index in offsets:
++            table[index] = value
++table[2:4] = bytes([99,111])
++
++
++def bone(name,f):
++    return fixed(name)+pack("<I7f",f,f/20,-0.,f/10,0,0,0,1)+table
++
++
++def camera(f):
++    k = f/20
++    return (pack("<I7f",f,-20-10*k,k,2*k,3*k,k,0,0)+bytes([20,107,20,107])*6
++            +pack("<IB",30+f,0))
++
++
++data = (fixed("Vocaloid Motion Data 0002",30)+fixed("Test",20)+pack("<I",4)
++        +bone("Arm",20)+bone("Arm ",20)+bone("Arm",0)+bone("Arm",40)
++        +pack("<I",1)+fixed("Smile")+pack("<If",10,.5)
++        +pack("<I",3)+camera(20)+camera(0)+camera(21)+pack("<III",0,0,0))
++bone0 = 54+47
++cam0 = 54+4*111+4+23+4+32
++source = write("source.vmd",data)
++book = out/"source.ydlp"
++run(exchange,"import-vmd",source,book)
++scene = run(editor,"show",book)
++key = scene["beats"][0]["write"][0]["keys"][0]
++assert key["curves"][2][0]==99 and key["curves"][3][0]==111
++assert base64.b64decode(key["tail"])==table[16:]
++
++
++def export(project,name,expected):
++    path = out/(name+".vmd")
++    run(exchange,"export-vmd",project,path)
++    assert path.read_bytes()==expected
++    return path
++
++
++export(book,"original",data)
++channels = ["x","y","z","rotation","distance","fov"]
++points = [[17+i,98-i,110-i,71-2*i] for i in range(6)]
++commands = []
++expected = bytearray(data)
++for track,n in (("t0",4),("t3",6)):
++    for i in range(n):
++        commands.append(f"curve {track} @20 {channels[i]} "+" ".join(map(str,points[i])))
++        if track=="t0":
++            for indices,value in zip(slots[i],points[i]):
++                for off in indices:
++                    expected[bone0+off]=value
++        else:
++            a,b,c,d = points[i]
++            expected[cam0+4*i:cam0+4*i+4]=bytes([a,c,b,d])
++script = write("all.ydl","\n".join(commands))
++plan = run(editor,"preview",book,script)
++segments = {s["track"]:s for s in plan["segments"]}
++for track,n in (("t0",4),("t3",6)):
++    s = segments[track]
++    assert s["order"]==0 and s["incoming"]==[1,20] and s["from"]==0 and s["to"]==20
++    assert [e["controls"] for e in s["changes"]]==points[:n]
++    assert all(e["previous"]==old for e in s["changes"])
++    if track=="t0":
++        for i in (2,3):
++            e=s["changes"][i]
++            assert e["storedBefore"][0]==e["storedAfter"][0]==table[i]
++after = out/"after.ydlp"
++run(editor,"apply",book,script,plan["revision"],plan["nextRevision"],after)
++assert run(editor,"info",after)["revision"]==plan["nextRevision"]
++vmd = export(after,"edited",expected)
++opened = out/"again.ydlp"
++run(exchange,"import-vmd",vmd,opened)
++assert run(editor,"show",opened)==run(editor,"show",after)
++export(opened,"second",expected)
++print("PASS ten asymmetric channels, effective slices, reserved markers, opaque padding and record order")
++
++
++def apply(project,script,name):
++    result = out/(name+".ydlp")
++    p = run(editor,"preview",project,script)
++    run(editor,"apply",project,script,p["revision"],p["nextRevision"],result)
++    return result,p
++
++
++single = write("one.ydl","curve t0 @20 rotation 11 21 101 109")
++other,receipt = apply(opened,single,"other")
++reference = expected.copy()
++for offsets,value in zip(slots[3],[11,21,101,109]):
++    for off in offsets:
++        reference[bone0+off]=value
++export(other,"one",reference)
++restored = out/"undo.ydlp"
++run(editor,"undo",other,opened,single,receipt["revision"],restored)
++assert restored.read_bytes()==opened.read_bytes()
++run(editor,"undo",after,book,script,plan["revision"],out/"base.ydlp")
++assert (out/"base.ydlp").read_bytes()==book.read_bytes()
++for first,last in [("stale",plan["nextRevision"]),(plan["revision"],"stale")]:
++    run(editor,"apply",book,script,first,last,out/"refused.ydlp",error="stale preview")
++run(editor,"apply",book,single,plan["revision"],plan["nextRevision"],out/"refused.ydlp",error="stale preview")
++print("PASS subsequent single channel, independent reimport, stale approvals and both undos")
++
++pre = write("pre.ydl",commands[0]+"\nshift t0 3")
++post = write("post.ydl","shift t0 3\n"+commands[0].replace("@20","@23"))
++a,p = apply(book,pre,"pre")
++b,q = apply(book,post,"post")
++assert a.read_bytes()==b.read_bytes() and p["segments"]==q["segments"]
++assert q["segments"][0]["incoming"]==[4,23]
++assert run(editor,"preview",book,write("old.ydl","distance t3 @20 -25")).get("segments") is None
++print("PASS ordered shift, identity and old preview shape")
++
++bad = [
++    ("t0 @0 x 1 2 3 4","incoming segment"), ("t3 @21 fov 1 2 3 4","incoming segment"),
++    ("t0 @19 x 1 2 3 4","missing key"), ("t2 @10 x 1 2 3 4","bone or camera"),
++    ("t0 @20 fov 1 2 3 4","invalid bone"), ("t3 @20 lens 1 2 3 4","invalid camera"),
++    ("t0 @20 x 1 2 3 128","integer"), ("t0 @20 x 1 2 3 -1","integer"),
++    ("t0 @20 x 1 2 3 4.0","integer"), ("t0 @20 x 1 2 3","syntax"),
++    ("t0 @20 x 20 20 107 107","unchanged"), ("t3 @20 x 1 2 3 4 extra","syntax"),
++    ("t0 @20 x 1 2 3 4\n"+commands[0],"duplicate curve"),
++]
++for i,(line,reason) in enumerate(bad):
++    patch = write(f"bad{i}.ydl","distance t3 @20 -25\ncurve "+line)
++    run(editor,"apply",book,patch,"a","b",out/"refused.ydlp",error=reason)
++print("PASS invalid batches reject without writes",len(bad))
++
++for start in (0,9,20,21):
++    locked = out/f"locked{start}.ydlp"
++    locks = write(f"locks{start}.json",json.dumps([dict(id="lock",track="t0",pin="timeline",frames=[start,start+1])]))
++    run(exchange,"import-vmd",source,locked,locks)
++    run(editor,"preview",locked,single,error="protected" if start in (9,20) else None)
++    if start==21:
++        run(editor,"preview",locked,write("mixed.ydl",commands[0]+"\nrotate t0 @20 x 10"),error="protected")
++print("PASS protected interior, endpoint and wider combined pose impact")
++
++ambiguous = bytearray(data)
++ambiguous[bone0+16]=42
++conflict = out/"conflict.ydlp"
++run(exchange,"import-vmd",write("conflict.vmd",ambiguous),conflict)
++export(conflict,"preserved",ambiguous)
++run(editor,"preview",conflict,write("clash.ydl",commands[1]),error="inconsistent")
++isolated,_ = apply(conflict,single,"isolated")
++for offsets,value in zip(slots[3],[11,21,101,109]):
++    for off in offsets:
++        ambiguous[bone0+off]=value
++export(isolated,"isolated",ambiguous)
++print("PASS reject only ambiguous channel and preserve unrelated discrepancies")
++
++
++def package(obj):
++    src = json.dumps(obj).encode()
++    manifest = dict(version=1,mode="embedded",sourceSha256=sha256(src).hexdigest(),resources=[])
++    header = json.dumps(manifest,separators=(",",":")).encode()
++    return b"YDLP1"+pack("<I",len(header))+sha256(header).hexdigest().encode()+header+pack("<I",len(src))+src
++
++
++# The rotation x1 lives entirely outside the first table. The first
++# 16 bytes alone cannot establish that this edit happened.
++tail_only = write("tail.ydl","curve t0 @20 rotation 9 20 107 107")
++tail_book,tail_plan = apply(book,tail_only,"tail")
++tail_expected = bytearray(data)
++for index in (18,33,48):
++    tail_expected[bone0+index]=9
++export(tail_book,"tail",tail_expected)
++change = tail_plan["segments"][0]["changes"][0]
++assert change["storedBefore"]==change["storedAfter"] and change["controls"][0]==9
++print("PASS effective change despite unchanged first table")
++
++beat = scene["beats"][0]
++write_track = beat["write"][0]
++left = next(k for k in write_track["keys"] if k["frame"]==0)
++write_track["keys"].remove(left)
++# Other tracks still have frame-zero keys. Move only the destination track
++# into the later beat; keep the original beat for all other records.
++beat["frames"]=[0,100]
++beat["write"].remove(write_track)
++beat["write"].append(dict(track="t0",time="timeline",keys=[left]))
++scene["beats"].append(dict(id="next",frames=[1,100],write=[write_track],solve=[],keep=[]))
++run(editor,"preview",write("boundary.ydlp",package(scene)),single,error="incoming segment")
++print("PASS no curve edit across beat ownership")
++scene = run(editor,"show",book)
++key = scene["beats"][0]["write"][0]["keys"][0]
++key["curves"]=[]
++run(editor,"preview",write("empty.ydlp",package(scene)),single,error="missing explicit curves")
++assert source.read_bytes()==data
++print("PASS missing curve and source preservation")

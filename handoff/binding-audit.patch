@@ -1,0 +1,529 @@
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index 359f54b254cd68d88c6648a79297e3c30c0f8972..2a5cb623ed2b23083544a8640a4dde2b985287e0 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -101,6 +101,8 @@ jobs:
+         run: python -B sample/layers.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll layers-result
+       - name: Exercise bounded corrections, safety stops and same-frame CPU reviews
+         run: python -B sample/feedback.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result
++      - name: Check all PMM track bindings before import
++        run: python -B sample/bindings.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll bindings-result
+       - name: Verify explicit PMX selection, relocation and native copy
+         run: python -B sample/relink.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll relink-result
+       - name: Check local MCP stdio, scoped feedback and explicitly approved copy
+diff --git a/.gitignore b/.gitignore
+index b4dd109767452f89ee124d93e654177d98dffe1a..8f6c4e4c64e75896364dd9323c182d62c5214151 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -35,5 +35,6 @@ __pycache__/
+ /feedback-result/
+ /bridge-result/
+ /keys-result/
++/bindings-result/
+ /relink-result/
+ /capacity-result/
+diff --git a/Pmm/BindingAudit.cs b/Pmm/BindingAudit.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f40cce7ff82294c79444e654057f03411a9b5c9
+--- /dev/null
++++ b/Pmm/BindingAudit.cs
+@@ -0,0 +1,98 @@
++using Yukiori.Application;
++using Yukiori.Formats;
++
++static class BindingAudit
++{
++    internal sealed record Target(string Name, int Index);
++    internal sealed record Row(string Id, PmmString Raw, IReadOnlyList<PmmNameCandidate> Meanings,
++        Target[] Candidates, string? Previous)
++    {
++        public string RawHex => Convert.ToHexString(Raw.RawBytes.ToArray());
++        public object Readings => Meanings.Select(c => new { page = c.AnsiCodePage, name = c.Value });
++        public Template.Binding? Binding { get; } = Candidates is [var match] && Previous == null
++            ? new(Id, Raw.Value, match.Index, match.Name) : null;
++
++        // The first-error CLI contract predates the full report.
++        public object Failure(int actor) => new
++        {
++            actor, id = Id, name = Raw.Value, rawHex = RawHex, readings = Readings,
++            candidates = Candidates.Select(c => new { name = c.Name, index = c.Index }), previous = Previous
++        };
++    }
++
++    // Lazy so import still stops at the first invalid track, in PMM order.
++    internal static IEnumerable<Row> Match(int actor, string kind, IReadOnlyList<PmmString> names, IEnumerable<string> targets)
++    {
++        var byName = targets.Select((name, index) => new Target(name, index))
++            .ToLookup(item => item.Name, StringComparer.Ordinal);
++        var claimed = new Dictionary<int, string>();
++        for (int i = 0; i < names.Count; i++)
++        {
++            var raw = names[i];
++            var id = $"m{actor}/{kind}{i}";
++            var meanings = PmmNameResolver.DecodeCandidates(raw);
++            var matches = meanings.Select(c => c.Value).Distinct(StringComparer.Ordinal)
++                .SelectMany(name => byName[name]).OrderBy(m => m.Index).ToArray();
++            string? previous = null;
++            if (matches is [var target] && !claimed.TryAdd(target.Index, id))
++                previous = claimed[target.Index];
++            yield return new(id, raw, meanings, matches, previous);
++        }
++    }
++
++    static object Describe(PmxModel model, string kind, Target target)
++    {
++        if (kind == "b")
++        {
++            var b = model.Bones[target.Index];
++            return new { target.Index, target.Name, b.EnglishName, b.ParentIndex, b.DeformDepth, flags = (int)b.Flags };
++        }
++        var f = model.Morphs[target.Index];
++        return new { target.Index, target.Name, f.EnglishName, f.ControlPanel, type = f.Type.ToString() };
++    }
++
++    static object[] Table(int actor, string kind, IReadOnlyList<PmmString> names, PmxModel? model,
++        IEnumerable<string>? targets, out bool unique)
++    {
++        var rows = Match(actor, kind, names, targets ?? []).ToArray();
++        var conflicts = rows.Where(r => r.Previous != null).Select(r => r.Previous!).ToHashSet();
++        unique = model != null && rows.All(r => r.Binding != null);
++        return rows.Select(row =>
++        {
++            var issues = new List<string>();
++            if (model == null) issues.Add("unchecked");
++            else if (row.Candidates.Length == 0) issues.Add("unmatched");
++            else if (row.Candidates.Length > 1)
++            {
++                int distinct = row.Candidates.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count();
++                if (distinct < row.Candidates.Length) issues.Add("duplicate-name");
++                if (distinct > 1) issues.Add("ambiguous-encoding");
++            }
++            else if (row.Previous != null || conflicts.Contains(row.Id)) issues.Add("shared-target");
++            return new
++            {
++                row.Id, name = row.Raw.Value, row.RawHex, row.Readings, issues, row.Previous,
++                binding = issues.Count == 0 ? row.Binding : null,
++                candidates = model == null ? Array.Empty<object>() : row.Candidates.Select(c => Describe(model, kind, c)).ToArray()
++            };
++        }).ToArray();
++    }
++
++    public static object Report(string input, int page, ExternalPmx? selection)
++    {
++        var (doc, folder) = ExternalPmx.OpenTemplate(input, page, selection);
++        var actors = doc.Models.OrderBy(m => m.Index).ThenBy(ExternalPmx.Record, StringComparer.Ordinal).Select(m =>
++        {
++            string? chosen = selection?.FileFor(m);
++            var (status, sha256, pmx) = ExternalPmx.ReadCandidate(chosen ?? ModelTexturePath.Resolve(folder, m.Path.Value));
++            var bones = Table(m.Index, "b", m.BoneNames, pmx, pmx?.Bones.Select(b => b.Name), out bool bonesOk);
++            var morphs = Table(m.Index, "f", m.MorphNames, pmx, pmx?.Morphs.Select(f => f.Name), out bool morphsOk);
++            return new
++            {
++                m.Index, name = m.Name.Value, record = ExternalPmx.Record(m), external = chosen != null,
++                status, sha256, modelName = pmx?.Name, unique = bonesOk && morphsOk, bones, morphs
++            };
++        }).ToArray();
++        return new { doc.AnsiCodePage, unique = actors.All(a => a.unique), actors, notice = ExternalPmx.Notice };
++    }
++}
+diff --git a/Pmm/ExternalPmx.cs b/Pmm/ExternalPmx.cs
+index de1dcc5c672816845337cd863bed0f71f198d124..c1b3333836be920f7e17be4f65c953ddd0904db7 100644
+--- a/Pmm/ExternalPmx.cs
++++ b/Pmm/ExternalPmx.cs
+@@ -26,7 +26,7 @@ sealed class ExternalPmx
+                 "invalid or duplicate external PMX actor");
+             args = args[4..];
+         }
+-        Require(args is ["assets" or "inspect" or "import" or "info" or "diagnose" or "observe" or "blend" or "advise" or
++        Require(args is ["assets" or "bindings" or "inspect" or "import" or "info" or "diagnose" or "observe" or "blend" or "advise" or
+             "retime-preview" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
+         if (args is ["advise", _, _, var proposal]) Workspace.SameFolder(args[1], proposal, ".json");
+         if (args is ["compare" or "retime-compare", _, _, _, var output, _])
+@@ -35,7 +35,7 @@ sealed class ExternalPmx
+         return result;
+     }
+
+-    static string Record(PmmModel m) => Hash([m.Index, .. m.Path.RawBytes]);
++    internal static string Record(PmmModel m) => Hash([m.Index, .. m.Path.RawBytes]);
+     public string? FileFor(PmmModel m) => selected.TryGetValue(m.Index, out var choice) ? choice.File : null;
+     public static string Key(int actor) => $":pmx/{actor}";
+
+@@ -66,17 +66,27 @@ sealed class ExternalPmx
+         return File.Exists(path) ? "present" : "missing";
+     }
+
+-    static object Candidate(string? file, bool external)
++    internal static (string Status, string? Hash, PmxModel? Model) ReadCandidate(string? file)
+     {
+         string status = Status(file);
+-        if (file == null || status != "present") return new { status };
+-        if (!Path.GetExtension(file).Equals(".pmx", StringComparison.OrdinalIgnoreCase)) return new { status = "requires PMX" };
++        if (file == null || status != "present") return (status, null, null);
++        if (!Path.GetExtension(file).Equals(".pmx", StringComparison.OrdinalIgnoreCase)) return ("requires PMX", null, null);
+         try
+         {
+             using var stream = File.OpenRead(file);
+             var sha256 = Convert.ToHexString(SHA256.HashData(stream));
+             stream.Position = 0;
+-            var pmx = PmxReader.Read(stream);
++            return (status, sha256, PmxReader.Read(stream));
++        }
++        catch (Exception) { return ("invalid or unreadable PMX", null, null); }
++    }
++
++    static object Candidate(string? file, bool external)
++    {
++        var (status, sha256, pmx) = ReadCandidate(file);
++        if (file == null || pmx == null) return new { status };
++        try
++        {
+             var directory = Path.GetDirectoryName(file)!;
+             var textures = PmxOriginalStyleAdapter.RequestedTextures(pmx).Select(token =>
+             {
+@@ -91,7 +101,7 @@ sealed class ExternalPmx
+     }
+
+     // Missing parts do not stop preflight. Never search for alternatives.
+-    public static object Inventory(string input, int page, ExternalPmx? selection)
++    internal static (PmmDocument Doc, string Folder) OpenTemplate(string input, int page, ExternalPmx? selection)
+     {
+         var path = Path.GetFullPath(input);
+         Require(Path.GetExtension(path).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
+@@ -99,6 +109,12 @@ sealed class ExternalPmx
+         var folder = Path.GetDirectoryName(path)!;
+         var doc = Parse(File.ReadAllBytes(path), page);
+         selection?.Validate(doc, folder);
++        return (doc, folder);
++    }
++
++    public static object Inventory(string input, int page, ExternalPmx? selection)
++    {
++        var (doc, folder) = OpenTemplate(input, page, selection);
+         var actors = doc.Models.Select(m =>
+         {
+             string? chosen = selection?.FileFor(m);
+diff --git a/Pmm/Program.cs b/Pmm/Program.cs
+index 5de8426398f7bfc9198649139da46f20349f7472..3f9f134fbe395f94fa0d381dacb5c455410e2f20 100644
+--- a/Pmm/Program.cs
++++ b/Pmm/Program.cs
+@@ -6,7 +6,7 @@ using static Workspace;
+ if (args is ["mcp",..]) return McpServer.Run(args[1..]);
+ if (args is ["feedback",..]) return FeedbackCli.Run(args[1..]);
+
+-bool external = args is ["--pmx" or "assets", ..];
++bool external = args is ["--pmx" or "assets" or "bindings", ..];
+ try
+ {
+     var selection = ExternalPmx.Read(ref args);
+@@ -90,6 +90,9 @@ try
+         case ["sample", var output]:
+             Publish(output, Fixture.Create());
+             break;
++        case ["bindings", var input, var page]:
++            Print(BindingAudit.Report(input, int.Parse(page), selection));
++            break;
+         case ["assets", var input, var page]:
+             Print(ExternalPmx.Inventory(input, int.Parse(page), selection));
+             break;
+@@ -187,7 +190,7 @@ try
+             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
+             Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
+             break;
+-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
++        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | bindings pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+     }
+     return 0;
+ }
+diff --git a/Pmm/README.md b/Pmm/README.md
+index 4b86811ed3cc7d048a9c01304d4a76de54c774aa..641ce01dcf006178b3444de0360c855fd12a1b5b 100644
+--- a/Pmm/README.md
++++ b/Pmm/README.md
+@@ -1,5 +1,7 @@
+ # 用已有 PMM 调整一段表演
+
++[导入前检查角色绑定](RELINK.md#导入前检查角色绑定) 一次查看所有角色的未匹配、重名、编码歧义和目标争用。
++
+ [原生稀疏键编辑](KEYS.md) 支持插入骨骼或表情键、删除末键、按误差预算重采样。
+
+ [本地 stdio MCP](MCP.md) 提供选区只读、内存草稿和确认另存。
+diff --git a/Pmm/RELINK.md b/Pmm/RELINK.md
+index 1643a1a1dcb08fd025d30ef6db528075fdea2489..c5236b12e656bd45c1585203626988adc8d9adee 100644
+--- a/Pmm/RELINK.md
++++ b/Pmm/RELINK.md
+@@ -35,7 +35,7 @@ dotnet $dll @bind export scene/edited.ydlp scene/copy.pmm
+ dotnet $dll @bind inspect scene/copy.pmm 932
+ ```
+
+-- 每次调用都要显式给出前缀。支持上面的命令以及[只读组合表情检查](BLEND.md)的 `blend`、`diagnose`、`advise`、`compare`、`undo`、[变速](TIMING.md)的 `retime-preview`、`retime-compare`、`retime-apply` 和[插键](KEYS.md)的 `splice-preview`、`splice-apply`。插键请求的 `revision` 来自带前缀的 `info`，`modelSha256` 取自同一角色的 `observe` 返回值 `profile.modelSha256`。脚本、工程、请求 JSON 和 MCP 均不能自行授予读外部文件的权限。不要把含本地路径的命令行或终端历史公开。
++- 每次调用都要显式给出前缀。支持上面的命令以及[只读组合表情检查](BLEND.md)的 `blend`、`bindings`、`diagnose`、`advise`、`compare`、`undo`、[变速](TIMING.md)的 `retime-preview`、`retime-compare`、`retime-apply` 和[插键](KEYS.md)的 `splice-preview`、`splice-apply`。插键请求的 `revision` 来自带前缀的 `info`，`modelSha256` 取自同一角色的 `observe` 返回值 `profile.modelSha256`。脚本、工程、请求 JSON 和 MCP 均不能自行授予读外部文件的权限。不要把含本地路径的命令行或终端历史公开。
+ - 只读指定 PMX 及其目录内实际引用的本地贴图。拒绝网络路径、父级跳转、重解析点及非贴图扩展名。识别 png、bmp、jpg、jpeg、tga、gif、tif、tiff、sph、spa、dds。能核对摘要不保证当前解码器可预览。建议和审片目录须直接放在工程旁。
+ - 新工程用 `:pmx/编号` 和 `:pmx/编号/贴图序号` 记录摘要。旧工程仍用原相对键，多个角色共用的资源须保持相同内容。搬迁后可重新选择相同内容的文件。模板、模型或贴图变化时停止，保留旧版。确需更换内容时请重新导入并复核。
+ - **原生 PMM 副本保留模板中的原引用**，包括原有的绝对路径。外部选择不会写进副本。独立打开时可能缺件或指向其他同名文件，请先核对原引用。在 Ydl.Pmm 中另读副本时再次传入前缀。
+@@ -45,3 +45,38 @@ dotnet $dll @bind inspect scene/copy.pmm 932
+ ```powershell
+ python -B sample/relink.py $dll relink-result
+ ```
++
++## 导入前检查角色绑定
++
++用 `assets` 核对资源。用 `bindings` 只读检查 PMM 0002 的骨骼和表情名称。以下命令在仓库根运行，自制样例需要一个尚不存在的输出目录。
++
++```powershell
++$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
++python -B sample/bindings.py $dll bindings-result
++$take = 'bindings-result/project/mixed.pmm'
++$r = dotnet $dll bindings $take 932 | ConvertFrom-Json
++foreach ($a in $r.actors) {
++    $a | Format-List index,name,record,status,modelName,sha256,unique
++    ($a.bones + $a.morphs) | Where-Object { $_.issues.Count } | ConvertTo-Json -Depth 6
++}
++# 手工确认要用的文件后，按角色编号和原始记录做单次选择
++$record = ($r.actors | Where-Object index -eq 7).record
++$file = (Resolve-Path bindings-result/project/actor.pmx).Path
++dotnet $dll --pmx 7 $record $file bindings $take 932
++```
++
++示例输出保存在测试生成的 `bindings-result/report.json`。角色 7 的 `m7/b1` 有两种读法，`m7/b0` 和 `m7/b5` 争用同一个目标，角色 19 仍可逐项查看。单独换回模型后，PMM 中重复的轨道仍须核对。
++
++命令成功输出 JSON 时退出 0。先看总表和每个角色的 `unique`。只有所有登记轨道都有唯一目标且无争用时才为真。模型缺失、不可访问或损坏时该角色为假，查看 `status`。模板无效、记录不符或授权参数错误时整条命令失败，退出 1。检查只读 PMM 和相应 PMX，不检查贴图、媒体、关键帧链及动作适配，也不表示同名模型身份相同。继续用 `assets`、`inspect` 和正式导入核验。正式导入仍在首个错误处停止。
++
++按编号和记录摘要排序，骨骼和表情分别按 PMM 序号排列。每行 `id` 是稳定轨道号，`name` 是指定代码页的名称，`rawHex` 保留原字段字节，`readings` 列严格解码有效的 CP932、CP936 读法。每种不同读法与 PMX 名称逐字比较，保留尾空格。相同读法只匹配一次。候选按零起始 PMX 索引排列，可查英文名、骨骼父索引及变形层级，或表情面板及类型。这些信息仅供核对。无冲突的 `binding` 与 `inspect` 一致，有问题时为 null。
++
++| issues | 含义 |
++| --- | --- |
++| unchecked | 没有可安全读取的模型，该轨道尚未检查 |
++| unmatched | 没有任何读法命中 |
++| duplicate-name | 同一读法对应多个 PMX 索引 |
++| ambiguous-encoding | 不同读法分别命中，可与重名并存 |
++| shared-target | 多条单候选轨道争用同一索引，后续轨道的 previous 指向首条 |
++
++命令不保存选择、不修复名称、不写入工程。仅向可信人员分享含角色和轨道名称的报告。
+diff --git a/Pmm/Template.cs b/Pmm/Template.cs
+index de4f0228183bda2f14af0568c66e1cf357a58bd8..fc18426fbb81f223bda6ff2c6e71830d287314d0 100644
+--- a/Pmm/Template.cs
++++ b/Pmm/Template.cs
+@@ -130,31 +130,12 @@ sealed class Template
+     // Use the same raw-byte interpretations as playback, retaining every PMX index for review.
+     void Bind(int actor, string kind, IReadOnlyList<PmmString> names, IEnumerable<string> targets)
+     {
+-        var byName = targets.Select((name, index) => new { name, index })
+-            .ToLookup(item => item.name, StringComparer.Ordinal);
+-        var claimed = new Dictionary<int, string>();
+-        for (int i = 0; i < names.Count; i++)
++        foreach (var row in BindingAudit.Match(actor, kind, names, targets))
+         {
+-            var raw = names[i];
+-            var id = $"m{actor}/{kind}{i}";
+-            var meanings = PmmNameResolver.DecodeCandidates(raw);
+-            var matches = meanings.Select(c => c.Value).Distinct(StringComparer.Ordinal)
+-                .SelectMany(name => byName[name]).OrderBy(m => m.index).ToArray();
+-            string? previous = null;
+-            if (matches.Length == 1) claimed.TryGetValue(matches[0].index, out previous);
+-            if (matches.Length != 1 || previous != null)
+-            {
+-                var detail = new
+-                {
+-                    actor, id, name = raw.Value, rawHex = Convert.ToHexString(raw.RawBytes.ToArray()),
+-                    readings = meanings.Select(c => new { page = c.AnsiCodePage, name = c.Value }),
+-                    candidates = matches, previous
+-                };
+-                throw new BindingFailure(matches.Length == 0 ? "unmatched PMX track" : "ambiguous PMX binding", detail);
+-            }
+-            var match = matches[0];
+-            claimed.Add(match.index, id);
+-            bindings.Add(id, new(id, raw.Value, match.index, match.name));
++            if (row.Binding == null)
++                throw new BindingFailure(row.Candidates.Length == 0 ? "unmatched PMX track" : "ambiguous PMX binding",
++                    row.Failure(actor));
++            bindings.Add(row.Id, row.Binding);
+         }
+     }
+
+diff --git a/sample/bindings.py b/sample/bindings.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..36cde6f2b0f1e761d31e90c0075573313817ea54
+--- /dev/null
++++ b/sample/bindings.py
+@@ -0,0 +1,182 @@
++"""Read-only binding checks on authored twins."""
++import _winapi
++import hashlib
++import json
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++
++from pmm.rig import bitmap, model, text
++
++if not __debug__:
++    raise RuntimeError("assertions required")
++dll, out = sys.argv[1], Path(sys.argv[2]).resolve()
++project = out / "project"
++library = out / "private-library"
++project.mkdir(parents=True)
++library.mkdir()
++source = project / "scene.pmm"
++local = project / "actor.pmx"
++bad = project / "wrong.pmx"
++selected = library / "private-model.pmx"
++
++
++def snapshot():
++    return {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
++
++
++def cli(*args, error=None):
++    before = snapshot()
++    p = subprocess.run(["dotnet", dll, *map(str, args)], capture_output=True)
++    assert snapshot() == before
++    assert all(s.encode() not in p.stdout + p.stderr for s in (library.name, selected.name))
++    if error:
++        assert p.returncode == 1 and not p.stdout and error in json.loads(p.stderr)["error"], p.stderr
++        return json.loads(p.stderr)
++    assert p.returncode == 0, p.stderr
++    return json.loads(p.stdout)
++
++
++def audit(*options, path=source):
++    return cli(*options, "bindings", path, 932)
++
++
++def ok(name):
++    print("PASS", name, flush=True)
++
++
++subprocess.run(["dotnet", dll, "timing-sample", str(source)], check=True)
++raw = source.read_bytes()
++assert raw.count(b"actor.pmx") == 2
++mesh = model(timing=True)
++local.write_bytes(mesh)
++(project / "white.bmp").write_bytes(bitmap((255, 255, 255)))
++(project / "marker.x").write_bytes(b"xof 0303txt 0032")
++(project / "cues.wav").write_bytes(b"audio")
++clean = audit()
++assert clean["unique"]
++inspected = cli("inspect", source, 932)["actors"]
++records = cli("assets", source, 932)["actors"]
++for actor, normal, asset in zip(clean["actors"], inspected, records, strict=True):
++    assert actor["record"] == asset["record"] and actor["name"] == "Twin"
++    for kind in ("bones", "morphs"):
++        assert [r["binding"] for r in actor[kind]] == normal[kind]
++ik = clean["actors"][0]["bones"][6]
++assert [v["page"] for v in ik["readings"]] == [932, 936] and len(ik["candidates"]) == 1
++ok("inspect parity and identical page readings")
++
++arm = "右腕"
++encoded = arm.encode("cp932")
++alternate = encoded.decode("gbk")
++mixed = project / "mixed.pmm"
++reordered = project / "reordered.pmm"
++reordered.write_bytes(raw.replace(b"actor.pmx", b"wrong.pmx", 1))
++mixed.write_bytes(reordered.read_bytes().replace("頭".encode("cp932"), "根".encode("cp932"), 1))
++broken = mesh.replace(text("右ひじ"), text(alternate)).replace(text("右人指１"), text("右手首"))
++broken = broken.replace(text("Blink"), text("笑い"))
++partial = audit(path=mixed)
++absent, neighbor = partial["actors"]
++assert absent["status"] == "missing" and neighbor == clean["actors"][1]
++assert [r["issues"] for r in absent["bones"]] == [["unchecked"]] * 7
++assert absent["bones"][1]["rawHex"] == encoded.hex().upper()
++assert absent["bones"][1]["readings"] == clean["actors"][0]["bones"][1]["readings"]
++ok("missing relative model retains source bytes and readings")
++
++bad.write_bytes(broken)
++report = audit(path=mixed)
++a, b = report["actors"]
++assert not report["unique"] and not a["unique"] and b == clean["actors"][1]
++bones = a["bones"]
++assert [r["id"] for r in bones] == [f"m7/b{i}" for i in range(7)]
++assert [r["issues"] for r in bones] == [["shared-target"], ["ambiguous-encoding"], ["unmatched"],
++                                       ["duplicate-name"], ["unmatched"], ["shared-target"], []]
++assert bones[5]["previous"] == "m7/b0" and all(r["binding"] is None for r in bones[:6])
++assert bones[1]["rawHex"] == encoded.hex().upper()
++assert bones[1]["readings"] == [dict(page=932, name=arm), dict(page=936, name=alternate)]
++assert [(c["index"], c["name"]) for c in bones[1]["candidates"]] == [(1, arm), (2, alternate)]
++assert [(c["index"], c["parentIndex"]) for c in bones[3]["candidates"]] == [(3, 2), (4, 3)]
++smile, blink = a["morphs"]
++assert smile["issues"] == ["duplicate-name"] and blink["issues"] == ["unmatched"]
++assert [(c["index"], c["controlPanel"]) for c in smile["candidates"]] == [(0, 3), (1, 2)]
++first = cli("import", mixed, 932, project / "unused.json", project / "blocked.ydlp",
++            error="ambiguous PMX binding")["binding"]
++assert first["id"] == "m7/b1" and first["readings"] == bones[1]["readings"]
++(out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
++ok("simultaneous conflicts beside a correct twin, import still rejects first")
++
++bad.write_bytes(broken.replace(text("頭"), text(arm)))
++dual = audit(path=mixed)["actors"][0]["bones"][1]
++assert dual["issues"] == ["duplicate-name", "ambiguous-encoding"]
++assert [c["index"] for c in dual["candidates"]] == [1, 2, 5]
++ok("one track can have duplicate PMX names and competing page readings")
++
++
++def tag(i):
++    return bytes([i, 4]) + b"Twin"
++
++
++swapped = project / "swapped.pmm"
++assert raw.count(tag(7)) == raw.count(tag(19)) == 1
++swapped.write_bytes(raw.replace(tag(7), tag(8)).replace(tag(19), tag(7)).replace(tag(8), tag(19)))
++assert audit(path=swapped) == clean
++bad.write_bytes(mesh.replace(text(arm), text("TEMP")).replace(text("頭"), text(arm)).replace(text("TEMP"), text("頭")))
++mapped = audit(path=reordered)["actors"][0]["bones"]
++assert [mapped[i]["binding"]["pmxIndex"] for i in (1, 5)] == [5, 1]
++assert [r["binding"] for r in mapped] == cli("inspect", reordered, 932)["actors"][0]["bones"]
++ok("record order and swapped PMX indices")
++
++padded = project / "padded.pmm"
++padded.write_bytes(reordered.read_bytes().replace(encoded, "腕  ".encode("cp932"), 1))
++bad.write_bytes(mesh.replace(text(arm), text("腕")))
++assert audit(path=padded)["actors"][0]["bones"][1]["issues"] == ["unmatched"]
++bad.write_bytes(mesh.replace(text(arm), text("腕  ")))
++assert audit(path=padded)["actors"][0]["bones"][1]["binding"]["pmxName"] == "腕  "
++ok("trailing spaces are significant")
++
++record = clean["actors"][0]["record"]
++opt = ["--pmx", 7, record, selected]
++for token in ("0" * 64, clean["actors"][1]["record"]):
++    cli("--pmx", 7, token, selected, "bindings", source, 932, error="stale PMM record")
++cli(*opt, *opt, "bindings", source, 932, error="duplicate")
++cli("--pmx", 7, record, selected.name, "bindings", source, 932, error="invalid external")
++for state in ("missing", "invalid or unreadable PMX"):
++    if state != "missing":
++        selected.write_bytes(b"invalid")
++    partial = audit(*opt)
++    a, b = partial["actors"]
++    assert not partial["unique"] and a["status"] == state and b == clean["actors"][1]
++    assert all(r["issues"] == ["unchecked"] and not r["candidates"] for r in a["bones"] + a["morphs"])
++ok("no fallback on absent or invalid selection, wrong records and duplicate authority rejected")
++
++selected.write_bytes(broken)
++assert audit(*opt)["actors"][0]["sha256"] == hashlib.sha256(broken).hexdigest().upper()
++assert not audit(*opt)["unique"] and audit() == clean
++outside = project / "outside.pmm"
++private = str(selected).encode("cp932", errors="replace")
++assert len(private) < 256
++outside.write_bytes(raw.replace(b"actor.pmx".ljust(256, bytes(1)), private.ljust(256, bytes(1)), 1))
++external = audit(path=outside)["actors"][0]
++assert external["status"] == "outside project" and not external["unique"]
++cli(*opt, "bindings", outside, 932, error="stale PMM record")
++assert audit("--pmx", 7, external["record"], selected, path=outside)["actors"][0]["external"]
++ok("opaque native absolute reference and one-command authority")
++
++bad.write_bytes(broken)
++moved = out / "relocated"
++shutil.copytree(project, moved)
++assert audit(path=moved / mixed.name) == report
++assert source.read_bytes() == raw and local.read_bytes() == mesh and selected.read_bytes() == broken
++ok("relocation, deterministic report and unchanged originals on every command")
++
++# Windows junctions do not require symlink privileges. Only the fixture owns this link.
++link = out / "alias"
++_winapi.CreateJunction(str(library), str(link))
++try:
++    partial = audit("--pmx", 7, record, link / selected.name)
++    a, b = partial["actors"]
++    assert a["status"] == "unsafe or inaccessible" and not a["unique"] and b == clean["actors"][1]
++    assert a["sha256"] is None and a["bones"][0]["issues"] == ["unchecked"]
++finally:
++    link.rmdir()
++ok("reparse point does not grant model access")
