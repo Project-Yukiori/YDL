@@ -50,6 +50,8 @@ jobs:
         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
       - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
+      - name: Retime explicitly selected PMX actors and verify all native bytes
+        run: python -B sample/retime_pmx.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-pmx-result
       - name: Check combined morphs on generated mouth and prop surfaces
         run: python -B sample/blend.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll blend-result
       - name: Verify PMM motion observations and model profiles

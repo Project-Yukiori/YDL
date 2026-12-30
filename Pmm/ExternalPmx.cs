@@ -27,7 +27,7 @@ sealed class ExternalPmx
             args = args[4..];
         }
         Require(args is ["assets" or "inspect" or "import" or "info" or "diagnose" or "observe" or "blend" or "advise" or
-            "splice-preview" or "splice-apply" or "preview" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
+            "retime-preview" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "compare" or "apply" or "undo" or "export", _, ..], "external PMX not supported by this command");
         if (args is ["advise", _, _, var proposal]) Workspace.SameFolder(args[1], proposal, ".json");
         if (args is ["compare", _, _, _, var output, _])
             Require(Path.GetDirectoryName(Path.GetFullPath(output)) == Path.GetDirectoryName(Path.GetFullPath(args[1])),
