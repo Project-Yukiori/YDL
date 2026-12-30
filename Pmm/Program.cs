@@ -6,8 +6,10 @@ using static Workspace;
 if (args is ["mcp",..]) return McpServer.Run(args[1..]);
 if (args is ["feedback",..]) return FeedbackCli.Run(args[1..]);
 
+bool external = args is ["--pmx" or "assets", ..];
 try
 {
+    var selection = ExternalPmx.Read(ref args);
     switch (args)
     {
         case ["import-vmd", _, _]:
@@ -20,7 +22,7 @@ try
             break;
         case ["splice-preview", _, _]:
         case ["splice-apply", _, _, _, _]:
-            Splice.Run(args);
+            Splice.Run(args, selection);
             break;
         case ["timing-sample", _]:
         case ["timing-sample", _, "baked"]:
@@ -71,19 +73,22 @@ try
         case ["sample", var output]:
             Publish(output, Fixture.Create());
             break;
+        case ["assets", var input, var page]:
+            Print(ExternalPmx.Inventory(input, int.Parse(page), selection));
+            break;
         case ["inspect", var input, var page]:
-            Print(new Template(input, int.Parse(page)).Inspect());
+            Print(new Template(input, int.Parse(page), selection: selection).Inspect());
             break;
         case ["import", var input, var page, var policy, var output]:
             Require(Path.GetExtension(input).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
-            var source = new Template(input, int.Parse(page));
+            var source = new Template(input, int.Parse(page), selection: selection);
             var scope = Load<Scope>(policy);
             Plan.Validate(source, scope);
             Save(input, output, new(Format, Path.GetFileName(input), source.Doc.AnsiCodePage, Hash(source.Bytes), source.Files, scope, []));
             Print(source.Inspect());
             break;
         case ["advise", var project, var intent, var destination]:
-            var take = Open(project);
+            var take = Open(project, selection);
             var advice = Director.Advise(take.Current, take.Scope, Load<Intent>(intent));
             Publish(destination, Encode(advice.Proposal));
             Print(advice);
@@ -96,21 +101,21 @@ try
             Blend.Run(project,requestPath);
             break;
         case ["observe", var project, var requestPath]:
-            var observed = Open(project);
+            var observed = Open(project, selection);
             Print(Observation.Read(observed.Current, observed.Scope, observed.Revision, Load<ObservationRequest>(requestPath)));
             break;
         case ["info", var project]:
-            var opened = Open(project);
+            var opened = Open(project, selection);
             Print(new
             {
                 opened.Book.Format, mode = "external", opened.Revision,
-                usage = "Ydl.Pmm diagnose or preview. Move the sidecar, original PMM and all dependencies together, preserving relative paths.",
+                usage = selection != null ? ExternalPmx.Notice : "Ydl.Pmm diagnose or preview. Move the sidecar, original PMM and all dependencies together, preserving relative paths.",
                 opened.Book.TemplateName, opened.Book.Original, dependencies = opened.Book.Files, opened.Scope,
                 clips = opened.Book.History.Where(s=>s.Clip!=null).Select(s=>new { digest=s.Clip!.Clip,s.Clip.Source })
             });
             break;
         case ["diagnose", var project]:
-            var session = Open(project);
+            var session = Open(project, selection);
             Print(new { session.Revision, session.Scope, tracks = Plan.Diagnose(session.Current, session.Scope), info = session.Current.Inspect() });
             break;
         case ["solve-preview", _, _]:
@@ -134,7 +139,7 @@ try
         case ["preview", _, _]:
         case ["apply", _, _, _, _]:
         case ["compare", _, _, _, _, _]:
-            var loaded = Open(args[1]);
+            var loaded = Open(args[1], selection);
             var edits = Load<Edit[]>(args[2]);
             var (data, changes) = Plan.Apply(loaded.Current, loaded.Scope, edits);
             var next = loaded.Book with { History = [.. loaded.Book.History, new Step(edits, null)] };
@@ -148,21 +153,21 @@ try
             Print(new { loaded.Revision, loaded.Book.Original, loaded.Scope.Actor, token, changes, pmIn = Hash(loaded.Current.Bytes), pmOut = Hash(data) });
             break;
         case ["undo", var project, var revision, var output]:
-            var checkedBook = Open(project);
+            var checkedBook = Open(project, selection);
             Require(checkedBook.Revision == revision && checkedBook.Book.History.Length > 0, "undo mismatch");
             Save(project, output, checkedBook.Book with { History = checkedBook.Book.History[..^1] });
             break;
         case ["export", var project, var output]:
-            var saved = Open(project);
+            var saved = Open(project, selection);
             SameFolder(project, output, ".pmm");
             var bytes = PmmWriter.ToBytes(saved.Current.Doc);
             Require(bytes.AsSpan().SequenceEqual(saved.Current.Bytes), "writer changed template");
             Parse(bytes, saved.Book.Page);
             Publish(output, bytes);
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
-            Print(new Template(output, saved.Book.Page).Inspect());
+            Print(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files).Inspect());
             break;
-        default: throw new ArgumentException("import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
+        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] assets pmm page | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | diagnose project | advise project intent.json new.json | preview project edits.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm");
     }
     return 0;
 }
@@ -178,6 +183,12 @@ catch (BindingFailure ex)
 }
 catch (Exception ex)
 {
-    Console.Error.WriteLine(JsonSerializer.Serialize(new { error = ex.Message }));
+    string error = !external ? ex.Message : ex switch
+    {
+        InvalidDataException => ex.Message,
+        JsonException => "invalid project or request JSON",
+        _ => "external binding or command failed"
+    };
+    Console.Error.WriteLine(JsonSerializer.Serialize(new { error }));
     return 1;
 }
