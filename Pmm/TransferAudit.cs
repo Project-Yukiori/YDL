@@ -31,6 +31,11 @@ static class TransferAudit
         var pose = PmmTrackSampling.AccessoryAt(p.Plan.Document,id,p.CurrentFrame);
         Require(pose.Visible && pose.Opacity>0,"invisible prop");
         var world = PmmAccessoryScene.WorldTransform(pose,p.GetBoneWorldTransform(pose.ParentModelIndex,pose.ParentBoneIndex));
+        return Rigid(world);
+    }
+
+    internal static Matrix4x4 Rigid(Matrix4x4 world)
+    {
         // Separate uniform accessory scale before extracting orientation or angular velocity.
         Require(Matrix4x4.Decompose(world,out _,out var rotation,out var position),"singular accessory");
         return Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(rotation))*Matrix4x4.CreateTranslation(position);

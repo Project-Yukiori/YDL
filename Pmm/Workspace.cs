@@ -83,6 +83,12 @@ static class Workspace
                 Require(detach.Detach.Revision==Hash(Encode(prior)),"stale detach history");
                 current=detach.Replay(current,scope);
             }
+            else if (step.Grip is {} grip)
+            {
+                var prior=book with { History=book.History[..i] };
+                current=Grip.Apply(current,scope,Hash(Encode(prior)),grip.Grip).Scene;
+                Require(Hash(current.Bytes)==grip.Output,"grip replay differs");
+            }
             else if (step.Transfer is {} keys) current = keys.Apply(current,scope).Scene;
             else if (step.Timing is { } timing)
             {
