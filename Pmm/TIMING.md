@@ -27,6 +27,22 @@ dotnet $dll undo $after $p.token timing-result/reverted.ydlp
 
 每次撤销回到前一个历史版本。继续编辑时按新帧和新选区定位，重新 preview。手写编辑仍使用旧版数组，重定时使用对象，二者可在同一份 YDL-PMM/1 历史中依次回放。旧版工具不能打开含新锁字段或重定时步骤的工程。保留原件、旧版本与全部依赖，不覆盖同名目标。
 
+## 模型保留在外部目录
+
+按[逐次选择 PMX](RELINK.md)核对编号、记录指纹、模型和贴图，构造 `$bind`。预览和确认都需要同一组选择。重开、另导、撤销也要再次选择。请求、工程和历史记录都不能代替命令行授权。
+
+```powershell
+$p = dotnet $dll @bind retime-preview $book $plan | ConvertFrom-Json
+$p.report.cuts
+$p.report.locksAfter
+# 确认计划后，在模板目录另存
+$next = Join-Path (Split-Path $book) 'retimed.ydlp'
+dotnet $dll @bind retime-apply $book $plan $p.token $next
+dotnet $dll @bind info $next
+```
+
+运行 `python -B sample/retime_pmx.py $dll retime-pmx-result` 检查自制双人样例。将 [96,144) 的 48 帧拉至 72 帧，144 起顺延 24 帧。47/48 保持不变，119/120 变为 131/132。眨眼峰从 108 移到 114，原第 120 帧权重为零，变速后的第 120 帧仍在回落，对应原事件结束的是第 132 帧。样例核对骨骼、表情、附件、灯光等原生时间字段及其余全部字节。未重采样音频，未模拟物理或检测穿插。另导 PMM 保留原有模型引用，需在外部播放器中另行核实资源和播放效果。
+
 ## 时间映射
 
 ```json
