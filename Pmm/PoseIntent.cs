@@ -68,6 +68,21 @@ sealed class PoseIntent
     static double Angle(ContactPoint a, ContactPoint b) =>
         Math.Atan2(a.Cross(b).Length(), a.Dot(b)) * 180 / Math.PI;
 
+    // For rigid frames the row dot products form A B^T. The skew part gives
+    // 2 sin(theta) along the rotation axis, and trace - 1 gives 2 cos(theta).
+    // Keep the scalar in double precision, including close to 0 and pi.
+    static double Turn(Matrix4x4 a, Matrix4x4 b)
+    {
+        var x = new ContactPoint(a.M11,a.M12,a.M13);
+        var y = new ContactPoint(a.M21,a.M22,a.M23);
+        var z = new ContactPoint(a.M31,a.M32,a.M33);
+        var u = new ContactPoint(b.M11,b.M12,b.M13);
+        var v = new ContactPoint(b.M21,b.M22,b.M23);
+        var w = new ContactPoint(b.M31,b.M32,b.M33);
+        var skew = new ContactPoint(y.Dot(w)-z.Dot(v), z.Dot(u)-x.Dot(w), x.Dot(v)-y.Dot(u));
+        return Math.Atan2(skew.Length(), x.Dot(u)+y.Dot(v)+z.Dot(w)-1)*180/Math.PI;
+    }
+
     // Swing is the change of the calibrated parent-space axis. Twist is the
     // normalized quaternion projection on that axis, undefined at a half-turn swing.
     (double? Bend, double? Twist) Joint(Matrix4x4? local)
@@ -140,9 +155,9 @@ sealed class PoseIntent
         if (!cut && previous is { } prior)
         {
             travel = (m.Anchor-prior.Anchor).Length();
-            worldStep = MotionTrace.AngularStep(prior.Pose.World!.Value,m.Pose.World!.Value).Length();
+            worldStep = Turn(prior.Pose.World!.Value,m.Pose.World!.Value);
             if (parent != null && prior.Pose.Local is Matrix4x4 a && m.Pose.Local is Matrix4x4 b)
-                jointStep = MotionTrace.AngularStep(a,b).Length();
+                jointStep = Turn(a,b);
             Check("travel",travel,limits?.Travel);
             Check("world step",worldStep,limits?.WorldStepDegrees);
             Check("joint step",jointStep,limits?.JointStepDegrees);

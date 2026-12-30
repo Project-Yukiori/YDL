@@ -70,6 +70,9 @@ def scene(name,rear=False,blocked=False):
         pack_into("<f",data,offset["m7/b3",f]+36,-.56)
     turn(7,5,[0,0,1],180)
     turn(19,32,y,90)
+    turn(7,22,x,.001)
+    turn(7,23,x,60)
+    turn(7,24,y,60)
     if rear:
         pack_into("<f",data,offset["camera",0]+32,math.pi)
     take.write_bytes(data)
@@ -118,6 +121,16 @@ assert rows[3]["twistDegrees"] is None
 assert wave["intervals"]["facing exceeds limit"]==[dict(start=17,end=21)]
 assert wave["parentSlot"]==2
 print("PASS wave position, signed twist, half-turn singularity and issue span",flush=True)
+
+# The identity to X step is tiny. At the X to Y transition the dot product
+# of the two unit quaternions is cos(30 degrees) squared.
+turns = observe("turns",base,21,25)["samples"]
+for key in ("jointStep","worldStep"):
+    close(turns[1][key],.001)
+    close(turns[2][key],59.999)
+    close(turns[3][key],math.degrees(2*math.acos(.75)))
+    close(rows[2][key],180)
+print("PASS near-zero, mixed axes and half-turn by quaternion oracle",flush=True)
 
 side = observe("side",dict(base,intent="deliberately edge-on",facing=dict(aim,axis=[-1,0,0]),
                           limits=dict(facingDegrees=1)),17,18)
