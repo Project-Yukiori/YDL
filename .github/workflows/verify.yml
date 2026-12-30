@@ -63,6 +63,12 @@ jobs:
         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
       - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
+      - name: Compare original and retimed PMM events, cut pairs and reopened pixels
+        run: python -B sample/retime_compare.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-compare-result
+      - name: Check nonmonotonic integer samples around a compressed camera cut
+        run: python -B sample/retime_cut.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-compare-result retime-cut-result
+      - name: Verify automatic fallback and strict failure for mapped event pairs
+        run: python -B sample/retime_backend.py pmm-result/without-dxc/Ydl.Pmm.dll retime-compare-result
       - name: Retime explicitly selected PMX actors and verify all native bytes
         run: python -B sample/retime_pmx.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-pmx-result
       - name: Check combined morphs on generated mouth and prop surfaces

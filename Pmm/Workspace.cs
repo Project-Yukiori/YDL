@@ -105,15 +105,22 @@ static class Workspace
     {
         int[] frames = list.Split(',').Select(int.Parse).ToArray();
         Require(frames.All(f => f >= 0) && frames.Distinct().Count() == frames.Length, "invalid frame selection");
+        PublishReview(source,proposal,output,frames.Select(f => new ReviewPair(f,f)).ToArray(),stage);
+    }
+
+    // One staging directory and one renderer per attempt, including both sides of every pair.
+    public static void PublishReview(Template source, byte[] proposal, string output, ReviewPair[] pairs,
+        Stage? stage, object? timeline = null)
+    {
         string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
         AssetPathSafety.RejectReparsePoints(path);
         Require(!Path.Exists(path) && Directory.Exists(Path.GetDirectoryName(path)), "need new review directory under existing parent");
         string mode = Environment.GetEnvironmentVariable("YDL_RENDERER") ?? "auto";
-        try { PublishReview(null); }
-        catch (BackendUnavailable ex) when (mode == "auto") { PublishReview(ex.Message); }
+        try { Attempt(null); }
+        catch (BackendUnavailable ex) when (mode == "auto") { Attempt(ex.Message); }
         catch (BackendUnavailable ex) { throw new InvalidDataException("modern-v2 required: " + ex.Message); }
 
-        void PublishReview(string? reason)
+        void Attempt(string? reason)
         {
             string staging = path+"."+Guid.NewGuid().ToString("N")+".tmp";
             Require(!Path.Exists(staging),"review staging exists");
@@ -121,7 +128,8 @@ static class Workspace
             {
                 using (var renderer = new ReviewRenderer(mode, reason))
                 {
-                    DrawReview(source, proposal, staging, frames, stage, renderer);
+                    DrawReview(source, proposal, staging, pairs, stage, renderer, timeline != null);
+                    if (timeline != null) Publish(Path.Combine(staging, "mapping.json"), Encode(timeline));
                     Publish(Path.Combine(staging, "renderer.json"), Encode(renderer.Report));
                 }
                 Directory.Move(staging,path);
@@ -131,8 +139,8 @@ static class Workspace
                 if (Directory.Exists(staging))
                 {
                     AssetPathSafety.RejectReparsePoints(staging);
-                    foreach (var file in frames.SelectMany(f=>new[]{ $"a{f}.png",$"b{f}.png" })
-                        .Concat(["world.json","compare.json","index.html","renderer.json"]))
+                    foreach (var file in pairs.SelectMany(p => new[] { p.Left, p.Right })
+                        .Concat(["world.json","compare.json","index.html","renderer.json","mapping.json"]))
                         File.Delete(Path.Combine(staging,file));
                     Directory.Delete(staging);
                 }
@@ -140,7 +148,8 @@ static class Workspace
         }
     }
 
-    static void DrawReview(Template source, byte[] proposal, string output, int[] frames, Stage? stage, ReviewRenderer renderer)
+    static void DrawReview(Template source, byte[] proposal, string output, ReviewPair[] pairs,
+        Stage? stage, ReviewRenderer renderer, bool mapped)
     {
         Require(!source.Doc.Settings.ImageEnabled && source.Doc.Settings.VideoEnabledRaw==0,"background media not rendered");
         using var a = source.Playback(source.Doc,stage!=null);
@@ -155,11 +164,13 @@ static class Workspace
         Directory.CreateDirectory(output);
         var rows = new List<object>();
         var traces = new List<object>();
-        foreach (int f in frames)
+        foreach (var pair in pairs)
         {
-            a.Seek(f); b.Seek(f);
-            var left = renderer.Draw(stage?.Compose(a) ?? a.Frame, a.Camera, Path.Combine(output, $"a{f}.png"));
-            var right = renderer.Draw(stage?.Compose(b) ?? b.Frame, b.Camera, Path.Combine(output, $"b{f}.png"));
+            int f = pair.Source, target = pair.Target;
+            a.Seek(f); b.Seek(target);
+            if (mapped) Require(a.CurrentFrame == f && b.CurrentFrame == target, "inexact review frame");
+            var left = renderer.Draw(stage?.Compose(a) ?? a.Frame, a.Camera, Path.Combine(output, pair.Left));
+            var right = renderer.Draw(stage?.Compose(b) ?? b.Frame, b.Camera, Path.Combine(output, pair.Right));
             int changed = 0;
             for (int i = 0; i < left.Length; i += 4)
                 if (!left.AsSpan(i, 3).SequenceEqual(right.AsSpan(i, 3))) changed++;
@@ -171,6 +182,13 @@ static class Workspace
                     var second = b.GetBoneWorldTransform(actor.Index, bone);
 
                     if (first != second) worldChanges.Add($"m{actor.Index}/b{bone}");
+                    if (mapped)
+                    {
+                        traces.Add(new { f, target, track = $"m{actor.Index}/b{bone}",
+                            before = new Pose(first).Describe(null), after = new Pose(second).Describe(null),
+                            equal = first == second });
+                        continue;
+                    }
                     traces.Add(new
                     {
                         f,
@@ -182,14 +200,19 @@ static class Workspace
                         equal = first == second
                     });
                 }
-            var morphs = faces.Select(pair => new { pair.actor, left = pair.left.Evaluate(f), right = pair.right.Evaluate(f) }).ToArray();
-            rows.Add(new { f, changed, worldChanges, morphs, a = a.CameraPose.Distance, b = b.CameraPose.Distance });
+            var morphs = faces.Select(m => new { m.actor, left = m.left.Evaluate(f), right = m.right.Evaluate(target) }).ToArray();
+            if (mapped)
+                rows.Add(new { f, target, pair.Left, pair.Right, changed, worldChanges, morphs,
+                    cameraA = Observation.Camera(a).Describe(null), cameraB = Observation.Camera(b).Describe(null) });
+            else rows.Add(new { f, changed, worldChanges, morphs, a = a.CameraPose.Distance, b = b.CameraPose.Distance });
         }
         Publish(Path.Combine(output, "compare.json"), Encode(rows));
         Publish(Path.Combine(output, "world.json"), Encode(traces));
         var page = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "review.template"));
-        var cards = frames.Select(f => $"""<article id="f{f}"><h2>{f} F</h2><div><a href="a{f}.png"><img src="a{f}.png" alt="before"></a><a href="b{f}.png"><img src="b{f}.png" alt="after"></a></div></article>""");
-        var links = frames.Select(f => $"""<a href="#f{f}">{f}</a>""");
+        if (mapped) page = page.Replace("同帧对照","重定时事件对照")
+            .Replace("<header>","<p>按原帧 → 新帧配对，多对一不代表姿态相同。无原整数帧对应的新增帧不配对。<a href=\"mapping.json\">映射与缺口</a></p><header>");
+        var cards = pairs.Select(p => $"""<article id="f{p.Source}"><h2>{p.Caption}</h2><div><a href="{p.Left}"><img src="{p.Left}" alt="before"></a><a href="{p.Right}"><img src="{p.Right}" alt="after"></a></div></article>""");
+        var links = pairs.Select(p => $"""<a href="#f{p.Source}">{p.Source}</a>""");
         Publish(Path.Combine(output, "index.html"), System.Text.Encoding.UTF8.GetBytes(
             page.Replace("FRAME_LINKS", string.Join(" ", links)).Replace("FRAME_CARDS", string.Join("", cards))));
     }

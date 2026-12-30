@@ -52,11 +52,17 @@ sealed class FrameMap
 
     public int At(int frame)
     {
+        Require(TryAt(frame, out int target), $"frame {frame} mapped outside [{Start},{Start + Length})");
+        return target;
+    }
+
+    // A non-event sample can round to the excluded end of a compressed interval.
+    // Only this range check is optional for inventory. Invalid inputs and overflow still fail.
+    public bool TryAt(int frame, out int target)
+    {
         Require(frame >= 0, $"invalid frame {frame}");
-        long value = cuts.Contains(frame) ? (long)Unconstrained(frame + 1) - 1 : Unconstrained(frame);
-        Require(!Inside(frame) || (value >= Start && value < Start + Length),
-            $"frame {frame} mapped outside [{Start},{Start + Length})");
-        return checked((int)value);
+        target = cuts.Contains(frame) ? checked(Unconstrained(frame + 1) - 1) : Unconstrained(frame);
+        return !Inside(frame) || (target >= Start && target < Start + Length);
     }
 
     public object Error(int frame)

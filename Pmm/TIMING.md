@@ -29,7 +29,7 @@ dotnet $dll undo $after $p.token timing-result/reverted.ydlp
 
 ## 模型保留在外部目录
 
-按[逐次选择 PMX](RELINK.md)核对编号、记录指纹、模型和贴图，构造 `$bind`。预览和确认都需要同一组选择。重开、另导、撤销也要再次选择。请求、工程和历史记录都不能代替命令行授权。
+按[逐次选择 PMX](RELINK.md)核对编号、记录指纹、模型和贴图，构造 `$bind`。预览、事件审片和确认每次都需要同一组选择。重开、另导、撤销也要再次选择。请求、工程和历史记录都不能代替命令行授权。
 
 ```powershell
 $p = dotnet $dll @bind retime-preview $book $plan | ConvertFrom-Json
@@ -91,3 +91,45 @@ dotnet $dll @bind info $next
 morphSamples 通过 Yukiori 的表情权重求值器，按同一条键比较前一帧、键值、后一帧及至下一个键的中点。样例笑容在第 421 帧首次出现正权重，保持段权重为 0.8。眨眼的首次正权重从 439 到 493，按新起点后的第一帧开始，不能把旧的首次正采样机械地乘四当成新的首次正采样。标量权重不能证明最终画面中的可见时刻。
 
 音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有轨道键，仅有时间标志的位置不能用作音频动作锚点。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何，前后滑步、接触、穿插和实际成片均未知。未知尾部、未启用的播放端点和非时间内容按原字节保留。
+
+## 重定时前后按动作事件审片
+
+普通 compare 比较同一帧号。retime-compare 比较原帧与正式重定时映射得到的新帧。变速预览仍可独立使用，审片不写工程或确认动作。以下命令用[自制双人镜头](../sample/retime_compare.py)生成复核材料。两个输出目录都须尚未存在。
+
+~~~powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+python -B sample/retime_compare.py $dll retime-compare-result
+$book = 'retime-compare-result/take.ydlp'
+$plan = 'retime-compare-result/stretch.json'
+$pick = 'retime-compare-result/stretch-frames.json'
+$p = dotnet $dll retime-preview $book $plan | ConvertFrom-Json
+dotnet $dll retime-compare $book $plan $p.token event-review $pick
+~~~
+
+若工程依赖外部 PMX，每条命令都要按[逐次选择 PMX](RELINK.md)重新传入同一组 `$bind`。审片目录须为工程所在目录下的新目录。以下用已绑定的工程和对应请求替换上例的三个输入。
+
+~~~powershell
+$p = dotnet $dll @bind retime-preview $book $plan | ConvertFrom-Json
+$review = Join-Path (Split-Path -Parent (Resolve-Path $book).Path) 'event-review'
+dotnet $dll @bind retime-compare $book $plan $p.token $review $pick
+~~~
+
+令牌只确认候选，不能代替角色与记录指纹授权。两侧共用本次选择并核对模型与贴图摘要。缺失授权、依赖变化、输出已存在或绘制中断均不覆盖旧审片。图片可能呈现模型外观，请自行控制审片目录的访问范围。
+
+每次审片按[后端选择](README.md)使用一个渲染器处理所有帧对的两侧。默认 auto 遇到设备或编译器不可用时丢弃本次暂存，整批用 CPU 重绘。modern-v2 要求全程硬件激活，否则失败且不发布目录。cpu 可显式固定。renderer.json 与 mapping.json、图像和网页一并发布。硬件报告的 samples 按帧对先左后右排列，CPU 报告的 samples 为空。后端不改变令牌或时序映射。内容错误不会因回退而被忽略。
+
+自制 retime_compare.py 固定 CPU 生成参照。按 CI 运行 render_backend.py 后，用缺少 DXC 的副本核对全批回退和严格模式拒绝。真机复核使用完整构建并在第二个命令中指定 --hardware。两者均复用上述样例输出，输出子目录必须不存在。
+
+~~~powershell
+python -B sample/retime_backend.py pmm-result/without-dxc/Ydl.Pmm.dll retime-compare-result
+python -B sample/retime_backend.py $dll retime-compare-result --hardware
+~~~
+
+打开 event-review/index.html 查看原帧和新帧。核对手势、表情、相机和切镜时机，确认后仍用 retime-apply 另存。审片重开同一工程，重算候选并校验预览令牌。选帧不参与工程令牌。同一候选可按不同选帧多次审片，每次指定已有父目录下的新目录。
+
+- 选帧 JSON 示例为 `{"frames":[47,95,96,97,104,120,144,176],"maxSourceFrames":193}`。frames 是不重复的原整数帧，按时序显示。范围触及或跨过已声明的硬切时，自动补齐两侧，不跨切生成中间画面。maxSourceFrames 须覆盖原第 0 帧至工程末帧，供核查全部整数映射。
+- mapping.json 记录工程版本、候选摘要、请求选帧、实际配对、同帧轨道键和标志、取整误差与硬切调整。配对按原帧递增显示。事件顺序仍须合法，硬切修正可以让相邻采样的新帧号倒序。merged 按全部有效原整数帧统计多对一，first、last 均含端点。同一 target 可以有多段，每段只含连续原帧，孤立帧的 first 等于 last。inserted 用左闭右开区间列出没有原整数对应的新帧。unpaired 列出因取整超出变速区间的原帧，不算作下一段的对应帧。选中这些帧会拒绝审片。
+- [硬切压缩样例](../sample/retime_cut.py) 在 retime_compare.py 双人镜头上重排第二个硬切和相邻事件，用 [250,67] 压缩 [420,480)。448、449、450 依次映到 428、427、428。427 对应 445–447 和 449，428 对应 448 和 450–451。478、479 舍入到区间外的 436，只有 480 对应 436。
+- compare.json 记录原帧 f、新帧 target、两张图、RGB 变化像素数、相机和表情权重。world.json 按帧对和角色骨号列出两侧世界位置与四元数。相同时间映射不保证画面一致，关键点之间的曲线取值可能因取整而改变。
+- 样例把 [96,144) 拉到 72 帧。第 47、48 帧不动，119、120 映到 131、132，144 后移至 168。另一个 fast 样例将全局播放速度加倍，原 45、46、47 都映到 23，硬切右侧 48 映到 24。
+- 支持项目内资源或逐次显式选择的本地 PMX，限 4:3 离屏审片。未模拟物理、连续播放或音频。不支持可见附件、背景媒体、需替代启动光照的工程或越过深度裁剪面的几何。审片失败不发布部分结果。
