@@ -12,23 +12,59 @@ record ReviewPair(int Source, int Target, string? Label = null)
 
 static class RetimeReview
 {
-    record Group(int First, int Last, int Target);
+    readonly record struct Group(int First, int Last, int Target);
 
-    // Inspect the exact integer map, including unselected frames. No inverse rounding:
-    // an event alone cannot tell us whether another original sample shares its target.
-    static IEnumerable<Group> Groups(Retime.Result result)
+    // Only cut-left samples depart from ordinary rounding. Merge the two ordered
+    // streams for coverage without allocating a bucket per frame of a long project.
+    static IEnumerable<(int Target, int Source)> ByTarget(Retime.Result result,
+        HashSet<int> cuts, List<int> unpaired)
     {
-        int start = 0, prior = result.Mapping.At(0);
-        for (int f = 1; f <= result.Last; f++)
+        using var adjusted = cuts.Select(f => (Target: result.Mapping.At(f), Source: f)).Order().GetEnumerator();
+        bool pending = adjusted.MoveNext();
+        for (int f = 0; f <= result.Last; f++)
         {
-            int target = result.Mapping.At(f);
-            Require(target >= prior && target <= result.NewLast, $"unreviewable frame order at {f}");
-            if (target == prior) continue;
-            yield return new(start,f-1,prior);
-            start = f;
-            prior = target;
+            if (cuts.Contains(f)) continue;
+            if (!result.Mapping.TryAt(f, out int target))
+            {
+                unpaired.Add(f);
+                continue;
+            }
+            while (pending && adjusted.Current.CompareTo((target,f)) < 0)
+            {
+                yield return adjusted.Current;
+                pending = adjusted.MoveNext();
+            }
+            yield return (target,f);
         }
-        yield return new(start,result.Last,prior);
+        while (pending)
+        {
+            yield return adjusted.Current;
+            pending = adjusted.MoveNext();
+        }
+    }
+
+    static void Coverage(Retime.Result result, HashSet<int> cuts, List<int> unpaired,
+        List<Group> merged, List<object> inserted)
+    {
+        int previous = -1;
+        int priorSource = -1;
+        foreach (var (target,f) in ByTarget(result,cuts,unpaired))
+        {
+            Require(target >= 0 && target <= result.NewLast, $"unreviewable frame target at {f}");
+            if (target != previous)
+            {
+                if (target > previous+1) inserted.Add(new { start = previous+1, end = target });
+                previous = target;
+            }
+            else
+            {
+                if (merged.Count == 0 || merged[^1].Target != target)
+                    merged.Add(new(priorSource,priorSource,target));
+                if (f == priorSource+1) merged[^1] = merged[^1] with { Last = f };
+                else merged.Add(new(f,f,target));
+            }
+            priorSource = f;
+        }
     }
 
     public static void Publish(Template source, Scope scope, Retime.Result result, string revision,
@@ -59,34 +95,29 @@ static class RetimeReview
             .Select(k => new { track = lane.Key, k.Frame, k.ObjectIndex, state = Clock.Event(k) }))
             .ToLookup(k => k.Frame);
         var markers = Clock.Markers(source.Doc).Where(m => m.Active).ToLookup(m => m.Frame,m => m.Track);
-        int previous = -1;
-        foreach (var group in Groups(result))
+        var unpaired = new List<int>();
+        Coverage(result,cuts,unpaired,merged,inserted);
+        var sharedTargets = merged.Select(g => g.Target).ToHashSet();
+        foreach (int f in frames)
         {
-            int target = group.Target;
-            if (target > previous+1) inserted.Add(new { start = previous+1, end = target });
-            previous = target;
-            bool shared = group.First != group.Last;
-            if (shared) merged.Add(group);
-            for (int f = group.First; f <= group.Last; f++)
-            {
-                if (!frames.Contains(f)) continue;
-                var keys = events[f].ToArray();
-                string? side = cuts.Contains(f) ? "left" : cuts.Contains(f-1) ? "right" : null;
-                string label = keys.Length == 0 ? "采样" : string.Join(", ", keys.Select(k => k.track));
-                if (side != null) label += side == "left" ? " · 切前" : " · 切后";
-                if (shared) label += " · 多对一";
-                var pair = new ReviewPair(f,target,label);
-                pairs.Add(pair);
-                samples.Add(new { source = f, target, pair.Left, pair.Right, keys, markers = markers[f],
-                    cutSide = side, shared, error = result.Mapping.Error(f) });
-            }
+            int target = result.Mapping.At(f);
+            bool shared = sharedTargets.Contains(target);
+            var keys = events[f].ToArray();
+            string? side = cuts.Contains(f) ? "left" : cuts.Contains(f-1) ? "right" : null;
+            string label = keys.Length == 0 ? "采样" : string.Join(", ", keys.Select(k => k.track));
+            if (side != null) label += side == "left" ? " · 切前" : " · 切后";
+            if (shared) label += " · 多对一";
+            var pair = new ReviewPair(f,target,label);
+            pairs.Add(pair);
+            samples.Add(new { source = f, target, pair.Left, pair.Right, keys, markers = markers[f],
+                cutSide = side, shared, error = result.Mapping.Error(f) });
         }
         var timeline = new
         {
             revision, token, pmIn = Hash(source.Bytes), pmOut = Hash(result.Updated.Bytes),
             mapping = result.Mapping.Summary, result.Last, result.NewLast,
-            requested = selection.Frames, samples, merged, inserted,
-            limits = "Original integer samples mapped forward. Merged source bounds are inclusive. " +
+            requested = selection.Frames, samples, merged, inserted, unpaired,
+            limits = "Original integer samples mapped forward. Merged inclusive ranges may repeat a target. Unpaired sources fall outside the mapped interval. " +
                 "Inserted target ranges [start,end) have no original integer counterpart and are not paired. " +
                 "No inference of equal poses, physics, or continuous playback."
         };
