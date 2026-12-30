@@ -6,7 +6,7 @@ static class Fixture
     internal static PmmString S(string value) => new(0, value, []);
     internal static byte[] Curves(int count) => Plan.LinearControls(count);
 
-    internal static PmmModel Actor(byte index, float x, bool support = false)
+    internal static PmmModel Actor(byte index, float x, bool support = false, string? portrait = null)
     {
         string[] names = ["根", "右腕", "右ひじ", "右手首", "右人指１", "頭"];
         var initial = new List<PmmBoneKeyframe>();
@@ -39,19 +39,21 @@ static class Fixture
             names = [..names,"Foot"];
             Track(6,70,(29,0),(30,0));
         }
+        int hide = portrait == "visibility" ? (index == 7 ? 29 : 39) : 0;
+        int order = index == 7 ? 0 : 1;
         int[] frames = [20, 24, 34, 44, 70];
         return new()
         {
             Index = index,
             Name = S("Twin"),
             EnglishName = S("Twin"),
-            Path = S("actor.pmx"),
+            Path = S(index == 19 && portrait == "distinct" ? "other.pmx" : "actor.pmx"),
             BoneNames = names.Select(S).ToArray(),
             MorphNames = [S("笑い")],
             Visible = true,
             SelectedMorphIndices = [-1, -1, -1, -1],
             LastFrame = 75,
-            DrawOrderIndex = (byte)(index == 7 ? 0 : 1),
+            DrawOrderIndex = (byte)(portrait == "reverse" ? 1 - order : order),
             InitialBoneKeyframes = initial,
             BoneKeyframes = extra,
             InitialMorphKeyframes = [new() { NextIndex = 50 }],
@@ -63,12 +65,23 @@ static class Fixture
                 NextIndex = i == frames.Length - 1 ? 0 : 51 + i,
                 Weight = f == 34 ? (index == 7 ? .85f : .2f) : 0
             }).ToArray(),
-            InitialModelKeyframe = new() { Visible = true },
+            InitialModelKeyframe = new() { Visible = true, NextIndex = hide == 0 ? 0 : 1 },
+            ModelKeyframes = hide == 0 ? [] : [
+                new() { Frame = hide, ObjectIndex = 1, NextIndex = 2, Visible = false },
+                new() { Frame = hide + 5, ObjectIndex = 2, PreviousIndex = 1, Visible = true }
+            ],
             BoneStates = initial.Select(k => new PmmBoneState(0, k.Translation, k.Rotation, false, k.PhysicsDisabled, 0)).ToArray(),
             MorphStates = [new(0, 0)],
             SelfShadowEnabled = true,
             EdgeWidth = 1
         };
+    }
+
+    public static byte[] Portraits(string layout)
+    {
+        Template.Require(layout is "solo" or "twins" or "reverse" or "visibility" or "distinct", "unknown portrait layout");
+        var left = Actor(7, -2.7f, portrait: layout);
+        return Scene(layout == "solo" ? [left] : [left, Actor(19, 2.7f, portrait: layout)], false, []);
     }
 
     public static byte[] Create(PmmModel? solo = null, bool support = false) =>

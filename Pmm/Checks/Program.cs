@@ -1,6 +1,12 @@
 using System.Numerics;
 using Yukiori.Core;
 
+if (args is ["--groups", var portraits])
+{
+    PortraitChecks.Run(portraits);
+    return;
+}
+
 if (args.Length != 1 || Path.Exists(args[0])) throw new ArgumentException("need new output directory");
 Directory.CreateDirectory(args[0]);
 var red = new Panel(Vector3.UnitX);

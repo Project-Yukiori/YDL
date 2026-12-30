@@ -84,6 +84,9 @@ try
         case ["feedback-sample", var output]:
             Publish(output, Fixture.Create(support:true));
             break;
+        case ["sample", var output, "portraits", var layout]:
+            Publish(output, Fixture.Portraits(layout));
+            break;
         case ["sample", var output]:
             Publish(output, Fixture.Create());
             break;
@@ -112,7 +115,7 @@ try
             Print(CameraSafety.Read(shot.Current, shot.Scope, shot.Revision, Load<CameraQuery>(requestPath)));
             break;
         case ["blend", var project, var requestPath]:
-            Blend.Run(project,requestPath,selection);
+            BlendCommand.Run(project,requestPath,selection);
             break;
         case ["observe", var project, var requestPath]:
             var observed = Open(project, selection);
