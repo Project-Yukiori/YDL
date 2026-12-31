@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Project-Yukiori/miku-dance-advance
-          ref: 59a721e02cf63bcb44e0ed27ecc97b58fcf83158
+          ref: a0fc0e6110e031f05ff7597dfcbb5fe5d16521c7
           path: upstream
           persist-credentials: false
           sparse-checkout: |
@@ -37,8 +37,19 @@ jobs:
             src/Yukiori.Application
             src/Yukiori.Animation
             src/Yukiori.Physics
+            src/Yukiori.Physics.Bepu
+            src/Yukiori.Physics.Bullet
+            src/Yukiori.Physics.Runtime
+            src/Yukiori.Plugins.Contracts
             src/Yukiori.Formats
             src/Yukiori.Rendering.D3D12
+            src/Yukiori.ViewOutput
+            src/Yukiori.ViewOutput.D3D12
+            src/Yukiori.ViewOutput.FFmpeg
+            src/Mda.StylePlugin.Shared
+            src/Mda.StylePlugin.StarRail
+            src/Mda.StylePlugin.WutheringWaves
+            src/Mda.StylePlugin.Endfield
             third_party/fsr1
             third_party/smaa
             third_party/fsr-api
@@ -156,3 +167,5 @@ jobs:
         run: python -B sample/mcp_director.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll mcp-director-result
       - name: Verify PMA 4-signal classifier, raw PMM and edited YDLP export, negative gates and PowerShell wrapper
         run: python -B sample/pma_export.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pma-export-result
+      - name: Check Yukiori engine integration (init-pmm, BepuMmd verify, render-frames, render-video)
+        run: python -B sample/yukiori_render.py yukiori-render-result

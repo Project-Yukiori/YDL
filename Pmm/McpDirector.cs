@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yukiori.Application;
@@ -9,6 +10,53 @@ using static Workspace;
 internal sealed class McpDirector : IMcpBridge
 {
     record EmptyArgs();
+    record ActorValueEntry(int Actor, string Value);
+    record MorphWeightEntry(string Name, float Weight);
+    record RenderFramesMcpArgs(
+        string OutputName,
+        int[]? Frames = null,
+        int? StartFrame = null,
+        int? EndFrame = null,
+        int? Count = null,
+        int? Width = null,
+        int? Height = null,
+        string? PhysicsMode = null,
+        int? PreRollFrames = null,
+        string? Antialiasing = null,
+        int? ShadowResolution = null,
+        string? Style = null,
+        ActorValueEntry[]? ModelStyles = null,
+        ActorValueEntry[]? Roles = null,
+        ActorValueEntry[]? ModelHeaders = null,
+        bool? IndoorLights = null,
+        bool? AllowMissingDependencies = null,
+        bool? ContactSheet = null);
+    record InitPmmMcpActor(
+        string File,
+        string? Name = null,
+        string? EnglishName = null,
+        float[]? Position = null,
+        float[]? RotationDeg = null,
+        float[]? RotationQuat = null,
+        bool? Visible = null,
+        bool? IkEnabled = null,
+        MorphWeightEntry[]? InitialMorphs = null,
+        float? EdgeWidth = null,
+        bool? SelfShadow = null);
+    record InitPmmMcpArgs(
+        string Token,
+        InitPmmMcpActor[] Actors,
+        int? Codepage = null,
+        int? Width = null,
+        int? Height = null,
+        int? EndFrame = null,
+        int? PhysicsMode = null,
+        float? Fps = null,
+        InitPmmCamera? Camera = null,
+        InitPmmLight? Light = null,
+        InitPmmGravity? Gravity = null,
+        InitPmmSelfShadow? SelfShadow = null,
+        string? Revision = null);
     record ImpactArgs(Edit[] Edits, ImpactRequest Request, string? Revision = null);
     record SnapshotArgs(
         string? Revision = null,
@@ -34,6 +82,7 @@ internal sealed class McpDirector : IMcpBridge
     readonly string revision;
     readonly string? approved;
     readonly string? destination;
+    readonly bool destinationIsPmm;
     readonly Dictionary<string, object> tools = new();
     bool saved;
 
@@ -83,16 +132,27 @@ internal sealed class McpDirector : IMcpBridge
         Add<PatchPreviewArgs>("patch_preview", "Evaluate native PMM edits in memory and emit a domain-separated director approval token. No file is created.");
         Add<RetimePreviewArgs>("retime_preview", "Evaluate timeline retiming and optional contact/surface protection in memory. No file is created.");
         Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving in memory and emit a domain-separated director approval token. No file is created.");
+        Add<RenderFramesMcpArgs>("render_frames", "Render PNG frames (and optional contact sheet) into a confined new subdirectory under ydl-renders/ in the project directory.", false);
         if (args.Length == 3) return;
 
         approved = McpBridge.ApprovalToken(args[3]);
         destination = McpBridge.Local(args[4]);
-        SameFolder(project, destination, ".ydlp");
+        if (destination.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase))
+        {
+            SameFolder(project, destination, ".pmm");
+            destinationIsPmm = true;
+        }
+        else
+        {
+            SameFolder(project, destination, ".ydlp");
+            destinationIsPmm = false;
+        }
         AssetPathSafety.RejectReparsePoints(destination);
 
         Add<PatchApplyArgs>("patch_apply", "Recheck the exact externally authorized edit batch and token. Save once to the preselected new file.", false);
         Add<RetimeApplyArgs>("retime_apply", "Recheck the exact externally authorized retime request and token. Save once to the preselected new file.", false);
         Add<SolveApplyArgs>("solve_apply", "Recheck the exact externally authorized FK solve request and token. Save once to the preselected new file.", false);
+        Add<InitPmmMcpArgs>("init_pmm", "Build a new PMM 0002 project from local PMX actors and save once to the preselected .pmm file.", false);
     }
 
     static void Arg([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool ok) => Require(ok, "invalid arguments");
@@ -220,6 +280,104 @@ internal sealed class McpDirector : IMcpBridge
         if (req.PoseIntent != null) ValidatePoseIntent(req.PoseIntent);
     }
 
+    static bool IsSafeRenderSlug(string? name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > 48) return false;
+        if (!char.IsAsciiLetterOrDigit(name[0])) return false;
+        if (name.EndsWith('.')) return false;
+        if (name.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (char c in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))
+                return false;
+        }
+        return AssetPathSafety.TryValidatePath(name, allowParentTraversal: false, out _);
+    }
+
+    static Dictionary<string, string>? MapActorValues(ActorValueEntry[]? entries)
+    {
+        if (entries == null) return null;
+        var dict = new Dictionary<string, string>(entries.Length, StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            Arg(entry != null && entry.Actor is >= 0 and <= 255 && !string.IsNullOrWhiteSpace(entry.Value));
+            string key = entry!.Actor.ToString(CultureInfo.InvariantCulture);
+            Arg(dict.TryAdd(key, entry.Value));
+        }
+        return dict;
+    }
+
+    static RenderFramesRequest ValidateAndMapRenderFrames(RenderFramesMcpArgs? req)
+    {
+        Arg(req != null && IsSafeRenderSlug(req.OutputName));
+        var modelStyles = MapActorValues(req!.ModelStyles);
+        var roles = MapActorValues(req.Roles);
+        var modelHeaders = MapActorValues(req.ModelHeaders);
+        return new RenderFramesRequest(
+            Frames: req.Frames,
+            StartFrame: req.StartFrame,
+            EndFrame: req.EndFrame,
+            Count: req.Count,
+            Width: req.Width,
+            Height: req.Height,
+            PhysicsMode: req.PhysicsMode,
+            PreRollFrames: req.PreRollFrames,
+            Antialiasing: req.Antialiasing,
+            ShadowResolution: req.ShadowResolution,
+            Style: req.Style,
+            ModelStyles: modelStyles,
+            Roles: roles,
+            ModelHeaders: modelHeaders,
+            IndoorLights: req.IndoorLights,
+            AllowMissingDependencies: req.AllowMissingDependencies,
+            ContactSheet: req.ContactSheet);
+    }
+
+    static InitPmmRecipe ValidateAndMapInitPmm(InitPmmMcpArgs? req)
+    {
+        Arg(req != null && !string.IsNullOrEmpty(req.Token) && req.Actors != null && req.Actors.Length is >= 1 and <= 255);
+        var actors = new InitPmmActor[req!.Actors.Length];
+        for (int i = 0; i < req.Actors.Length; i++)
+        {
+            var a = req.Actors[i];
+            Arg(a != null && !string.IsNullOrWhiteSpace(a.File));
+            Dictionary<string, float>? morphs = null;
+            if (a!.InitialMorphs != null)
+            {
+                morphs = new Dictionary<string, float>(a.InitialMorphs.Length, StringComparer.Ordinal);
+                foreach (var m in a.InitialMorphs)
+                {
+                    Arg(m != null && m.Name != null && float.IsFinite(m.Weight));
+                    Arg(morphs.TryAdd(m!.Name, m.Weight));
+                }
+            }
+            actors[i] = new InitPmmActor(
+                Path: a.File,
+                Name: a.Name,
+                EnglishName: a.EnglishName,
+                Position: a.Position,
+                RotationDeg: a.RotationDeg,
+                RotationQuat: a.RotationQuat,
+                Visible: a.Visible,
+                IkEnabled: a.IkEnabled,
+                InitialMorphs: morphs,
+                EdgeWidth: a.EdgeWidth,
+                SelfShadow: a.SelfShadow);
+        }
+        return new InitPmmRecipe(
+            Codepage: req.Codepage,
+            Width: req.Width,
+            Height: req.Height,
+            EndFrame: req.EndFrame,
+            PhysicsMode: req.PhysicsMode,
+            Fps: req.Fps,
+            Actors: actors,
+            Camera: req.Camera,
+            Light: req.Light,
+            Gravity: req.Gravity,
+            SelfShadow: req.SelfShadow);
+    }
+
     object InspectSafe(Template scene) => new
     {
         scene.Doc.Version,
@@ -265,7 +423,7 @@ internal sealed class McpDirector : IMcpBridge
     void ConfirmAndSave(string normalizedToken, string computedToken, Book nextBook, Action<string> locate)
     {
         locate("approval");
-        Require(!saved && approved == computedToken && normalizedToken == approved, "stale approval");
+        Require(!saved && !destinationIsPmm && approved == computedToken && normalizedToken == approved, "stale approval");
         locate("project");
         Require(Open(project, selection).Revision == revision, "stale project");
         locate("destination");
@@ -482,13 +640,73 @@ internal sealed class McpDirector : IMcpBridge
                 };
             }
 
+            case "render_frames":
+            {
+                var req = Decode<RenderFramesMcpArgs>(args);
+                var mapped = ValidateAndMapRenderFrames(req);
+                locate("render");
+                YukioriRender.ValidateFramesRequestOnly(mapped);
+                string projectDir = Path.GetDirectoryName(project)!;
+                string rendersRoot = Path.Combine(projectDir, "ydl-renders");
+                string targetDir = Path.Combine(rendersRoot, req.OutputName);
+                locate("destination");
+                AssetPathSafety.RejectReparsePoints(projectDir);
+                bool existedRoot = Path.Exists(rendersRoot);
+                if (existedRoot)
+                {
+                    Require(Directory.Exists(rendersRoot), "invalid destination");
+                    AssetPathSafety.RejectReparsePoints(rendersRoot);
+                }
+                Require(AssetPathSafety.IsPathWithinDirectory(targetDir, rendersRoot), "invalid destination");
+                AssetPathSafety.RejectReparsePoints(targetDir);
+                Require(!Path.Exists(targetDir), "destination exists");
+
+                locate("render");
+                bool createdRoot = false;
+                try
+                {
+                    if (!existedRoot)
+                    {
+                        Directory.CreateDirectory(rendersRoot);
+                        createdRoot = true;
+                    }
+                    var render = YukioriRender.RenderFrames(
+                        project,
+                        null,
+                        mapped,
+                        targetDir,
+                        selection,
+                        cli: null,
+                        skipSameFolderCheck: true);
+                    return new
+                    {
+                        revision,
+                        outputName = req.OutputName,
+                        render
+                    };
+                }
+                catch
+                {
+                    if (createdRoot && Directory.Exists(rendersRoot))
+                    {
+                        try
+                        {
+                            if (!Directory.EnumerateFileSystemEntries(rendersRoot).Any())
+                                Directory.Delete(rendersRoot);
+                        }
+                        catch { }
+                    }
+                    throw;
+                }
+            }
+
             case "patch_apply":
             {
                 var req = Decode<PatchApplyArgs>(args);
                 ValidateEdits(req.Edits);
                 locate("approval");
                 string normalized = McpBridge.ApprovalToken(req.Token);
-                Require(!saved, "stale approval");
+                Require(!saved && !destinationIsPmm, "stale approval");
                 locate("patch");
                 if (req.Revision != null) Require(req.Revision == revision, "stale revision");
                 var (data, changes) = Plan.Apply(scene, scope, req.Edits);
@@ -515,7 +733,7 @@ internal sealed class McpDirector : IMcpBridge
                 ValidateRetime(req.Request);
                 locate("approval");
                 string normalized = McpBridge.ApprovalToken(req.Token);
-                Require(!saved, "stale approval");
+                Require(!saved && !destinationIsPmm, "stale approval");
                 locate("retime");
                 var result = Retime.Apply(scene, scope, req.Request, preview: false);
                 var updated = book with { History = [.. book.History, new Step(null, req.Request)] };
@@ -541,7 +759,7 @@ internal sealed class McpDirector : IMcpBridge
                 ValidateSolve(req.Request);
                 locate("approval");
                 string normalized = McpBridge.ApprovalToken(req.Token);
-                Require(!saved, "stale approval");
+                Require(!saved && !destinationIsPmm, "stale approval");
                 locate("solve");
                 var outcome = FkSolve.Evaluate(book, scene, scope, revision, req.Request);
                 string computedToken = DirectorToken("solve", revision, req.Request, outcome.NextRevision);
@@ -553,6 +771,36 @@ internal sealed class McpDirector : IMcpBridge
                     token = computedToken,
                     confirmed = true,
                     report = outcome.Report
+                };
+            }
+
+            case "init_pmm":
+            {
+                var req = Decode<InitPmmMcpArgs>(args);
+                var recipe = ValidateAndMapInitPmm(req);
+                locate("approval");
+                string normalized = McpBridge.ApprovalToken(req.Token);
+                Require(!saved && destinationIsPmm && normalized == approved, "stale approval");
+                locate("project");
+                Require(Open(project, selection).Revision == revision, "stale project");
+                locate("init_pmm");
+                if (req.Revision != null) Require(req.Revision == revision, "stale revision");
+                locate("destination");
+                AssetPathSafety.RejectReparsePoints(destination!);
+                Require(!Path.Exists(destination!), "destination exists");
+                locate("init_pmm");
+                var pmm = InitPmm.BuildAndWrite(
+                    recipe,
+                    Path.GetDirectoryName(project)!,
+                    destination!,
+                    emitPmxMapPath: null,
+                    restrictActorsToBaseDir: true);
+                saved = true;
+                return new
+                {
+                    revision,
+                    confirmed = true,
+                    pmm
                 };
             }
 
@@ -579,6 +827,58 @@ internal sealed class McpDirector : IMcpBridge
             return ex is InvalidDataException && ex.Message == "destination exists"
                 ? "destination already exists"
                 : "request rejected";
+        if (where == "render")
+            return ex is InvalidDataException ? ex.Message switch
+            {
+                "destination exists" => "destination already exists",
+                "unknown rendering style" => "unknown rendering style",
+                "CPU renderer cannot simulate physics; set physicsMode to off or use hardware modern-v2" => "CPU renderer cannot simulate physics",
+                "unknown YDL_RENDERER" => "unknown renderer mode",
+                "frames is mutually exclusive with startFrame/endFrame/count" => "invalid frame selection",
+                "provide frames or startFrame/endFrame/count" => "invalid frame selection",
+                "invalid frame selection" => "invalid frame selection",
+                "requested frame exceeds scene duration" => "frame exceeds scene duration",
+                "frame range exceeds scene duration" => "frame exceeds scene duration",
+                "invalid dimensions" => "invalid arguments",
+                "invalid physics mode" => "invalid arguments",
+                "preRollFrames requires physicsMode bepu" => "invalid arguments",
+                "invalid preRollFrames" => "invalid arguments",
+                "invalid antialiasing mode" => "invalid arguments",
+                "invalid shadowResolution" => "invalid arguments",
+                "invalid model role specification" => "invalid arguments",
+                "unknown actor" => "unknown actor",
+                string s when s.StartsWith("modern-v2 required:", StringComparison.Ordinal) => "modern-v2 backend unavailable",
+                string s when s.StartsWith("unknown actor ", StringComparison.Ordinal) => "unknown actor",
+                _ => "request rejected"
+            } : "request rejected";
+        if (where == "init_pmm")
+            return ex is InvalidDataException ? ex.Message switch
+            {
+                "stale revision" => "stale revision",
+                "destination exists" => "destination already exists",
+                "invalid arguments" => "invalid arguments",
+                "codepage must be 932 or 936" => "invalid arguments",
+                "width must be in 64..4096" => "invalid arguments",
+                "height must be in 64..4096" => "invalid arguments",
+                "endFrame must be in 0..1000000" => "invalid arguments",
+                "physicsMode must be in 0..3" => "invalid arguments",
+                "fps must be finite and in (0, 240]" => "invalid arguments",
+                "actors must contain 1..255 entries" => "invalid arguments",
+                "invalid camera configuration" => "invalid arguments",
+                "camera.angleDeg and camera.angleRad are mutually exclusive" => "invalid arguments",
+                "camera.distance must be finite" => "invalid arguments",
+                "camera.fov must be in 1..120" => "invalid arguments",
+                "light.color must be non-negative" => "invalid arguments",
+                "gravity.acceleration must be finite" => "invalid arguments",
+                "gravity.noise must be non-negative" => "invalid arguments",
+                "selfShadow.mode must be in 0..2" => "invalid arguments",
+                "selfShadow.distance must be finite" => "invalid arguments",
+                string s when s.EndsWith(" path is outside base directory", StringComparison.Ordinal) => "actor outside project directory",
+                string s when s.EndsWith(" PMX file not found", StringComparison.Ordinal) => "actor PMX not found",
+                string s when s.EndsWith(" unknown initial morph", StringComparison.Ordinal) => "unknown morph",
+                string s when s.EndsWith(" ambiguous initial morph name", StringComparison.Ordinal) => "ambiguous morph",
+                _ => "request rejected"
+            } : "request rejected";
         if (ex is JsonException)
             return where == "arguments" ? "invalid arguments" : "request rejected";
         if (ex is not (InvalidDataException or SolveFailure))

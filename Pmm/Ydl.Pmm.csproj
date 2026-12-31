@@ -2,6 +2,26 @@
   <Target Name="CheckYukiori" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('$(Src)/Yukiori.Formats/PmmReader.cs')" Text="Use build.ps1 with the pinned Yukiori checkout." />
   </Target>
+  <Target Name="ScopeConflictingYukioriAliases" BeforeTargets="CoreCompile" Condition="Exists('$(Src)/Yukiori.Rendering.D3D12/ModernV2/ModernV2MortonCoverage.cs')">
+    <PropertyGroup>
+      <_ScopedDir>$(IntermediateOutputPath)yukiori-scoped/</_ScopedDir>
+      <_MortonSrc>$(Src)/Yukiori.Rendering.D3D12/ModernV2/ModernV2MortonCoverage.cs</_MortonSrc>
+      <_GatherSrc>$(Src)/Yukiori.Rendering.D3D12/ModernV2/ModernV2SceneAnalyzer.Gather.cs</_GatherSrc>
+      <_MortonDst>$(_ScopedDir)ModernV2MortonCoverage.cs</_MortonDst>
+      <_GatherDst>$(_ScopedDir)ModernV2SceneAnalyzer.Gather.cs</_GatherDst>
+      <_PlanAlias>using Plan = Yukiori.Rendering.D3D12.ModernV2.ModernV2TransparencyPlan;</_PlanAlias>
+      <_V2Ns>namespace Yukiori.Rendering.D3D12.ModernV2;</_V2Ns>
+      <_MortonText>$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(_MortonSrc)').Replace('$(_PlanAlias)', '').Replace('$(_V2Ns)', '$(_V2Ns)&#10;$(_PlanAlias)'))))</_MortonText>
+      <_GatherText>$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(_GatherSrc)').Replace('$(_PlanAlias)', '').Replace('$(_V2Ns)', '$(_V2Ns)&#10;$(_PlanAlias)'))))</_GatherText>
+    </PropertyGroup>
+    <MakeDir Directories="$(_ScopedDir)" />
+    <WriteLinesToFile File="$(_MortonDst)" Lines="$(_MortonText)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(_GatherDst)" Lines="$(_GatherText)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8" />
+    <ItemGroup>
+      <Compile Include="$(_MortonDst);$(_GatherDst)" />
+      <FileWrites Include="$(_MortonDst);$(_GatherDst)" />
+    </ItemGroup>
+  </Target>
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -16,11 +36,17 @@
     <Compile Include="../Scene.cs;../Package.cs;../ScriptHeader.cs;../CliReport.cs" />
     <None Update="review.template" CopyToOutputDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
-    <Compile Condition="Exists('$(Src)/Yukiori.Formats/PmmReader.cs')" Include="$(Src)/Yukiori.Core/**/*.cs;$(Src)/Yukiori.Animation/**/*.cs;$(Src)/Yukiori.Formats/**/*.cs;$(Src)/Yukiori.Application/**/*.cs;$(Src)/Yukiori.Physics/**/*.cs;$(Src)/Yukiori.Rendering.D3D12/**/*.cs" Exclude="$(Src)/**/obj/**;$(Src)/**/bin/**"/>
+    <Compile Condition="Exists('$(Src)/Yukiori.Formats/PmmReader.cs')" Include="$(Src)/Yukiori.Core/**/*.cs;$(Src)/Yukiori.Animation/**/*.cs;$(Src)/Yukiori.Formats/**/*.cs;$(Src)/Yukiori.Application/**/*.cs;$(Src)/Yukiori.Physics/**/*.cs;$(Src)/Yukiori.Physics.Bepu/**/*.cs;$(Src)/Yukiori.Physics.Bullet/**/*.cs;$(Src)/Yukiori.Physics.Runtime/**/*.cs;$(Src)/Yukiori.Plugins.Contracts/**/*.cs;$(Src)/Yukiori.Rendering.D3D12/**/*.cs;$(Src)/Yukiori.ViewOutput/**/*.cs;$(Src)/Yukiori.ViewOutput.D3D12/**/*.cs;$(Src)/Yukiori.ViewOutput.FFmpeg/**/*.cs;$(Src)/Mda.StylePlugin.Shared/**/*.cs;$(Src)/Mda.StylePlugin.StarRail/**/*.cs;$(Src)/Mda.StylePlugin.WutheringWaves/**/*.cs;$(Src)/Mda.StylePlugin.Endfield/**/*.cs" Exclude="$(Src)/**/obj/**;$(Src)/**/bin/**;$(Src)/**/AssemblyInfo.cs;$(Src)/Yukiori.Rendering.D3D12/ModernV2/ModernV2MortonCoverage.cs;$(Src)/Yukiori.Rendering.D3D12/ModernV2/ModernV2SceneAnalyzer.Gather.cs"/>
     <PackageReference Include="SharpZipLib" Version="[1.4.2]" />
+    <PackageReference Include="BepuPhysics" Version="[2.4.0]" />
     <EmbeddedResource Include="$(Src)/Yukiori.Formats/Resources/cp932-duplicates.bin" LogicalName="Yukiori.Formats.cp932-duplicates.bin" />
     <PackageReference Include="Vortice.Direct3D12" Version="[2.3.0]" />
     <PackageReference Include="Vortice.D3DCompiler" Version="[2.3.0]" />
+    <None Include="$(Src)/Yukiori.Physics.Bepu/LICENSE.Bepu.txt" Link="LICENSE.Bepu.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(Src)/Yukiori.Physics.Bullet/LICENSE.Bullet.txt" Link="LICENSE.Bullet.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(Src)/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt" Link="LICENSE.BulletCredits.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(Src)/Yukiori.Physics.Bullet/LICENSE.Nanoem.txt" Link="LICENSE.Nanoem.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(Src)/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT" Link="GIMPACT-LICENSE-ZLIB.TXT" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(YukioriRoot)/native/Mmd.Modern.Mikktspace/LICENSE.MikkTSpace.txt" Link="LICENSE.MikkTSpace.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(YukioriRoot)/native/Mmd.Modern.Mikktspace/UPSTREAM.json" Link="MikkTSpace.UPSTREAM.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="$(YukioriRoot)/third_party/fsr1/ffx_a.h" LogicalName="Fsr1.ffx_a.h" />
@@ -38,6 +64,9 @@
     <EmbeddedResource Include="$(Src)/Yukiori.Rendering.D3D12/Shaders/*.hlsl" LogicalName="D3D12.Shaders.%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(Src)/Yukiori.Rendering.D3D12/Shaders/ModernV2/*.hlsl" LogicalName="D3D12.ModernV2.Shaders.%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(Src)/Yukiori.Rendering.D3D12/Shaders/ModernV2/*.hlsli" LogicalName="D3D12.ModernV2.Shaders.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Src)/Mda.StylePlugin.StarRail/Shaders/V2/*.hlsli" LogicalName="V2.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Src)/Mda.StylePlugin.WutheringWaves/Shaders/V2/*.hlsli" LogicalName="V2.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Src)/Mda.StylePlugin.Endfield/Shaders/V2/*.hlsli" LogicalName="V2.%(Filename)%(Extension)" />
     <None Include="$(YukioriRoot)/third_party/smaa/LICENSE.txt" Link="LICENSE.SMAA.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(YukioriRoot)/tools/dxc/manifest.json" Link="dxc/manifest.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(DxcRoot)/LICENSE-LLVM.txt;$(DxcRoot)/LICENSE-MS.txt;$(DxcRoot)/LICENSE-MIT.txt" Link="dxc/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="'$(DxcRoot)' != ''" />

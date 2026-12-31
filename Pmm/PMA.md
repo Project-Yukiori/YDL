@@ -4,8 +4,13 @@
 
 ## 架构与零额外依赖设计
 
-- **复用现有上游管线**：直接调用已随 `Ydl.Pmm` 编译的上游 Yukiori 模块——`PmaProjectStore`、`SceneProjectSession`、`SceneCompositionEditor`、`SceneLightingEditor`、`ScenePmmControlState`、`PmmProjectImport`、`PmmMotionAdapter`、`PmmPhysicsSettings`、`PmmMediaImport` 与 `PcmWaveInfo`，不引入任何新第三方包或外部转换器。
-- **无需原生物理运行时**：打包与 `--verify` 回读阶段内置无副作用的 `PmaNoOpPhysicsProvider`（`PoseInitializationSubsteps = 0`），不需要在打包机器上安装或加载 Bullet / Bepu 原生动态库。用户通过 `--physics` 指定的目标后端（`Bullet`、`BepuMmd` 或 `Bepu`）以及从 PMM 解析的重力向量与地面碰撞开关仍会按 `ProjectPhysicsSettings`（`DefaultRigidBackend = null`）如实校验并写入 `.pma`，供运行时引擎读取。
+- **复用现有上游管线与真实 BepuMmd 运行时校验**：直接调用已随 `Ydl.Pmm` 编译的上游 Yukiori 模块——`PmaProjectStore`、`SceneProjectSession`、`SceneCompositionEditor`、`SceneLightingEditor`、`ScenePmmControlState`、`PmmProjectImport`、`PmmMotionAdapter`、`PmmPhysicsSettings`、`PmmMediaImport`、`PcmWaveInfo` 与 `ProjectPhysicsRuntime`（纯托管 .NET `BepuPhysics 2.4.0`），不引入任何原生 C++ 动态库依赖。
+- **物理后端与 `--verify` 分层验证**：打包构建会话阶段使用轻量无副作用的 `PmaNoOpPhysicsProvider`（`PoseInitializationSubsteps = 0`），而启用 `--verify` 回读校验时：
+  - 当目标物理后端为 `BepuMmd` 或 `Bepu` 时，使用真实的 `ProjectPhysicsRuntime.CreateProjectProvider(120)` 完整装载并初始化刚体物理求解器，输出 `"physicsVerified": "bepu-runtime"`；
+  - 当目标物理后端为 `Bullet` 时，使用 `PmaNoOpPhysicsProvider` 校验工程元数据（无需安装原生 Bullet 动态库），输出 `"physicsVerified": "metadata-only"`；
+  - 未启用 `--verify` 时，`"physicsVerified"` 为 `null`。
+  用户通过 `--physics` 指定的目标后端以及从 PMM 解析的重力向量与地面碰撞开关均按 `ProjectPhysicsSettings`（`DefaultRigidBackend = null`）如实校验并写入 `.pma`。
+- **可选室内天棚面光源自动合成（`--indoor-lights`）**：当场景中包含被分类（或经 `--role` 指定）为室内环境（`Role = Environment` 且 `EnvironmentIndoor = true`）的模型且当前场景尚未配置原生灯光时，传入 `--indoor-lights` 会按室内包围盒自动合成 `1..4` 盏暖色天花板 `SceneLightKind.Area` 区域光（首盏开启阴影投射，方向垂直照向地面），并在 `EnvironmentStrength < 0.35` 时将其提升至 `0.45`，避免封闭室内全黑。若场景中无室内环境或已存在原生灯光，则不追加灯光（`indoorLightsAdded = 0`）。
 - **只读源模板与精确元数据保留**：
   - 角色按 PMM 原 `(DrawOrderIndex, Index)` 顺序装配，保留 `ScenePmmControlState`（外部亲、IK 与显隐控制元数据）、全局场景相机/灯光轨（`pmm-scene.vmd`，CP932）以及受支持的音频、视频、背景图媒体轨。
   - 在 `PmmMotionAdapter.Convert` 生成角色动作后，会剥离骨骼与表情关键帧上长度 `> 15` 字节的 `OriginalName`，使 Yukiori 的 UTF-8 `ProjectMotionNames` 尾部能够透明编码 `16..20` 字节及 `>= 21` 字节的骨骼/表情轨道名，避免受旧版 VMD 15 字节槽位截断限制（此处理仅针对轨道名，模型头名仍受 VMD 20 字节上限约束并可通过 `--model-header` 覆盖）。
@@ -180,7 +185,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json export-pma scene/take.pmm 9
 
 ### 选项说明
 
-所有单值选项（`--physics`、`--style`、`--allow-missing-dependencies`、`--verify`）均不可重复出现；按角色指定的选项（`--model-style`、`--role`、`--model-header`）可重复多次，但同一角色编号不可重复，且必须是当前 PMM 中真实存在的角色编号。
+所有单值选项（`--physics`、`--style`、`--allow-missing-dependencies`、`--verify`、`--indoor-lights`）均不可重复出现；按角色指定的选项（`--model-style`、`--role`、`--model-header`）可重复多次，但同一角色编号不可重复，且必须是当前 PMM 中真实存在的角色编号。
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -190,7 +195,8 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json export-pma scene/take.pmm 9
 | `--role <actor>=<spec>` | 自动分类 | 可重复，人工覆盖该角色的自动分类结果（见下表 7 种规格） |
 | `--model-header <actor>=<shortName>` | 原模型名 | 可重复，仅覆盖该角色写入内置 VMD 动作头部的 20 字节模型名（不改变场景显示名）；值须非空、不含 NUL 且在当前代码页下 `<= 20` 字节 |
 | `--allow-missing-dependencies` | 关闭 | 允许缺失或指向模型目录外的贴图留空打包，并在返回 JSON 中列出全部 `skippedTextures`；未启用时遇到缺失或越界贴图直接拒绝导出 |
-| `--verify` | 关闭 | 原子发布前对同目录暂存 `.pma` 执行完整 `PmaProjectStore.Load` 回读校验，核验音频 PCM WAV、角色数量、`Physics.EffectiveBackend`、`DefaultRigidBackend == null`、默认/逐角色渲染预设与逐角色 `ModelPurpose` |
+| `--indoor-lights` | 关闭 | 检测到室内环境（`Environment` 且 `environmentIndoor = true`）且场景尚无原生灯光时，自动在天花板高度合成 `1..4` 盏暖色 `Area` 区域光（首盏投射阴影），并在环境光强度 `< 0.35` 时提升至 `0.45` |
+| `--verify` | 关闭 | 原子发布前对同目录暂存 `.pma` 执行完整 `PmaProjectStore.Load` 回读校验：对 `BepuMmd`/`Bepu` 使用真实 `ProjectPhysicsRuntime` 刚体运行时（`physicsVerified: "bepu-runtime"`），对 `Bullet` 执行元数据校验（`physicsVerified: "metadata-only"`）；同时核验音频 PCM WAV、角色数量、`Physics.EffectiveBackend`、`DefaultRigidBackend == null`、默认/逐角色渲染预设、逐角色 `ModelPurpose` 以及已添加的室内灯光数量 |
 
 `--role` 支持全部 **7 种规格**（`<spec>` 不区分大小写）：
 
@@ -219,6 +225,8 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json export-pma scene/take.pmm 9
 - `style`：全局默认渲染预设稳定 ID；
 - `modelStyles`：按角色号升序排列的单模型样式映射对象（如 `{"0": "mmd"}`）；
 - `verified`：是否执行并通过了 `--verify` 回读验证；
+- `physicsVerified`：物理校验级别——启用 `--verify` 且物理后端为 `BepuMmd`/`Bepu` 时为 `"bepu-runtime"`，为 `Bullet` 时为 `"metadata-only"`，未启用 `--verify` 时为 `null`；
+- `indoorLightsAdded`：通过 `--indoor-lights` 合成并写入场景的室内天花板 `Area` 区域光数量（整数，未启用或无室内环境或已有原生灯光时为 `0`）；
 - `allowMissingDependencies`：是否开启了缺失贴图留空；
 - `skippedTextureCount` 与 `skippedTextures`：跳过贴图计数及明细数组，每项仅含 `{ "model", "slot", "reason" }`（`reason` 仅为固定枚举 `"missing"`、`"outside-model"` 或 `"skipped"`，不输出贴图文件名）；其中 `model` 已从 Yukiori 内部按绘制顺序排列的零基布局下标映射回 **PMM 角色编号（`PmmModel.Index`）**，与 `roles[].index`、`--role`、`--model-style` 及 `--model-header` 保持完全一致；
 - `mediaCount`：打包进入 `.pma` 的媒体轨数量；

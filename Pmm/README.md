@@ -1,6 +1,6 @@
 # 用已有 PMM 调整一段表演
 
-[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖导入导出、PMA 分类与导出、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查等全部诊断与编辑入口。
+[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖全部 32 条 `Ydl.Pmm` 命令，包括新建工程（`init-pmm`）、导入导出、PMA 分类与导出、Modern V2 帧与视频渲染（`render-frames` / `render-video`）、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查。
 
 [扩展骨骼与镜头通道](CHANNELS.md) 说明骨骼位移 `y`/`z`、曲线 `curveY`/`curveZ`/`curveRotation` 以及镜头旋转 `rotX`/`rotY`/`rotZ`、`fov`、`perspective`、`easeRotation`、`easeFov` 的原生字节编辑规则。
 
@@ -16,9 +16,11 @@
 
 [原生稀疏键编辑](KEYS.md) 支持插入骨骼或表情键、删除末键、按误差预算重采样。
 
-[本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，14 个工具、三级权限、域隔离令牌与严格去路径防泄露）。
+[本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，16 个工具、三级权限、域隔离令牌、受限渲染目录与严格去路径防泄露）。
 
-[Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类与导出预检）、零额外物理运行时依赖的 `export-pma`（支持 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
+[Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类与导出预检）、支持真实托管 `BepuMmd` 运行时校验与 `--indoor-lights` 室内面光源合成的 `export-pma`（含 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--indoor-lights`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
+
+[场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002 与可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）和 `render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格与室内自动补光。
 
 Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、PMA 分类与导出、观测、相机、求解、分层、连续性、VMD 复制、解绑、换手、交接、动作库、返修反馈与本地 MCP 等完整工作流。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
@@ -55,14 +57,15 @@ Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根�
 ```powershell
 git init upstream
 git -C upstream remote add origin https://github.com/Project-Yukiori/miku-dance-advance.git
-git -C upstream fetch --no-tags --depth=1 --filter=blob:none origin 59a721e02cf63bcb44e0ed27ecc97b58fcf83158
-git -C upstream sparse-checkout set src/Yukiori.Core src/Yukiori.Formats src/Yukiori.Animation src/Yukiori.Application src/Yukiori.Physics src/Yukiori.Rendering.D3D12 native/Mmd.Modern.Mikktspace third_party/fsr1 third_party/smaa third_party/fsr-api third_party/xess-api tools/dxc
+git -C upstream fetch --no-tags --depth=1 --filter=blob:none origin a0fc0e6110e031f05ff7597dfcbb5fe5d16521c7
+git -C upstream sparse-checkout set src/Yukiori.Core src/Yukiori.Formats src/Yukiori.Animation src/Yukiori.Application src/Yukiori.Physics src/Yukiori.Physics.Bepu src/Yukiori.Physics.Bullet src/Yukiori.Physics.Runtime src/Yukiori.Plugins.Contracts src/Yukiori.Rendering.D3D12 src/Yukiori.ViewOutput src/Yukiori.ViewOutput.D3D12 src/Yukiori.ViewOutput.FFmpeg src/Mda.StylePlugin.Shared src/Mda.StylePlugin.StarRail src/Mda.StylePlugin.WutheringWaves src/Mda.StylePlugin.Endfield native/Mmd.Modern.Mikktspace third_party/fsr1 third_party/smaa third_party/fsr-api third_party/xess-api tools/dxc
 git -C upstream checkout --detach FETCH_HEAD
 ./Pmm/build.ps1 -YukioriRoot upstream
 python -B sample/pmm/verify.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pmm-result
+python -B sample/yukiori_render.py yukiori-render-result
 ```
 
-[构建脚本](build.ps1) 核对 [Yukiori 固定提交](https://github.com/Project-Yukiori/miku-dance-advance/tree/59a721e02cf63bcb44e0ed27ecc97b58fcf83158) 及其源码、着色器、第三方资源和 DXC 清单。为访问内部轨道解析、导入及路径检查接口，直接把上述六个模块的 C# 文件、着色器与 CP932 资源编入同一程序集。源码仅在构建时读取。请保留上游 [MPL-2.0 与第三方许可说明](https://github.com/Project-Yukiori/miku-dance-advance/blob/59a721e02cf63bcb44e0ed27ecc97b58fcf83158/LICENSING.md) 及模块内声明。其 Formats 模块使用 [SharpZipLib 1.4.2](https://www.nuget.org/packages/SharpZipLib/1.4.2)（MIT）。渲染器还使用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0。已有相同版本的本地 NuGet 源可通过 -Source 指定。首次构建需联网获取微软 DXC v1.8.2505.1 的 x64 压缩包。脚本使用上游 tools/dxc/manifest.json 校验压缩包、三个运行文件与许可的 SHA-256，缓存到构建目录。保留输出中的 dxc 目录及第三方声明。WPF 用于读贴图和编码 PNG。升级时同步核对构建脚本与 CI 版本、许可和内部接口，并复验原包摘要、PMM 字节预言和保护区间。
+[构建脚本](build.ps1) 核对 [Yukiori 固定提交](https://github.com/Project-Yukiori/miku-dance-advance/tree/a0fc0e6110e031f05ff7597dfcbb5fe5d16521c7) 及其源码、着色器、第三方资源和 DXC 清单。为访问内部轨道解析、导入、物理运行时、风格插件、离线输出及路径检查接口，直接把上述 17 个模块（`Yukiori.Core`、`Yukiori.Formats`、`Yukiori.Animation`、`Yukiori.Application`、`Yukiori.Physics`、`Yukiori.Physics.Bepu`、`Yukiori.Physics.Bullet`、`Yukiori.Physics.Runtime`、`Yukiori.Plugins.Contracts`、`Yukiori.Rendering.D3D12`、`Yukiori.ViewOutput`、`Yukiori.ViewOutput.D3D12`、`Yukiori.ViewOutput.FFmpeg`、`Mda.StylePlugin.Shared`、`Mda.StylePlugin.StarRail`、`Mda.StylePlugin.WutheringWaves`、`Mda.StylePlugin.Endfield`）的 C# 文件、着色器与 CP932 资源编入同一程序集。源码仅在构建时读取。请保留上游 [MPL-2.0 与第三方许可说明](https://github.com/Project-Yukiori/miku-dance-advance/blob/a0fc0e6110e031f05ff7597dfcbb5fe5d16521c7/LICENSING.md) 及输出目录中的各组件许可声明。其 Formats 模块使用 [SharpZipLib 1.4.2](https://www.nuget.org/packages/SharpZipLib/1.4.2)（MIT），托管刚体物理运行时使用 [BepuPhysics 2.4.0](https://www.nuget.org/packages/BepuPhysics/2.4.0)（Apache-2.0），渲染器使用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0。已有相同版本的本地 NuGet 源可通过 -Source 指定。首次构建需联网获取微软 DXC v1.8.2505.1 的 x64 压缩包。脚本使用上游 tools/dxc/manifest.json 校验压缩包、三个运行文件与许可的 SHA-256，缓存到构建目录。保留输出中的 dxc 目录及第三方声明。WPF 用于读常规贴图和编码 PNG，TGA 贴图由内置解码器直接解析（支持 24/32 位无压缩与 RLE，并兼容零 Alpha 保护）。升级时同步核对构建脚本与 CI 版本、许可和内部接口，并复验原包摘要、PMM 字节预言和保护区间。
 
 ## 先看自制工程
 

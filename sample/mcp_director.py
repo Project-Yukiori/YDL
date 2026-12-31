@@ -1,9 +1,10 @@
 """End-to-end verification of the Ydl.Pmm Director MCP host (--director / --draft / --approve).
 
-Covers all 3 permission tiers, all 14 tools, strict schemas, domain-separated single-use
-tokens, cross-tool confusion, M1 extended channels, M2 scoped multi-axis sparse FK solving,
-retime protection/surface gates, --pmx-map external bindings, mid-session mutation guards,
-protocol negotiation across all 4 MCP versions, and strict zero-leak canary enforcement."""
+Covers all 3 permission tiers, all 16 tools (incl. render_frames & init_pmm), strict schemas,
+domain-separated single-use tokens, cross-tool & cross-extension isolation, M1 extended channels,
+M2 scoped multi-axis sparse FK solving, retime protection/surface gates, --pmx-map external
+bindings, confined ydl-renders output, mid-session mutation guards, protocol negotiation across
+all 4 MCP versions, and strict zero-leak canary enforcement."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -54,19 +55,26 @@ FORBIDDEN_FRAGMENTS = [
     b"grip.x",
     b"white.bmp",
     b"outside_secret.ydlp",
-    b"wrong_secret.pmm",
+    b"wrong_secret.txt",
     b"missing_secret.ydlp",
     b"junction_secret",
+    b"render.ydlp",
+    b"mcp_cross.ydlp",
+    b"mcp_cross.pmm",
+    b"mcp_init.pmm",
+    b"secret_escape.pmx",
     out.name.encode(),
     str(out).encode(),
     str(out).encode().replace(b"\\", b"\\\\"),
 ]
 
 TIER1_TOOLS = {"info", "diagnose", "observe", "camera", "seam", "impact", "snapshot", "pma_classify"}
-TIER2_TOOLS = TIER1_TOOLS | {"patch_preview", "retime_preview", "solve_preview"}
-TIER3_TOOLS = TIER2_TOOLS | {"patch_apply", "retime_apply", "solve_apply"}
-APPLY_TOOLS = {"patch_apply", "retime_apply", "solve_apply"}
-assert len(TIER1_TOOLS) == 8 and len(TIER2_TOOLS) == 11 and len(TIER3_TOOLS) == 14
+TIER2_TOOLS = TIER1_TOOLS | {"patch_preview", "retime_preview", "solve_preview", "render_frames"}
+TIER3_TOOLS = TIER2_TOOLS | {"patch_apply", "retime_apply", "solve_apply", "init_pmm"}
+APPLY_TOOLS = {"patch_apply", "retime_apply", "solve_apply", "init_pmm"}
+WRITE_TOOLS = APPLY_TOOLS | {"render_frames"}
+assert len(TIER1_TOOLS) == 8 and len(TIER2_TOOLS) == 12 and len(TIER3_TOOLS) == 16
+assert len(APPLY_TOOLS) == 4 and len(WRITE_TOOLS) == 5
 
 
 def check_no_leak(raw: bytes, context):
@@ -175,9 +183,9 @@ class DirectorClient:
 
 
 @contextmanager
-def director_session(*args, prefix=(), version="2025-11-25", expected_tools=None):
+def director_session(*args, prefix=(), version="2025-11-25", expected_tools=None, env=None):
     cmd = ["dotnet", str(dll), *map(str, prefix), "mcp", *map(str, args)]
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         client = DirectorClient(proc, version)
         try:
             client.rpc("tools/list", error=-32002)
@@ -201,7 +209,7 @@ def director_session(*args, prefix=(), version="2025-11-25", expected_tools=None
                 check_strict_schema(schema, name)
                 ann = spec["annotations"]
                 assert ann["destructiveHint"] is False and ann["openWorldHint"] is False, (name, ann)
-                assert ann["readOnlyHint"] is (name not in APPLY_TOOLS), (name, ann)
+                assert ann["readOnlyHint"] is (name not in WRITE_TOOLS), (name, ann)
             yield client, tools
         finally:
             proc.stdin.close()
@@ -581,8 +589,8 @@ cli_pma = cli("pma-classify", core_book)
 # --- Tier 1 (--director): 8 read-only tools, strict schemas, CLI parity, protocol recovery ---
 snap_before_ro = snapshot_dir(core_dir)
 with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (mc, tools):
-    for blocked in ("patch_preview", "retime_preview", "solve_preview",
-                    "patch_apply", "retime_apply", "solve_apply",
+    for blocked in ("patch_preview", "retime_preview", "solve_preview", "render_frames",
+                    "patch_apply", "retime_apply", "solve_apply", "init_pmm",
                     "summary", "confirm", "export", "read_file"):
         mc.call(blocked, disabled=True)
     mc.rpc("resources/read", error=-32601)
@@ -728,7 +736,7 @@ with director_session(core_book, "--director", "--draft", expected_tools=TIER2_T
         where="arguments", message="invalid arguments"
     )
 assert snapshot_dir(core_dir) == snap_before_draft
-passed("Tier 2 (--director --draft): 11 tools, M1 extended patch_preview, zero disk writes")
+passed("Tier 2 (--director --draft): 12 tools, M1 extended patch_preview, zero disk writes")
 
 # --- Tier 3 (--director --approve): M1 extended patch_apply + byte-exact export/undo + overwrite + case hex ---
 patched_ydlp = core_dir / "patched.ydlp"
@@ -1178,7 +1186,7 @@ bad_launches = [
     (core_book, "--director", "--approve", "g" + "0" * 63, core_dir / "blocked.ydlp"),
     (core_book, "--director", "--approve", patch_token),
     (core_book, "--director", "--approve", patch_token, out.parent / "outside_secret.ydlp"),
-    (core_book, "--director", "--approve", patch_token, core_dir / "wrong_secret.pmm"),
+    (core_book, "--director", "--approve", patch_token, core_dir / "wrong_secret.txt"),
     (core_book, "--director", "--approve", patch_token, r"\\localhost\c$\outside_secret.ydlp"),
     (core_book, "--director", "--approve", patch_token, str(core_dir / "blocked.ydlp") + ":ads"),
     (core_dir / "missing_secret.ydlp", "--director"),
@@ -1206,3 +1214,166 @@ if os.name == "nt":
     finally:
         junc_dir.rmdir()
 passed("Startup refusals (incl. NTFS junction) exit 2 with generic stderr and zero filename/path disclosure")
+
+
+# =====================================================================
+# SCENARIO 5: Director MCP render_frames (Tier 2 --draft) & init_pmm (Tier 3 --approve)
+# =====================================================================
+rmcp_dir = out / "render_mcp"
+rmcp_dir.mkdir()
+(rmcp_dir / "actor.pmx").write_bytes(rig_pmx_bytes)
+(rmcp_dir / "white.bmp").write_bytes(bitmap((255, 255, 255)))
+rmcp_pmm = rmcp_dir / "scene.pmm"
+rmcp_pmm.write_bytes(build_realistic_pmm(last_frame=30, bone_tracks=make_m2_tracks(), accessories=[]))
+rmcp_scope = save(rmcp_dir / "scope.json", dict(
+    actor=7, start=0, end=31, tracks=["m7/b1", "m7/b2", "m7/b3"], locks=[],
+))
+rmcp_book = rmcp_dir / "render.ydlp"
+cli("import", rmcp_pmm, 932, rmcp_scope, rmcp_book)
+rmcp_orig = rmcp_book.read_bytes()
+rmcp_rev = cli("info", rmcp_book)["revision"]
+
+# --- 5A. render_frames under Tier 2 (--director --draft) with YDL_RENDERER=cpu ---
+cpu_env = dict(os.environ, YDL_RENDERER="cpu")
+with director_session(rmcp_book, "--director", "--draft", expected_tools=TIER2_TOOLS, env=cpu_env) as (mc, _):
+    rf_res = mc.call("render_frames", dict(
+        outputName="mcp_cpu_preview",
+        frames=[0, 30],
+        physicsMode="off",
+        contactSheet=True,
+        width=320,
+        height=240,
+    ))
+    assert rf_res["revision"] == rmcp_rev, rf_res
+    assert rf_res["outputName"] == "mcp_cpu_preview", rf_res
+    r = rf_res["render"]
+    assert r["backend"] == "cpu" and r["modernV2"] is False, r
+    assert r["physicsBackend"] == "off", r
+    assert r["width"] == 320 and r["height"] == 240, r
+    assert [f["frame"] for f in r["frames"]] == [0, 30], r
+    assert [f["file"] for f in r["frames"]] == ["frame-00000000.png", "frame-00000030.png"], r
+    rf_out_dir = rmcp_dir / "ydl-renders" / "mcp_cpu_preview"
+    assert rf_out_dir.is_dir(), rf_out_dir
+    for entry in r["frames"]:
+        fp = rf_out_dir / entry["file"]
+        assert fp.is_file(), fp
+        raw_png = fp.read_bytes()
+        assert raw_png[:8] == b"\x89PNG\r\n\x1a\n", fp
+        assert hashlib.sha256(raw_png).hexdigest().upper() == entry["sha256"], entry
+    cs = r["contactSheet"]
+    assert cs is not None and cs["file"] == "contact_sheet.png" and cs["frameCount"] == 2, cs
+    cs_path = rf_out_dir / cs["file"]
+    assert cs_path.is_file(), cs_path
+    cs_bytes = cs_path.read_bytes()
+    assert cs_bytes[:8] == b"\x89PNG\r\n\x1a\n" and hashlib.sha256(cs_bytes).hexdigest().upper() == cs["sha256"], cs
+
+    # Snapshot rendered directory to verify overwrite refusal preserves all bytes.
+    rf_snap = snapshot_dir(rf_out_dir)
+
+    # Negative: overwrite same outputName refused
+    assert mc.call("render_frames", dict(
+        outputName="mcp_cpu_preview", frames=[0], physicsMode="off", width=320, height=240
+    ), fail=True) == dict(where="destination", message="destination already exists")
+    assert snapshot_dir(rf_out_dir) == rf_snap
+
+    # Negative: path traversal / separator / trailing-dot outputName refused
+    for bad_name in ("../escape", "sub/dir", "sub\\dir", ".", "", "take1."):
+        assert mc.call("render_frames", dict(
+            outputName=bad_name, frames=[0], physicsMode="off", width=320, height=240
+        ), fail=True) == dict(where="arguments", message="invalid arguments"), bad_name
+
+    # Negative: physicsMode="bepu" under YDL_RENDERER=cpu refused cleanly
+    assert mc.call("render_frames", dict(
+        outputName="mcp_cpu_bepu_fail", frames=[0], physicsMode="bepu", width=320, height=240
+    ), fail=True) == dict(where="render", message="CPU renderer cannot simulate physics")
+    assert not (rmcp_dir / "ydl-renders" / "mcp_cpu_bepu_fail").exists()
+
+    # Negative: unknown property refused
+    assert mc.call("render_frames", dict(
+        outputName="mcp_extra_fail", frames=[0], physicsMode="off", width=320, height=240, unknownProp=1
+    ), fail=True) == dict(where="arguments", message="invalid arguments")
+    assert not (rmcp_dir / "ydl-renders" / "mcp_extra_fail").exists()
+
+assert rmcp_book.read_bytes() == rmcp_orig
+passed("Tier 2 (--director --draft): render_frames CPU preview, contact sheet, overwrite/traversal/bepu/schema guards")
+
+# --- 5B. init_pmm under Tier 3 (--director --approve <token> <new.pmm>) + cross-tool isolation ---
+init_token = "A1B2C3D4" * 8
+mcp_cross_ydlp = rmcp_dir / "mcp_cross.ydlp"
+mcp_cross_pmm = rmcp_dir / "mcp_cross.pmm"
+mcp_init_pmm = rmcp_dir / "mcp_init.pmm"
+
+# Cross-tool isolation 1: calling init_pmm when launched with <new.ydlp> fails with stale approval
+with director_session(rmcp_book, "--director", "--approve", init_token, mcp_cross_ydlp, expected_tools=TIER3_TOOLS) as (mc, _):
+    assert mc.call("init_pmm", dict(token=init_token, actors=[dict(file="actor.pmx")]), fail=True) == dict(
+        where="approval", message="stale approval"
+    )
+    assert not mcp_cross_ydlp.exists()
+
+# Cross-tool isolation 2: calling patch_apply when launched with <new.pmm> fails with stale approval
+with director_session(rmcp_book, "--director", "--approve", init_token, mcp_cross_pmm, expected_tools=TIER3_TOOLS) as (mc, _):
+    assert mc.call("patch_apply", dict(
+        edits=[dict(track="m7/b1", frame=2, action="y", values=[0.5])], token=init_token
+    ), fail=True) == dict(where="approval", message="stale approval")
+    assert not mcp_cross_pmm.exists()
+
+# Positive init_pmm + traversal guard + single-use enforcement
+with director_session(rmcp_book, "--director", "--approve", init_token, mcp_init_pmm, expected_tools=TIER3_TOOLS) as (mc, _):
+    # Negative: unknown property rejected
+    assert mc.call("init_pmm", dict(
+        token=init_token, actors=[dict(file="actor.pmx")], unknownField=True
+    ), fail=True) == dict(where="arguments", message="invalid arguments")
+    assert not mcp_init_pmm.exists()
+
+    # Negative: traversal actor file rejected without leaking path
+    trav_err = mc.call("init_pmm", dict(
+        token=init_token, actors=[dict(file="../secret_escape.pmx")]
+    ), fail=True)
+    assert trav_err["message"] in ("invalid arguments", "request rejected", "actor outside project directory"), trav_err
+    assert not mcp_init_pmm.exists()
+
+    # Negative: wrong approval token rejected
+    assert mc.call("init_pmm", dict(
+        token="0" * 64, actors=[dict(file="actor.pmx")]
+    ), fail=True) == dict(where="approval", message="stale approval")
+    assert not mcp_init_pmm.exists()
+
+    # Positive: create valid new PMM inside project dir
+    init_res = mc.call("init_pmm", dict(
+        token=init_token,
+        codepage=932,
+        endFrame=30,
+        actors=[dict(
+            file="actor.pmx",
+            name="McpHero",
+            position=[0.0, 0.0, 0.0],
+            rotationDeg=[0.0, 15.0, 0.0],
+            initialMorphs=[dict(name="笑い", weight=0.5)],
+        )],
+        camera=dict(lookAt=[0.0, 10.0, 0.0], distance=-30.0, fov=35),
+    ))
+    assert init_res["revision"] == rmcp_rev and init_res["confirmed"] is True, init_res
+    pmm_meta = init_res["pmm"]
+    assert pmm_meta["actorCount"] == 1 and pmm_meta["codepage"] == 932 and pmm_meta["endFrame"] == 30, pmm_meta
+    assert mcp_init_pmm.is_file()
+    mcp_init_bytes = mcp_init_pmm.read_bytes()
+    assert pmm_meta["sha256"] == hashlib.sha256(mcp_init_bytes).hexdigest().upper(), pmm_meta
+
+    # Single-use enforcement: second call in same process fails with stale approval
+    assert mc.call("init_pmm", dict(token=init_token, actors=[dict(file="actor.pmx")]), fail=True) == dict(
+        where="approval", message="stale approval"
+    )
+
+# Verify generated PMM is genuinely valid via CLI inspect
+inspected_init = cli("inspect", mcp_init_pmm, 932)
+assert inspected_init["version"] == 2 and len(inspected_init["actors"]) == 1, inspected_init
+
+# Overwrite protection in fresh process
+with director_session(rmcp_book, "--director", "--approve", init_token, mcp_init_pmm, expected_tools=TIER3_TOOLS) as (mc, _):
+    assert mc.call("init_pmm", dict(token=init_token, actors=[dict(file="actor.pmx")]), fail=True) == dict(
+        where="destination", message="destination already exists"
+    )
+    assert mcp_init_pmm.read_bytes() == mcp_init_bytes
+
+assert rmcp_book.read_bytes() == rmcp_orig
+passed("Tier 3 (--director --approve): init_pmm creation, cross-tool isolation, traversal/single-use/overwrite guards")

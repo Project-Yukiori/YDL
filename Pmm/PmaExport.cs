@@ -7,8 +7,20 @@ using Yukiori.Core;
 using Yukiori.Formats;
 using Yukiori.Formats.Pmx.Editing;
 using Yukiori.Physics;
+using Yukiori.Physics.Runtime;
 using static Template;
 using static Workspace;
+
+internal sealed record RenderPmaBuildOptions(
+    ProjectPhysicsBackend Physics = ProjectPhysicsBackend.BepuMmd,
+    string? Style = null,
+    IReadOnlyDictionary<int, string>? ModelStyles = null,
+    IReadOnlyDictionary<int, string>? Roles = null,
+    IReadOnlyDictionary<int, string>? ModelHeaders = null,
+    bool IndoorLights = false,
+    bool AllowMissingDependencies = false);
+
+internal sealed record RenderPmaBuildResult(int IndoorLightsAdded, string Style);
 
 internal sealed class PmaNoOpPhysicsProvider : IProjectPhysicsBackendProvider
 {
@@ -263,6 +275,7 @@ static class PmaExport
         var modelHeaders = new Dictionary<byte, string>();
         bool allowMissingDependencies = false;
         bool verify = false;
+        bool indoorLights = false;
 
         for (int i = optStart; i < args.Length; i++)
         {
@@ -331,10 +344,328 @@ static class PmaExport
                     verify = true;
                     break;
                 }
+                case "--indoor-lights":
+                {
+                    if (indoorLights) throw new ArgumentException("duplicate --indoor-lights option");
+                    indoorLights = true;
+                    break;
+                }
                 default:
                     throw new ArgumentException("unknown option");
             }
         }
+
+        var core = ExportCore(
+            input,
+            isYdlp,
+            page,
+            output,
+            outputIndex,
+            selection,
+            physicsBackend,
+            defaultStyle,
+            modelStyles,
+            roleOverrides,
+            modelHeaders,
+            allowMissingDependencies,
+            verify,
+            indoorLights,
+            enforceSameFolderWithSelection: true,
+            cli);
+
+        var result = new
+        {
+            inputKind,
+            sha256 = core.Sha256,
+            sizeBytes = core.SizeBytes,
+            fileCount = core.FileCount,
+            actorCount = core.ActorCount,
+            physics = physicsBackend.ToString(),
+            style = defaultStyle.StableId,
+            modelStyles = modelStyles
+                .OrderBy(kv => kv.Key)
+                .ToDictionary(kv => kv.Key.ToString(CultureInfo.InvariantCulture), kv => kv.Value.StableId),
+            verified = verify,
+            physicsVerified = core.PhysicsVerified,
+            indoorLightsAdded = core.IndoorLightsAdded,
+            allowMissingDependencies,
+            skippedTextureCount = core.SkippedTextures.Length,
+            skippedTextures = core.SkippedTextures.Select(s => new
+            {
+                model = s.Model,
+                slot = s.Slot,
+                reason = s.Reason
+            }).ToArray(),
+            mediaCount = core.MediaCount,
+            roles = core.RoleSummary
+        };
+
+        if (cli == null) Print(result);
+        else cli.Success(result);
+    }
+
+    internal static RenderPmaBuildResult BuildTempPmaForRender(
+        string inputPath,
+        int? pmmCodePage,
+        string outputPmaPath,
+        ExternalPmx? selection,
+        RenderPmaBuildOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        Require(AssetPathSafety.TryValidatePath(inputPath, allowParentTraversal: true, out _), "invalid input path");
+
+        bool isYdlp = inputPath.EndsWith(".ydlp", StringComparison.OrdinalIgnoreCase);
+        bool isPmm = inputPath.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase);
+        if (!isYdlp && !isPmm)
+            throw new ArgumentException("expected .ydlp or .pmm input");
+
+        int page = 0;
+        if (isYdlp)
+        {
+            Require(pmmCodePage is null, "pmmCodePage must be null for .ydlp input");
+        }
+        else
+        {
+            if (pmmCodePage is not int validPage || validPage is not (932 or 936))
+                throw new InvalidDataException("expected 932 or 936");
+            page = validPage;
+        }
+
+        Require(options.Physics is ProjectPhysicsBackend.Bullet or ProjectPhysicsBackend.BepuMmd or ProjectPhysicsBackend.Bepu,
+            "physics must be Bullet, BepuMmd or Bepu");
+
+        RenderingPresetReference defaultStyle = string.IsNullOrWhiteSpace(options.Style)
+            ? RenderingPresetReference.BuiltIn(RenderingStyleId.Mmd)
+            : ParseStyle(options.Style);
+
+        var modelStyles = new Dictionary<byte, RenderingPresetReference>();
+        if (options.ModelStyles != null)
+        {
+            foreach (var (actorInt, styleValue) in options.ModelStyles)
+            {
+                Require(actorInt is >= 0 and <= 255, "invalid --model-style actor");
+                byte actorIdx = (byte)actorInt;
+                Require(modelStyles.TryAdd(actorIdx, ParseStyle(styleValue)), "duplicate --model-style actor");
+            }
+        }
+
+        var roleOverrides = new Dictionary<byte, ModelPurpose>();
+        if (options.Roles != null)
+        {
+            foreach (var (actorInt, roleSpec) in options.Roles)
+            {
+                Require(actorInt is >= 0 and <= 255, "invalid --role actor");
+                byte actorIdx = (byte)actorInt;
+                Require(roleOverrides.TryAdd(actorIdx, ParseRoleSpec(actorIdx, roleSpec)), "duplicate --role actor");
+            }
+        }
+
+        var modelHeaders = new Dictionary<byte, string>();
+        if (options.ModelHeaders != null)
+        {
+            foreach (var (actorInt, shortName) in options.ModelHeaders)
+            {
+                Require(actorInt is >= 0 and <= 255, "invalid --model-header actor");
+                Require(!string.IsNullOrWhiteSpace(shortName), "empty --model-header value");
+                byte actorIdx = (byte)actorInt;
+                Require(modelHeaders.TryAdd(actorIdx, shortName), "duplicate --model-header actor");
+            }
+        }
+
+        var core = ExportCore(
+            inputPath,
+            isYdlp,
+            page,
+            outputPmaPath,
+            outputIndex: 0,
+            selection,
+            options.Physics,
+            defaultStyle,
+            modelStyles,
+            roleOverrides,
+            modelHeaders,
+            options.AllowMissingDependencies,
+            verify: false,
+            options.IndoorLights,
+            enforceSameFolderWithSelection: false,
+            cli: null);
+
+        return new RenderPmaBuildResult(core.IndoorLightsAdded, defaultStyle.StableId);
+    }
+
+    internal static int ApplyIndoorLights(
+        SceneProjectSession session,
+        IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(pmxByObjectId);
+        if (session.Lighting.Lights.Count > 0) return 0;
+
+        var purposes = new Dictionary<Guid, ModelPurpose>(session.Objects.Count);
+        foreach (var obj in session.Objects)
+            purposes[obj.Id] = session.GetModelPurpose(obj.Id);
+
+        if (!TryComputeIndoorRoomBounds(session.Objects, pmxByObjectId, purposes, out _, out _))
+            return 0;
+
+        int added = 0;
+        session.Edit(edit => added = ApplyIndoorLights(edit, pmxByObjectId, purposes));
+        return added;
+    }
+
+    internal static int ApplyIndoorLights(
+        SceneProjectEdit edit,
+        IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
+        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+        ArgumentNullException.ThrowIfNull(pmxByObjectId);
+        ArgumentNullException.ThrowIfNull(purposesByObjectId);
+
+        if (edit.Lighting.Snapshot.Lights.Count > 0) return 0;
+        if (!TryComputeIndoorRoomBounds(edit.Composition.Objects, pmxByObjectId, purposesByObjectId, out var min, out var max))
+            return 0;
+
+        Vector3 size = max - min;
+        float yLight = max.Y - Math.Clamp(size.Y * 0.12f, 1.5f, 8.0f);
+        yLight = MathF.Max(yLight, min.Y + size.Y * 0.5f);
+
+        bool alongX = size.X >= size.Z;
+        float longSpan = alongX ? size.X : size.Z;
+        float shortSpan = alongX ? size.Z : size.X;
+        int n = Math.Clamp((int)MathF.Round(longSpan / MathF.Max(shortSpan, 1f)), 1, 4);
+
+        var warmColor = new Vector3(1.0f, 0.94f, 0.86f);
+        var areaSize = new Vector2(
+            Math.Clamp(shortSpan * 0.35f, 4f, 24f),
+            Math.Clamp((longSpan / n) * 0.4f, 4f, 24f));
+        float range = Math.Clamp(
+            MathF.Sqrt(size.X * size.X + size.Y * size.Y + size.Z * size.Z) * 0.9f,
+            30f, 250f);
+        float intensity = Math.Clamp(1.35f / MathF.Sqrt(n), 0.75f, 1.35f);
+
+        for (int i = 0; i < n; i++)
+        {
+            float frac = (i + 0.5f) / n;
+            float cx = alongX ? min.X + size.X * frac : (min.X + max.X) * 0.5f;
+            float cz = alongX ? (min.Z + max.Z) * 0.5f : min.Z + size.Z * frac;
+            var pos = new Vector3(cx, yLight, cz);
+            var target = new Vector3(cx, min.Y, cz);
+
+            var light = new NativeSceneLight(
+                Id: Guid.NewGuid(),
+                Name: $"Indoor Ceiling {i + 1}",
+                Kind: SceneLightKind.Area,
+                Position: pos,
+                Rotation: Quaternion.Identity,
+                Color: warmColor,
+                Intensity: intensity,
+                Range: range,
+                Enabled: true,
+                CastShadows: i == 0,
+                Receivers: null,
+                AreaSize: areaSize);
+            edit.Lighting.Add(SceneLightAim.AimAt(light, target));
+        }
+
+        var currentSettings = edit.Lighting.Snapshot.Settings;
+        if (currentSettings.EnvironmentStrength < 0.35f)
+            edit.Lighting.UpdateSettings(new SceneLightingSettings(0.45f, currentSettings.ExposureEv));
+
+        return n;
+    }
+
+    private static bool TryComputeIndoorRoomBounds(
+        IEnumerable<EditableSceneObject> objects,
+        IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
+        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId,
+        out Vector3 min,
+        out Vector3 max)
+    {
+        const float MaxIndoorCoord = 1e6f;
+        const double MaxIndoorSpan = 1e6;
+        min = Vector3.Zero;
+        max = Vector3.Zero;
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        bool any = false;
+
+        foreach (var obj in objects)
+        {
+            if (!purposesByObjectId.TryGetValue(obj.Id, out var purpose)) continue;
+            if (purpose.Role != ModelRole.Environment || purpose.EnvironmentIndoor != true) continue;
+            if (!pmxByObjectId.TryGetValue(obj.Id, out var pmx)) continue;
+
+            Matrix4x4 world = obj.World;
+            bool hasWorld = world != Matrix4x4.Identity;
+            var vertices = pmx.Vertices;
+            for (int v = 0; v < vertices.Count; v++)
+            {
+                Vector3 p = vertices[v].Position;
+                if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) continue;
+                if (hasWorld)
+                {
+                    p = Vector3.Transform(p, world);
+                    if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) continue;
+                }
+                if (MathF.Abs(p.X) > MaxIndoorCoord || MathF.Abs(p.Y) > MaxIndoorCoord || MathF.Abs(p.Z) > MaxIndoorCoord)
+                    continue;
+                if (p.X < minX) minX = p.X;
+                if (p.Y < minY) minY = p.Y;
+                if (p.Z < minZ) minZ = p.Z;
+                if (p.X > maxX) maxX = p.X;
+                if (p.Y > maxY) maxY = p.Y;
+                if (p.Z > maxZ) maxZ = p.Z;
+                any = true;
+            }
+        }
+
+        if (!any) return false;
+        double sx = maxX - minX, sy = maxY - minY, sz = maxZ - minZ;
+        if (!double.IsFinite(sx) || !double.IsFinite(sy) || !double.IsFinite(sz)
+            || sx is < 1.0 or > MaxIndoorSpan
+            || sy is < 1.0 or > MaxIndoorSpan
+            || sz is < 1.0 or > MaxIndoorSpan)
+            return false;
+
+        min = new Vector3((float)minX, (float)minY, (float)minZ);
+        max = new Vector3((float)maxX, (float)maxY, (float)maxZ);
+        Vector3 size = max - min;
+        return float.IsFinite(size.X) && float.IsFinite(size.Y) && float.IsFinite(size.Z)
+            && size.X >= 1f && size.Y >= 1f && size.Z >= 1f
+            && size.X <= MaxIndoorCoord && size.Y <= MaxIndoorCoord && size.Z <= MaxIndoorCoord;
+    }
+
+    private sealed record ExportCoreResult(
+        string Sha256,
+        long SizeBytes,
+        int FileCount,
+        int ActorCount,
+        string? PhysicsVerified,
+        int IndoorLightsAdded,
+        SkippedTextureEntry[] SkippedTextures,
+        int MediaCount,
+        object[] RoleSummary);
+
+    private static ExportCoreResult ExportCore(
+        string input,
+        bool isYdlp,
+        int page,
+        string output,
+        int outputIndex,
+        ExternalPmx? selection,
+        ProjectPhysicsBackend physicsBackend,
+        RenderingPresetReference defaultStyle,
+        IReadOnlyDictionary<byte, RenderingPresetReference> modelStyles,
+        IReadOnlyDictionary<byte, ModelPurpose> roleOverrides,
+        IReadOnlyDictionary<byte, string> modelHeaders,
+        bool allowMissingDependencies,
+        bool verify,
+        bool indoorLights,
+        bool enforceSameFolderWithSelection,
+        CliReport? cli)
+    {
+        string inputKind = isYdlp ? "ydlp" : "pmm";
 
         // Validate output path before loading or encoding any heavy assets.
         cli?.At("save", outputIndex);
@@ -350,7 +681,7 @@ static class PmaExport
         {
             throw new InvalidDataException("invalid output path");
         }
-        if (selection != null)
+        if (enforceSameFolderWithSelection && selection != null)
         {
             try
             {
@@ -487,6 +818,7 @@ static class PmaExport
         var sources = new List<ScenePmmActorSource>(orderedModels.Length);
         var actorIdByIndex = new Dictionary<byte, Guid>(orderedModels.Length);
         var objectIdToActorIndex = new Dictionary<Guid, byte>(orderedModels.Length);
+        var pmxByObjectId = new Dictionary<Guid, PmxModel>(orderedModels.Length);
 
         foreach (var m in orderedModels)
         {
@@ -548,6 +880,7 @@ static class PmaExport
             sources.Add(new ScenePmmActorSource(item.Id, m.Index, active));
             actorIdByIndex[m.Index] = item.Id;
             objectIdToActorIndex[item.Id] = m.Index;
+            pmxByObjectId[item.Id] = active;
         }
 
         ScenePmmControlState controls;
@@ -594,6 +927,8 @@ static class PmaExport
                 edit.ModelOverrides[actorIdByIndex[actorIdx]] = st;
         });
 
+        int indoorLightsAdded = indoorLights ? ApplyIndoorLights(session, pmxByObjectId) : 0;
+
         // Stage, inspect, optionally verify, and atomically publish.
         cli?.At("save", outputIndex);
         string workTemp = Path.Combine(Path.GetTempPath(), "ydl-pma-" + Guid.NewGuid().ToString("N"));
@@ -603,6 +938,7 @@ static class PmaExport
 
         SkippedTextureEntry[] skippedTextures;
         PmaPackageMetadataSummary meta;
+        string? physicsVerified = null;
         string sha256;
         long sizeBytes;
 
@@ -654,7 +990,7 @@ static class PmaExport
             if (verify)
             {
                 cli?.At("verify", outputIndex);
-                VerifyStagedPackage(
+                physicsVerified = VerifyStagedPackage(
                     stagePath,
                     verifyCache,
                     doc.Models.Count,
@@ -662,7 +998,8 @@ static class PmaExport
                     defaultStyle,
                     modelStyles,
                     actorIdByIndex,
-                    finalPurposes);
+                    finalPurposes,
+                    indoorLightsAdded);
             }
 
             cli?.At("save", outputIndex);
@@ -694,51 +1031,27 @@ static class PmaExport
             TryDeleteDirectory(workTemp);
         }
 
-        var roleSummary = doc.Models.Select(m =>
+        var roleSummary = doc.Models.Select(m => (object)new
         {
-            var cls = classByIndex[m.Index];
-            var purpose = finalPurposes[m.Index];
-            return new
-            {
-                index = (int)m.Index,
-                record = ExternalPmx.Record(m),
-                role = purpose.Role.ToString(),
-                environmentIndoor = purpose.EnvironmentIndoor,
-                physicalStage = purpose.PhysicalStage,
-                confidence = cls.Confidence,
-                overridden = roleOverrides.ContainsKey(m.Index)
-            };
+            index = (int)m.Index,
+            record = ExternalPmx.Record(m),
+            role = finalPurposes[m.Index].Role.ToString(),
+            environmentIndoor = finalPurposes[m.Index].EnvironmentIndoor,
+            physicalStage = finalPurposes[m.Index].PhysicalStage,
+            confidence = classByIndex[m.Index].Confidence,
+            overridden = roleOverrides.ContainsKey(m.Index)
         }).ToArray();
 
-        var skippedSummary = skippedTextures.Select(s => new
-        {
-            model = s.Model,
-            slot = s.Slot,
-            reason = s.Reason
-        }).ToArray();
-
-        var result = new
-        {
-            inputKind,
-            sha256,
-            sizeBytes,
-            fileCount = meta.FileCount,
-            actorCount = doc.Models.Count,
-            physics = physicsBackend.ToString(),
-            style = defaultStyle.StableId,
-            modelStyles = modelStyles
-                .OrderBy(kv => kv.Key)
-                .ToDictionary(kv => kv.Key.ToString(CultureInfo.InvariantCulture), kv => kv.Value.StableId),
-            verified = verify,
-            allowMissingDependencies,
-            skippedTextureCount = skippedTextures.Length,
-            skippedTextures = skippedSummary,
-            mediaCount = mediaTracks.Count,
-            roles = roleSummary
-        };
-
-        if (cli == null) Print(result);
-        else cli.Success(result);
+        return new ExportCoreResult(
+            Sha256: sha256,
+            SizeBytes: sizeBytes,
+            FileCount: meta.FileCount,
+            ActorCount: doc.Models.Count,
+            PhysicsVerified: physicsVerified,
+            IndoorLightsAdded: indoorLightsAdded,
+            SkippedTextures: skippedTextures,
+            MediaCount: mediaTracks.Count,
+            RoleSummary: roleSummary);
     }
 
     private static ProjectPhysicsBackend ParsePhysics(string value) => value switch
@@ -933,7 +1246,7 @@ static class PmaExport
         return list.ToArray();
     }
 
-    private static void VerifyStagedPackage(
+    private static string VerifyStagedPackage(
         string stagePath,
         string verifyCache,
         int expectedActorCount,
@@ -941,12 +1254,18 @@ static class PmaExport
         RenderingPresetReference expectedDefaultStyle,
         IReadOnlyDictionary<byte, RenderingPresetReference> expectedModelStyles,
         IReadOnlyDictionary<byte, Guid> actorIdByIndex,
-        IReadOnlyDictionary<byte, ModelPurpose> expectedPurposes)
+        IReadOnlyDictionary<byte, ModelPurpose> expectedPurposes,
+        int expectedIndoorLightsAdded)
     {
         try
         {
-            using var loaded = PmaProjectStore.Load(stagePath, verifyCache, LoadPackagedModel, new PmaNoOpPhysicsProvider());
+            bool useBepuRuntime = expectedPhysics is ProjectPhysicsBackend.BepuMmd or ProjectPhysicsBackend.Bepu;
+            IProjectPhysicsBackendProvider provider = useBepuRuntime
+                ? ProjectPhysicsRuntime.CreateProjectProvider(120)
+                : new PmaNoOpPhysicsProvider();
+            using var loaded = PmaProjectStore.Load(stagePath, verifyCache, LoadPackagedModel, provider);
             var verifiedSession = loaded.Session;
+            _ = verifiedSession.Frame;
             foreach (var track in verifiedSession.Media)
             {
                 if (track.Kind == SceneMediaKind.Audio)
@@ -956,6 +1275,8 @@ static class PmaExport
             Require(verifiedSession.Settings.Physics.EffectiveBackend == expectedPhysics, "verified PMA physics backend mismatch");
             Require(verifiedSession.Settings.Physics.DefaultRigidBackend is null, "verified PMA physics default backend should be null");
             Require(verifiedSession.RenderingStyles.DefaultStyle == expectedDefaultStyle, "verified PMA default style mismatch");
+            if (expectedIndoorLightsAdded > 0)
+                Require(verifiedSession.Lighting.Lights.Count >= expectedIndoorLightsAdded, "verified PMA indoor lights mismatch");
             foreach (var (actorIdx, expectedStyle) in expectedModelStyles)
             {
                 Guid objectId = actorIdByIndex[actorIdx];
@@ -966,6 +1287,7 @@ static class PmaExport
                 Guid objectId = actorIdByIndex[actorIdx];
                 Require(verifiedSession.GetModelPurpose(objectId) == expectedPurpose, $"verified PMA model role mismatch for actor {actorIdx}");
             }
+            return useBepuRuntime ? "bepu-runtime" : "metadata-only";
         }
         catch (InvalidDataException ex) when (ex.Message.StartsWith("verified PMA ", StringComparison.Ordinal))
         {

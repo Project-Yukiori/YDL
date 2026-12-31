@@ -1,0 +1,350 @@
+# 场景创建与 Modern V2 离线渲染
+
+`Ydl.Pmm` 集成 Yukiori Modern V2 渲染管线、内置风格插件、纯托管 `BepuMmd` 物理运行时与离线视频编码链路，提供三条面向脚本与智能体的原生命令：
+
+- **`init-pmm`**：从 JSON 配方原子生成可逐字节往返的原生 **PMM 0002** 工程，并可选同步输出 `--emit-pmx-map` 外部模型绑定清单；
+- **`render-frames`**：从 `.pma`、`.ydlp` 或原生 `.pmm` 渲染静帧 PNG 与可选接触表（`contact_sheet.png`），支持硬件 D3D12 Modern V2 + `BepuMmd` 物理模拟或显式 CPU 运动学回退；
+- **`render-video`**：在硬件 D3D12 Modern V2 上以单遍管线连续模拟物理、渲染帧、通过显式指定的 `ffmpeg` / `ffprobe` 编码与解码验片，并可同步写出多帧接触表。
+
+三条命令均支持顶层 `--report-v1` 结构化报告（见[结构化命令结果](../CLI_REPORT.md)），并严格遵守原子发布、不覆盖既有目标、拒绝重解析点与零路径/零金丝雀泄露约束。
+
+---
+
+## 环境变量与后端控制
+
+所有外部可执行文件与渲染后端均由显式环境变量或请求字段控制，**绝不隐式扫描系统 `PATH`**，也不持久化任何本机路径。
+
+| 环境变量 | 取值 / 说明 |
+| --- | --- |
+| `YDL_RENDERER` | 控制 `render-frames` 与 `render-video` 的渲染后端（失败封闭，绝不静默降级）：<br>• `auto`（默认）与 `modern-v2`：二者对 `render-frames` 和 `render-video` 均严格要求硬件 D3D12 Modern V2；遇到无硬件 GPU、WARP 适配器、缺失 DXC 或管线回退时直接返回非零退出码且不发布产物，**不会静默回退至 CPU**。<br>• `cpu`：显式选择 CPU 运动学光栅，不初始化显卡。仅支持 `render-frames` 且必须同时设置 `physicsMode: "off"`（`physicsMode: "bepu"` 会被明确拒绝）；`render-video` 在 `cpu` 模式下始终拒绝执行。 |
+| `YDL_FFMPEG` | `render-video` 使用的 `ffmpeg` 可执行文件绝对路径（当请求 JSON 省略 `ffmpegPath` 时回退读取此变量）。未设置且未在请求中提供时直接拒绝。 |
+| `YDL_FFPROBE` | `render-video` 使用的 `ffprobe` 可执行文件绝对路径（当请求 JSON 省略 `ffprobePath` 时回退读取此变量），用于成片解码校验。未设置且未在请求中提供时直接拒绝。 |
+
+---
+
+## 内置渲染风格、物理模式与室内自动补光
+
+### 1. 内置渲染风格（`style` / `modelStyles`）
+
+`Ydl.Pmm` 直接内置 Yukiori 的四套渲染风格插件与着色器，既可作为场景全局默认（`style`），也可按 PMM 角色编号单独覆盖（`modelStyles`）：
+
+| 风格 ID | 说明 |
+| --- | --- |
+| `mmd` | 默认标准 MMD Modern V2 渲染风格 |
+| `star-rail` | 崩坏：星穹铁道风格着色预设（`Mda.StylePlugin.StarRail`） |
+| `wuthering-waves` | 鸣潮风格着色预设（`Mda.StylePlugin.WutheringWaves`） |
+| `endfield` | 终末地风格着色预设（`Mda.StylePlugin.Endfield`） |
+
+### 2. 物理模式（`physicsMode` 与 `preRollFrames`）
+
+- **`"bepu"`**（默认）：启用纯托管 .NET `BepuPhysics 2.4.0` 的 **`BepuMmd`** 刚体模拟运行时，不需要任何原生 C++ 动态库。`render-frames` 与 `render-video` 在输出中汇报 `"physicsBackend": "BepuMmd"`。仅支持硬件 D3D12 路径；在 `YDL_RENDERER=cpu` 下会被明确拒绝。
+- **`"off"`**：纯运动学求值，不启动刚体物理，输出中汇报 `"physicsBackend": "off"`。
+- **`preRollFrames`**（整数，默认 `0`，范围 `0..300`）：在首帧前预跑的物理安定帧数；当 `physicsMode == "off"` 且 `preRollFrames > 0` 时直接拒绝。
+
+### 3. 室内面光源自动合成（`--indoor-lights` / `indoorLights`）
+
+在 `export-pma` 中传入 `--indoor-lights`，或在 `render-frames` / `render-video` 请求 JSON 中设置 `"indoorLights": true` 时：
+
+1. 扫描场景中所有分类为室内环境（`Role == Environment` 且 `EnvironmentIndoor == true`，包括自动分类或 `roles` 覆盖）的模型，计算室内世界包围盒；
+2. 若当前场景尚无任何原生灯光，则在室内天花板下方自动合成 **`1..4` 盏暖色 `SceneLightKind.Area` 区域光**（按房间长宽比排布、垂直照向地面，首盏开启阴影投射）；
+3. 若场景环境光强度 `environmentStrength < 0.35`，自动抬升至 `0.45`，避免封闭室内画面全黑；
+4. 若场景中无室内模型或已存在手工灯光，则不做修改，返回 `"indoorLightsAdded": 0`。
+
+### 4. TGA 贴图内置解码
+
+内置贴图解码器直接解析无压缩与 RLE 压缩的 24/32 位、灰度及调色板 TGA 文件，并对常见的 **32 位 `descriptor=0` 全零 Alpha 贴图**自动触发保护（整张贴图存在非零 RGB 但所有像素 Alpha 均为 0 时按不透明 Alpha = 255 还原），无需外部转码工具。
+
+---
+
+## 一、从 JSON 配方创建原生 PMM（`init-pmm`）
+
+```powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+
+# 基础生成
+dotnet $dll init-pmm scene/recipe.json scene/new_scene.pmm
+
+# 同时生成可供 --pmx-map 使用的外部模型绑定清单
+dotnet $dll init-pmm scene/recipe.json scene/new_scene.pmm --emit-pmx-map scene/pmx-map.json
+
+# 启用 --report-v1 结构化报告
+dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pmx-map scene/pmx-map.json
+```
+
+> `init-pmm` **不接受**前置 `--pmx` / `--pmx-map` 选项；需要外部模型库绑定时请使用 `--emit-pmx-map <new.json>` 在创建时生成清单，再传给后续命令。
+
+### 配方 JSON 结构（严格 camelCase，禁止未知字段，体积上限 4 MiB）
+
+```json
+{
+  "codepage": 936,
+  "width": 1280,
+  "height": 720,
+  "endFrame": 60,
+  "physicsMode": 0,
+  "fps": 30,
+  "actors": [
+    {
+      "path": "models/hero.pmx",
+      "name": "Hero",
+      "englishName": "Hero",
+      "position": [0.0, 0.0, 0.0],
+      "rotationDeg": [0.0, 15.0, 0.0],
+      "visible": true,
+      "ikEnabled": true,
+      "initialMorphs": { "あ": 0.4, "笑い": 0.25 },
+      "edgeWidth": 1.0,
+      "selfShadow": true
+    },
+    {
+      "path": "models/room.pmx",
+      "position": [0.0, 0.0, 0.0]
+    }
+  ],
+  "camera": {
+    "lookAt": [0.0, 10.0, 0.0],
+    "angleDeg": [0.0, 0.0, 0.0],
+    "distance": -45.0,
+    "fov": 30,
+    "perspective": true
+  },
+  "light": {
+    "color": [0.602, 0.602, 0.602],
+    "direction": [-0.5, -1.0, 0.5]
+  },
+  "gravity": {
+    "acceleration": 9.8,
+    "direction": [0.0, -1.0, 0.0],
+    "noise": 0,
+    "noiseEnabled": false
+  },
+  "selfShadow": {
+    "enabled": true,
+    "mode": 1,
+    "distance": 0.0113
+  }
+}
+```
+
+关键字段与约束：
+
+- `codepage`：默认 `936`，仅允许 `932` 或 `936`。写入骨骼名、表情名与模型名时优先按主代码页严格编码，无法编码的字符（例如 CP936 工程里的日文半角片假名，或 CP932 工程里的简体中文）自动回退到另一代码页并保留原始字节，确保后续 `bindings` / `inspect` / `import` 100% 唯一绑定。
+- `width` / `height`：默认 `1280` × `720`，各允许 `64..4096`。
+- `endFrame`：默认 `0`，允许 `0..1000000`；大于 `0` 时同时在镜头轨道首尾补齐关键帧并启用终帧设置。
+- `physicsMode`：默认 `0`，允许 `0..3`（对应 PMM 物理开关模式）。
+- `fps`：默认 `30`，有限实数 `(0, 240]`。
+- `actors`：必填数组（`1..255` 个角色），每项包含：
+  - `path`：必填，以 `.pmx` 结尾（相对路径按配方文件所在目录解析；若位于输出 `.pmm` 目录内则以相对路径写入 PMM，否则按完整路径写入并可配合 `--emit-pmx-map` 使用）。
+  - `position`：`[x, y, z]`，默认 `[0, 0, 0]`；写入名为 `"全ての親"` 的骨骼（不存在时回退至 `0` 号骨骼）。
+  - `rotationDeg`（`[rx, ry, rz]` 度数）与 `rotationQuat`（`[x, y, z, w]` 非零四元数）**互斥**，不可同时提供。
+  - `initialMorphs`：`{ "<morphName>": weight }` 字典；要求权重有限且表情名在 PMX 中唯一存在（未知或重名即拒绝）。
+  - `visible`（默认 `true`）、`ikEnabled`（默认 `true`）、`edgeWidth`（默认 `1.0`，`>= 0`）、`selfShadow`（默认 `true`）。
+- `camera`：`angleDeg` 与 `angleRad` **互斥**；`fov` 为 `1..120`；同时验证 `ViewProjection(1, 1)` 合法性。
+- **往返与原子发布**：写出前在内存执行 `PmmWriter` → `PmmReader` → `PmmWriter` 逐字节往返校验，随后通过同目录临时文件原子发布，绝不覆盖已存在的 `.pmm` 或 `.json` 清单；任一步骤失败均自动清理暂存文件。
+
+### 输出 JSON 结构
+
+```json
+{
+  "codepage": 936,
+  "width": 1280,
+  "height": 720,
+  "endFrame": 60,
+  "fps": 30,
+  "physicsMode": 0,
+  "actorCount": 2,
+  "sha256": "<64-HEX>",
+  "sizeBytes": 4096,
+  "pmxMapEmitted": true,
+  "actors": [
+    {
+      "index": 0,
+      "record": "<64-HEX>",
+      "boneCount": 6,
+      "morphCount": 3,
+      "ikCount": 1,
+      "placementBone": "全ての親"
+    }
+  ]
+}
+```
+
+---
+
+## 二、静帧与接触表渲染（`render-frames`）
+
+支持三种输入形态：自包含 `.pma`、编辑工程 `.ydlp` 以及原生 `.pmm`（需附带代码页 `932` 或 `936`）。对 `.pmm` 与 `.ydlp` 支持前置 `--pmx` / `--pmx-map`；对自包含 `.pma` 传入外部 PMX 前缀将被拒绝。
+
+```powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+
+# 1. 从 .pma 渲染
+dotnet $dll render-frames scene/take.pma scene/render_req.json scene/frames-out
+
+# 2. 从 .ydlp + 外部 PMX 清单渲染
+dotnet $dll --pmx-map scene/pmx-map.json render-frames scene/take.ydlp scene/render_req.json scene/frames-out
+
+# 3. 从原生 .pmm + 外部 PMX 清单渲染（带 --report-v1）
+dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-frames scene/take.pmm 932 scene/render_req.json scene/frames-out
+```
+
+### 请求 JSON 字段（严格 camelCase，禁止未知字段）
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `frames` | `int[]` | 无 | `1..64` 个非负整数帧号（自动去重并升序排列），与 `startFrame`/`endFrame`/`count` **互斥** |
+| `startFrame` / `endFrame` / `count` | `int` | 无 | 区间等距采样 `count` 帧（`1..64`），与 `frames` 互斥 |
+| `width` / `height` | `int` | `1280` / `720` | 必须为 `64..3840` 范围内的**偶数** |
+| `physicsMode` | `string` | `"bepu"` | `"bepu"`（托管 `BepuMmd`，需硬件 D3D12）或 `"off"`（运动学，允许 `YDL_RENDERER=cpu`） |
+| `preRollFrames` | `int` | `0` | `0..300`；当 `physicsMode == "off"` 时必须为 `0` |
+| `antialiasing` | `string` | `"smaa"` | `"smaa"`、`"msaa4x"`、`"taa"`、`"fxaa"` 或 `"off"` |
+| `shadowResolution` | `int` | `2048` | `0`、`1024`、`2048` 或 `4096` |
+| `style` | `string` | 工程默认 / `"mmd"` | `"mmd"`、`"star-rail"`、`"wuthering-waves"` 或 `"endfield"` |
+| `modelStyles` | `object` | 无 | `{ "<actorIndex>": "<styleId>" }` 逐角色风格覆盖 |
+| `roles` | `object` | 无 | `{ "<actorIndex>": "<roleSpec>" }` 逐角色分类覆盖（同 `export-pma --role`） |
+| `modelHeaders` | `object` | 无 | `{ "<actorIndex>": "<shortName>" }` 逐角色 VMD 20 字节头覆盖（适用于 `.pmm`/`.ydlp`） |
+| `indoorLights` | `bool` | `false` | 为室内环境自动合成 `1..4` 盏天棚 `Area` 区域光 |
+| `allowMissingDependencies` | `bool` | `false` | 允许缺失/越界贴图留空（适用于 `.pmm`/`.ydlp`） |
+| `contactSheet` | `bool` | `false` | 为所有渲染帧额外拼接输出 `contact_sheet.png` |
+
+### 输出目录与 JSON 响应
+
+输出目录必须为**尚不存在的新目录**（绝不覆盖既有目录，拒绝 `..` 与重解析点）；启用 `--pmx` / `--pmx-map` 时，输出目录须直接位于源 `.pmm` 或 `.ydlp` 所在的模板目录内。渲染产物命名为 `frame-00000000.png`（8 位零填充帧号）及可选的 `contact_sheet.png`。普通模式 stdout 与 `--report-v1` 的 `result` 返回相同的去路径对象：
+
+```json
+{
+  "backend": "d3d12",
+  "adapter": "Hardware GPU Name",
+  "modernV2": true,
+  "physicsBackend": "BepuMmd",
+  "style": "star-rail",
+  "width": 1280,
+  "height": 720,
+  "indoorLightsAdded": 1,
+  "sceneDrawCalls": 42,
+  "elapsedSeconds": 1.25,
+  "frames": [
+    { "frame": 0, "seconds": 0.0, "file": "frame-00000000.png", "sha256": "<64-HEX>", "sizeBytes": 12345 },
+    { "frame": 30, "seconds": 1.0, "file": "frame-00000030.png", "sha256": "<64-HEX>", "sizeBytes": 12345 }
+  ],
+  "contactSheet": {
+    "file": "contact_sheet.png",
+    "width": 1280,
+    "height": 720,
+    "frameCount": 2,
+    "sha256": "<64-HEX>",
+    "sizeBytes": 23456
+  }
+}
+```
+
+在 `YDL_RENDERER=cpu` + `physicsMode: "off"` 下，`backend` 为 `"cpu"`、`modernV2` 为 `false`、`physicsBackend` 为 `"off"`。
+
+---
+
+## 三、离线视频渲染与自动验片（`render-video`）
+
+`render-video` 始终要求硬件 **D3D12 Modern V2** 管线与显式指定的 `ffmpeg` / `ffprobe` 可执行文件；遇到 `YDL_RENDERER=cpu`、缺失 `ffmpeg`/`ffprobe`、目标文件已存在或编码器与扩展名不匹配时均直接拒绝且不发布任何文件。
+
+```powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+
+# 通过环境变量显式提供工具绝对路径（不扫描 PATH）
+$env:YDL_FFMPEG  = '<absolute-path-to-ffmpeg.exe>'
+$env:YDL_FFPROBE = '<absolute-path-to-ffprobe.exe>'
+
+# 1. 从 .pma 渲染 MP4
+dotnet $dll render-video scene/take.pma scene/video_req.json scene/take.mp4
+
+# 2. 从原生 .pmm + 外部 PMX 清单渲染 MP4（带 --report-v1）
+dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm 932 scene/video_req.json scene/take.mp4
+```
+
+### 请求 JSON 字段（严格 camelCase，禁止未知字段）
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `startFrame` | `int` | `0` | 起始帧（`>= 0`） |
+| `endFrame` | `int` | 工程末帧 | 结束帧（含），不得小于 `startFrame` |
+| `fps` | `int` | `30` | 输出帧率（`1..120`） |
+| `width` / `height` | `int` | `1280` / `720` | `64..3840` 范围内的**偶数** |
+| `ffmpegPath` / `ffprobePath` | `string` | 环境变量 `YDL_FFMPEG` / `YDL_FFPROBE` | 显式绝对路径，拒绝重解析点，绝不搜索 `PATH` |
+| `encoder` | `string` | `"h264"` | `"h264"`（须配 `.mp4`）、`"hevc"`（须配 `.mp4`）或 `"raw"`（须配 `.avi`） |
+| `quality` | `int` | `18` | 质量参数（`0..51`） |
+| `speed` | `string` | `"fast"` | `"fast"`、`"balanced"` 或 `"slow"` |
+| `threads` | `int` | `8` | 编码线程数（`1..64`） |
+| `antialiasing` | `string` | `"smaa"` | `"smaa"`、`"msaa4x"`、`"taa"`、`"fxaa"` 或 `"off"` |
+| `shadowResolution` | `int` | `2048` | `0`、`1024`、`2048` 或 `4096` |
+| `physicsMode` | `string` | `"bepu"` | `"bepu"` 或 `"off"` |
+| `preRollFrames` | `int` | `0` | `0..300`；`physicsMode == "off"` 时必须为 `0` |
+| `style` / `modelStyles` / `roles` / `modelHeaders` / `indoorLights` / `allowMissingDependencies` | 同 `render-frames` | 同 `render-frames` | 风格、角色与室内自动补光选项 |
+| `contactSheetPath` | `string` | 无 | 可选的新 `.png` 输出路径（不覆盖既有文件），在同一次视频渲染中单遍抽取代表帧合成接触表 |
+| `contactSheetFrames` | `int[]` | 无 | `1..64` 个显式抽帧编号，与 `contactSheetCount` 互斥 |
+| `contactSheetCount` | `int` | `16`（启用 `contactSheetPath` 且未传 `contactSheetFrames` 时） | `1..64` 个均匀抽取帧数 |
+
+### 输出 JSON 响应
+
+启用 `--pmx` / `--pmx-map` 时，输出视频与可选的 `contactSheetPath` 均须直接位于源 `.pmm` 或 `.ydlp` 所在的模板目录内。普通模式 stdout 与 `--report-v1` 的 `result` 返回相同的去路径对象：
+
+```json
+{
+  "backend": "d3d12",
+  "adapter": "Hardware GPU Name",
+  "modernV2": true,
+  "physicsBackend": "BepuMmd",
+  "style": "star-rail",
+  "encoder": "h264",
+  "width": 640,
+  "height": 360,
+  "fps": 30,
+  "startFrame": 0,
+  "endFrame": 15,
+  "completedFrames": 16,
+  "simulationTicks": 64,
+  "indoorLightsAdded": 1,
+  "elapsedSeconds": 2.4,
+  "sha256": "<64-HEX>",
+  "sizeBytes": 65536,
+  "validation": {
+    "codec": "h264",
+    "pixelFormat": "yuv420p",
+    "width": 640,
+    "height": 360,
+    "frames": 16,
+    "frameRate": 30.0,
+    "durationSeconds": 0.533,
+    "decoded": true
+  },
+  "contactSheet": {
+    "width": 1280,
+    "height": 720,
+    "frameCount": 4,
+    "sha256": "<64-HEX>",
+    "sizeBytes": 24576
+  }
+}
+```
+
+---
+
+## 四、原子发布、安全边界与导演 MCP 集成
+
+- **绝不覆盖与原子暂存**：`init-pmm`、`render-frames` 与 `render-video` 均在加载资产前校验目标不存在、父目录存在且全路径无重解析点；写出至临时路径/暂存目录并通过校验后再原子发布，任意错误自动清理临时产物且保证原输入文件逐字节不变。
+- **零路径与金丝雀防泄露**：所有 stdout JSON、`--report-v1` 报告及错误输出均不回显本机绝对路径、外部模型库目录或清单文件名。
+- **导演 MCP 集成**：本地 stdio 导演主机（`ydl-director`，详见[本地 stdio MCP](MCP.md#导演模式--director)）在 Tier 2（`--draft`）及 Tier 3（`--approve`）暴露 `render_frames`（输出严格限定在 `<工程目录>/ydl-renders/<outputName>`），并在 Tier 3（`--approve <token> <new.pmm>`）暴露 `init_pmm`（角色 `file` 限定在工程目录内相对 `.pmx`，与 `.ydlp` 授权目标严格跨工具隔离）。
+
+---
+
+## 五、端到端自测套件
+
+使用完全自制的合成 PMX / TGA（含 24 位无压缩、32 位 RLE 与 32 位零 Alpha 保护样例）/ PNG 固件复验全部 5 组测试（`init-pmm`、`export-pma --verify --physics BepuMmd --indoor-lights`、`render-frames`、`render-video` 与 `--report-v1` 零泄露检查）：
+
+```powershell
+# CPU CI 路径（不依赖 GPU 或 FFmpeg）
+$env:YDL_RENDERER = 'cpu'
+python -B sample/yukiori_render.py yukiori-render-result
+
+# 硬件 D3D12 Modern V2 完整路径（设置 YDL_FFMPEG / YDL_FFPROBE 后同时验证 MP4 编码与 ffprobe 解码）
+Remove-Item Env:YDL_RENDERER -ErrorAction SilentlyContinue
+python -B sample/yukiori_render.py yukiori-render-result-gpu
+```

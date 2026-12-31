@@ -76,7 +76,7 @@ sealed class ExternalPmx
         cli?.At("arguments");
         Require(args is ["assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
             "retime-preview" or "retime-expression" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or "preview" or "impact" or "compare" or "apply" or "undo" or "export" or
-            "pma-classify" or "export-pma" or
+            "pma-classify" or "export-pma" or "render-frames" or "render-video" or
             "camera" or "solve-preview" or "solve-apply" or "layers-preview" or "layers-apply" or
             "snapshot" or "continuity" or "shot-preview" or "shot-apply" or
             "vmd-preview" or "vmd-copy" or "detach-preview" or "detach-apply" or "grip-preview" or "grip-apply" or
