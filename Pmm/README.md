@@ -14,19 +14,19 @@
 
 [局部四元数精修](LOCAL_ROTATION.md) 可用普通补丁替换自由骨骼内部键的完整局部旋转。
 
-[原生稀疏键编辑](KEYS.md) 支持插入骨骼或表情键、删除末键、按误差预算重采样。
+[原生稀疏键编辑](KEYS.md) 支持骨骼、表情、`camera` 与 `mN/state` 状态轨的 `insert`/`delete`/`resample`/`append`/`upsert`（含多帧批量、IK/外部亲骨与仅含首帧轨道）、镜头原子 `cut`（`(f, f+1)`）、多角色 `scope.json`（`actors`）以及普通 `preview`/`apply` 的 `allowBoundary: true` 边界键 opt-in。
 
 [本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，16 个工具、三级权限、域隔离令牌、受限渲染目录与严格去路径防泄露）。
 
 [Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类与导出预检）、支持真实托管 `BepuMmd` 运行时校验与 `--indoor-lights` 室内面光源合成的 `export-pma`（含 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--indoor-lights`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
 
-[场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002 与可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）和 `render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格与室内自动补光。
+[场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002、初帧姿态与骨骼/表情/状态/镜头关键帧预设及可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）和 `render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格、骨骼映射与 GI Toon 调色板保护及室内垂直射线自动补光。
 
-Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、PMA 分类与导出、观测、相机、求解、分层、连续性、VMD 复制、解绑、换手、交接、动作库、返修反馈与本地 MCP 等完整工作流。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
+Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、PMA 分类与导出、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 49 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
-[从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 可预览并采用选定内部键的局部值。
+[从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 支持本地与 `--pmx`/`--pmx-map` 外部 PMX 工程，可预览并采用选定内部键的局部值。
 
-同一程序集还提供 [VMD 交换命令](../VMD.md)。VMD 导入生成 YDLP1，使用根目录 Ydl 命令编辑。从当前工程复制所选局部键或独立镜头时，先[核对预检和损失](../VMD.md#从当前-pmm-工程另导副本)。PMM 的 import 和 export 仍然只读原模板、直接回写新副本。
+同一程序集还提供 [VMD 交换命令](../VMD.md)。VMD 导入生成 YDLP1，使用根目录 Ydl 命令编辑。从当前工程复制所选局部键或独立镜头时，先[核对预检和损失](../VMD.md#从当前-pmm-工程另导副本)（支持可选 `--model-header`、`--codepage 932|936` 与 `--skip-unencodable-tracks`）。PMM 的 import 和 export 仍然只读原模板、直接回写新副本。
 
 [组合表情检查](BLEND.md) 在同一姿态下比较单项与叠加位移，定位新增交线和退化面。
 
@@ -71,7 +71,7 @@ python -B sample/yukiori_render.py yukiori-render-result
 
 浏览生成的 pmm-result/frames/index.html，对比第 19、20 帧的切镜，第 30、40 帧的右上臂，第 34、49 帧的笑容和第 52 帧的推近。两人都叫 Twin，使用同一自制 PMX。左侧角色的工程编号是 7，另一人为 19。原工程 twins.pmm 与副本 directed.pmm 的 6 个调整仅有 18 个不同字节，测试用独立偏移和四元数计算核对整个文件，包含原有物理标记、附件、插值和未知尾部。生成结果保存在 result.json，逐帧数据见 frames/world.json 和 frames/compare.json。
 
-[选区](../sample/pmm/scope.json) 按 PMM 模型号与原骨骼、表情名表的零基下标指定轨道，camera 是全局镜头。范围 [21,75) 左闭右开。锁住食指局部轨道、镜头 [0,21) 及右臂 [50,76)。模型 19 的动作保持原样，推近会同时影响两人的构图。
+[选区](../sample/pmm/scope.json) 按 PMM 模型号与原骨骼、表情名表的零基下标指定轨道（亦支持 `"actors": [...]` 授权多角色及 `mN/state` 模型状态轨），camera 是全局镜头。范围 [21,75) 左闭右开。锁住食指局部轨道、镜头 [0,21) 及右臂 [50,76)。模型 19 的动作保持原样，推近会同时影响两人的构图。
 
 [创作者意图](../sample/pmm/intent.json) 指定第 20 至 50 帧为单向动作。局部 Z 角偏离端点连线至少 6 度且运动反向时，建议按前后邻键的时间距离线性修正。单帧突变和停顿另做标记。样例上臂在该区间的世界 Z 角相邻差反向次数从 4 降到 0，二阶差分绝对峰值约从 4.4 降到 0.2 度/帧²。停顿和第 59 帧甩臂保持原样。手指随父级移动，局部角保持，空间接触点仍须检查。笑容起峰收三键平移 15 帧，按 30 fps 晚半秒。镜头有符号距离从 −17 调到 −16。
 
@@ -94,7 +94,7 @@ $p.changes | ConvertTo-Json -Depth 8
 dotnet $dll compare $take $plan $p.token pmm-result/manual-frames '19,20,30,34,40,49,52,59,75'
 ```
 
-diagnose 给出骨骼 X 位移、表情权重或镜头距离的相邻斜率与线性残差。advise 单独评估平面旋转，生成可编辑的 JSON 动作数组。也可手写动作，使用 track、frame、action 和 values 数组。只改已有内部键。turnZ 指定绝对角度（单位四元数，纯 Z，W 正，角度在 −180 至 180 之间），x 指定位移，curveX 指定四个 0 至 127 的整数，move 指定表情目标帧，weight 指定 0 至 1 的权重，distance 指定镜头距离。整批按改前帧定位，重排或碰撞拒绝。改前和改后相邻键间的潜在插值影响都须在选区内并避开手动锁。
+diagnose 给出骨骼 X 位移、表情权重或镜头距离的相邻斜率与线性残差。advise 单独评估平面旋转，生成可编辑的 JSON 动作数组。也可手写动作，使用 track、frame、action 和 values 数组。默认只改已有内部键（确需修改首末边界键时，可在单条编辑上显式指定 `"allowBoundary": true`，详见[原生稀疏键编辑](KEYS.md)）。turnZ 指定绝对角度（单位四元数，纯 Z，W 正，角度在 −180 至 180 之间），x 指定位移，curveX 指定四个 0 至 127 的整数，move 指定表情目标帧，weight 指定 0 至 1 的权重，distance 指定镜头距离。整批按改前帧定位，重排或碰撞拒绝。改前和改后相邻键间的潜在插值影响都须在选区内并避开手动锁。
 
 检查 manual-frames/index.html 和逐键影响后再决定是否执行以下命令。修改方案后重新 preview。命令失败返回 1，标准错误输出 JSON。撤销时使用当前项目版本，可通过 diagnose 获取，每次移除最后一次应用。继续编辑时从新文件重新 preview。
 

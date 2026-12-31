@@ -48,7 +48,8 @@ dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
 ```
 
 - actor 必须与工程授权选区一致。半开窗 [start,end) 含首末两个不动的保护键，求解第 start+1 至 end−2 帧。例中只改第 4 帧。全部关节须在选区中；默认要求逐帧已有键，缺键时拒绝，也可显式开启 `bakeSparse: true` 在求解前安全烘焙稀疏轨。仍拒绝越界、内窗锁冲突、角色或 PMX 索引不符。
-- goal 沿用 [接触观测](CONTACT.md)。指定另一角色的 targetBone 或 .x 的 accessory 及其局部 targetPoint。目标逐帧采样，不允许以当前角色挂载的道具为目标。contact 模式同时检查锚点对目标点的距离和目标面接触带，maxError 不得大于 tolerance。提供 vertex 时额外要求实际源顶点同时靠近指定目标点和目标面。未标定时使用模型单位。gaze 模式从单个骨的原点转动局部 axis，point 为零向量，省略 vertex，maxError 用度，可在同一根骨上联合 1 到 3 个正交轴。视线不判断遮挡。
+- goal 沿用 [接触观测](CONTACT.md)。`contact` 模式须指定另一角色的 `targetBone` 或 `.x` 的 `accessory` 及其局部 `targetPoint`（二者互斥，且不得以当前角色挂载的道具为目标）；目标逐帧采样，同时检查锚点对目标点的距离和目标面接触带，`maxError` 不得大于 `tolerance`。若目标网格含零面积/零法线退化三角面，`contact` 模式会自动跳过退化面并在其余有效三角面上求值，同时在报告顶层与 `audit` 中附带诊断字段 `degenerateTargetFaces` 与 `warnings`（提示此时内部穿入无法证明）；若不存在任何有效三角面（有效面数为 0），仍直接拒绝。提供 `vertex` 时额外要求实际源顶点同时靠近指定目标点和目标面。未标定时使用模型单位。
+- `gaze` 模式从单个骨的原点转动局部 `axis`（`point` 为零向量，省略 `vertex`，`maxError` 单位为度且 `< 180`），可在同一根骨上联合 1 到 3 个正交轴，不判断遮挡，且**不依赖目标表面网格**（仅求目标点世界位置，允许 `.x` 解析受限或无发布网格时照常求解，但仍检查附件篡改与路径合法性）。除 `targetBone` 或 `accessory` 外，`gaze` 模式还支持可选的静态世界坐标目标 `targetWorld: [x, y, z]`（与 `targetBone`、`accessory` 三选一互斥；仅限 `gaze` 模式的 `goal`，`contact` 模式及 `protect` 中均拒绝）。因请求采用严格 JSON 构造反序列化，使用 `targetWorld` 时仍须按模式保留非空 3 元数组 `"targetPoint": [0, 0, 0]`，求值时直接采用 `targetWorld` 并忽略 `targetPoint`。
 - joints 从源骨向直接父骨依次列出 1 到 6 个自由度（1 到 4 根连续骨），止于根骨之前。同一根骨的多个正交轴必须相邻列出且轴名不重复，随后可继续向上列出直接父骨。单轴骨按 PMX 局部 X/Z 及其叉乘得到的 Y 轴求解，缺省轴为单位坐标轴，检查可旋转标志与固定轴，写回 `hingeX`/`hingeY`/`hingeZ`。同骨多轴须满足自由骨的局部旋转控制约束，按声明顺序复合写回 `localQuaternion`。范围单位为度，严格位于 −180 到 180 之间。没有活动度资料时，不自动赋予生理范围。
 - iterations 为每次扩链每个初始姿态的最大迭代次数。先尝试末端单关节，达不到才允许扩到下一层。对当前目标和末端点在转轴法平面投影，试算校正角及限位，再做受限逐关节迭代。整段中每帧可使用不同深度。trials 报预测误差与试算次数，审查以候选 PMM 实际回读为准。无法满足时不写工程。bestMeasured 是该失败帧原稿与已回读候选中的较小实测残差，锁冲突时只测原稿，未求值的无效输入无残差。有限搜索失败不能证明所有姿态都不可达。
 - maxStep 和 maxAcceleration 为局部角度相邻差与二阶差分的绝对峰值上限，单位是度每帧和度每帧平方。30 帧/秒。二阶差分含保护键与外侧邻步的交界。对连续键逐一核对 PMM 原生旋转，原曲线和两端保护键保持不变，所以窗外插值段的输入不变。另回读保护键以及可用的外侧半帧位姿，核相机、可见挂件亲骨、其他角色及非后代骨的世界姿态。
@@ -58,7 +59,7 @@ dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
 
 - desk 和 elbow 分别修正第 4 帧腕部和第 12 帧肘部。pair 在第 21 至 24 帧追随后仰伙伴的掌缘。腕肘限于 ±1 度，获准后扩至上臂。lift 在第 29 至 35 帧让另一只手追随挂接道具，look 在第 40 帧校正转头。
 - 样本按独立偏移核对导出 PMM 全部字节，检查指键、未选轨道、姿态与观测窗外数据，重导入无求解历史的副本再读世界误差，另测手改和逐步撤销。负例包含够不到、手腕被锁、固定轴冲突、缺键、目标重合和保护点漂移。
-- 求解按依赖作用域检查独立 FK 子集：要求全局关闭物理，允许与本次求解无关的腿部 IK、无关追加变换、无关骨表情或无关外部亲槽并存。具体拒绝条件：求解相关的祖先闭包 `C`（涵盖全部求解关节及 `goal`/`protect`/`poseIntent` 引用的本角色骨轨与蒙皮顶点权重骨）上出现 `Ik`/`AppendRotate`/`AppendTranslate`/`DeformOuterParent`/`DeformAfterPhysics` 标志或骨表情（`PmxMorphType.Bone`）目标；任意 IK 链（控制骨、目标骨与连杆）与 `C ∪ D ∪ Affected` 相交；`AppendRotate`/`AppendTranslate` 依赖骨位于求解后代子树 `D` 之外；本角色外部亲槽与 `C ∪ D ∪ Affected` 相交或任意其他模型的外部亲指向 `Affected`。测试以腿部和衣身顶点对桌面的观测及世界位移检查保护。足底滑动、完整躯干穿插、指尖以外的接触、帧间碰撞及外部播放器兼容未全面验证。默认不自动补键，亦不改躯干或平滑整段。
+- 求解按依赖作用域检查独立 FK 子集：要求全局关闭物理，允许与本次求解无关的腿部 IK、无关追加变换、未激活（全零权重）的骨表情、被动上游/下游追加辅助骨及无关外部亲槽并存。具体约束见下方[依赖作用域、同骨多轴与稀疏轨安全烘焙](#依赖作用域同骨多轴与稀疏轨安全烘焙)。测试以腿部和衣身顶点对桌面的观测及世界位移检查保护。足底滑动、完整躯干穿插、指尖以外的接触、帧间碰撞及外部播放器兼容未全面验证。默认不自动补键，亦不改躯干或平滑整段。
 
 ## 限位与邻帧
 
@@ -89,6 +90,11 @@ $p.trials | ConvertTo-Json -Depth 60
 
 ## 依赖作用域、同骨多轴与稀疏轨安全烘焙
 
-- **依赖作用域 FK 独立性**：仍要求全局关闭物理（`physicsSimulationMode == 0`），并计算本次求解的祖先闭包 `C`（涵盖全部求解关节、`goal`/`protect`/`poseIntent` 涉及的本角色骨轨及所有引用顶点的蒙皮权重骨，含零权重顶点按运行期回退到首有效骨或 0 号骨）、求解后代子树 `D` 与追加变换受影响集 `Affected`。直接受限标志（`Ik`/`AppendRotate`/`AppendTranslate`/`DeformOuterParent`/`DeformAfterPhysics`）与骨表情（`PmxMorphType.Bone`）目标按 `C` 拒绝；IK 链（控制骨、目标骨与连杆）按 `C ∪ D ∪ Affected` 拒绝；位于 `D` 之外且依赖 `LocalChanged` 的追加骨一律拒绝；外部亲按本角色 `C ∪ D ∪ Affected` 以及任意其他模型指向 `Affected` 的引用拒绝。仅当上述集合均不相交时允许无关 rig 特性并存。`feedback` 修复路径仍保持整角色独立性校验。
+- **依赖作用域 FK 独立性**：仍要求全局关闭物理（`physicsSimulationMode == 0`），并计算求解关节集 `Solved`、求解后代子树 `D`、受求解关节传递影响的追加变换集 `LocalChanged` 与受影响子树 `Affected`，以及本次求解的祖先闭包 `C`（涵盖全部求解关节、`goal`/`protect`/`poseIntent` 涉及的本角色骨轨及所有引用顶点的蒙皮权重骨，含零权重顶点按运行期回退到首有效骨或 0 号骨）：
+  - **求解关节严格独立**：`Solved` 中的任意骨骼若带 `Ik`、`AppendRotate`、`AppendTranslate`、`DeformOuterParent` 或 `DeformAfterPhysics` 标志，一律拒绝；
+  - **允许被动上游/下游追加辅助骨，拒绝外部追加依赖**：依赖 `LocalChanged` 的 `AppendRotate`/`AppendTranslate` 骨骼若位于 `D` 之外一律拒绝；位于 `C` 内的非求解骨骼允许携带 `AppendRotate`/`AppendTranslate`（被动上游辅助骨或下游跟随辅助骨），但要求其追加源索引合法、权重有限且无环，上游辅助骨不得反向依赖 `LocalChanged` 或 `Affected`；同时将闭包经由这些追加源链及其父链扩展为完整求值闭包 `EvalC`，并在整个 `EvalC` 上严格拒绝 `Ik`/`DeformOuterParent`/`DeformAfterPhysics`；
+  - **IK 链与外部亲隔离**：任意 IK 链（控制骨、目标骨与连杆）与 `EvalC ∪ D ∪ Affected` 相交即拒绝；本角色外部亲槽与 `EvalC ∪ D ∪ Affected` 相交，或任意其他模型的外部亲指向 `Affected` 即拒绝；
+  - **容忍未激活的零权重骨表情**：针对 `EvalC` 内骨骼的 `PmxMorphType.Bone` 表情仅在求解扩展窗口 `[max(0, start - 1), end]` 内处于激活状态（含经由 `PmxMorphType.Group`（`GroupOffsets`）及 PMX 2.1 `PmxMorphType.Flip`（`FlipOffsets`）传递激活的非零或非有限权重）时拒绝；窗口内权重恒为 `0` 的静态/未激活骨表情允许共存。
+  - `feedback` 修复路径仍保持整角色独立性校验。
 - **同骨多轴联合求解**：同一自由骨上可声明 2 或 3 个不同的正交坐标轴 `[u0, ... , u_{m-1}]`（`joints` 中由内/远端到外/近端相邻列出），按 `q = Q(u_{m-1}, θ_{m-1}) * ... * Q(u0, θ0)` 复合与分解，并以单条 `localQuaternion` 写回每帧原生键。多轴骨必须启用旋转与操作且不含固定轴、局部轴、IK、追加或外部/物理后变形标志。二轴键校验正交二轴流形，三轴键对万向节奇异（`cos1 <= 1e-3`）直接拒绝，同时校验半圈歧义与相邻插值弧。搜索优先满足目标，其次按更少改骨数、更少改轴数、更小总角位移、更大限位余量排序。动作库 `clip-extract` / `clip-preview` / `clip-apply` 仍限定每骨单轴且不支持烘焙。
 - **可选稀疏轨安全烘焙（`bakeSparse: true`）**：省略或为 `false` 时完全沿用原行为与报告结构。设为 `true` 且求解窗 `[start, end)` 内存在缺键时，求解前先通过 `Splice.Bake` 仅对涉及的关节轨道补齐窗口内缺失键，严格受选区边界、手工锁及窗外曲线保真校验约束；求解成功后在历史中记录为单条原子 `BakeStep`（同时包含烘焙参数、求解编辑与输出摘要），一次 `undo` 即可完整还原到烘焙前的原始工程，报告额外附带 `bake` 字段说明补键与窗外偏差。若轨道在窗口内已逐帧完整，则不触发烘焙，仍写入普通编辑步。

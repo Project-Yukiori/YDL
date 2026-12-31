@@ -448,13 +448,13 @@ assert (cont_dir / "undo.ydlp").read_bytes() == cont_book.read_bytes()
 ok("external snapshot, shot-preview, shot-apply and cross-project continuity")
 
 
-# --- 2.5 vmd-preview & vmd-copy ---
+# --- 2.5 vmd-preview, vmd-copy & vmd-draft ---
 vmd_dir = out / "wf_vmd"
 vmd_dir.mkdir()
 (vmd_dir / "marker.x").write_text("xof 0303txt 0032", encoding="ascii")
 vmd_pmm = vmd_dir / "take.pmm"
 cli("sample", vmd_pmm)
-vmd_map, _ = make_map(vmd_dir / SECRET_MAP, vmd_pmm, {7: std_pmx, 19: std_pmx})
+vmd_map, vmd_recs = make_map(vmd_dir / SECRET_MAP, vmd_pmm, {7: std_pmx, 19: std_pmx})
 vmd_scope = save(vmd_dir / "scope.json", dict(
     actor=7, start=0, end=76, tracks=["m7/b1", "m7/f0", "camera"],
     locks=[dict(track="m7/b4", start=0, end=76)], cuts=[19]))
@@ -468,7 +468,48 @@ assert cli("--pmx-map", vmd_map, "vmd-copy", vmd_book, vmd_req, vmd_prev["token"
 assert hashlib.sha256(vmd_file.read_bytes()).hexdigest() == vmd_prev["report"]["sha256"]
 cli("--pmx-map", vmd_map, "vmd-copy", vmd_book, vmd_req, vmd_prev["token"], "--accept-loss",
     out / "outside.vmd", error="save in template")
-ok("external vmd-preview and vmd-copy")
+
+# External vmd-draft via both --pmx-map and --pmx, with containment & zero-leak checks
+def _vmd_fixed(name: str, width: int = 15) -> bytes:
+    return name.encode("cp932").ljust(width, b"\0")
+
+_c64 = bytearray(64)
+_c64[:16:4] = bytes([16, 95, 66, 119])
+_draft_vmd_bytes = (
+    _vmd_fixed("Vocaloid Motion Data 0002", 30)
+    + _vmd_fixed("Twin", 20)
+    + struct.pack("<I", 1) + _vmd_fixed("右腕") + struct.pack("<I7f", 30, -1.25, 81, -5, 0, 0, 0, 1) + _c64
+    + struct.pack("<I", 1) + _vmd_fixed("笑い") + struct.pack("<If", 34, 0.375)
+    + bytes(16)
+)
+vmd_draft_src = vmd_dir / "draft_src.vmd"
+vmd_draft_src.write_bytes(_draft_vmd_bytes)
+vmd_draft_req = save(vmd_dir / "draft_req.json", dict(
+    revision=vmd_rev,
+    sourceSha256=hashlib.sha256(_draft_vmd_bytes).hexdigest().upper(),
+    actor=7,
+    modelSha256=hashlib.sha256(std_pmx.read_bytes()).hexdigest().upper(),
+    start=0, end=76,
+    take=[dict(track="m7/b1", frame=30, action="x"), dict(track="m7/f0", frame=34, action="weight")]))
+vmd_draft_out = vmd_dir / "draft_map.json"
+vmd_draft_rep = cli("--pmx-map", vmd_map, "vmd-draft", vmd_book, vmd_draft_src, vmd_draft_req, vmd_draft_out)
+check_no_leak(vmd_draft_out.read_bytes(), "draft_map.json")
+assert vmd_draft_rep["changes"] == cli("--pmx-map", vmd_map, "preview", vmd_book, vmd_draft_out)["changes"]
+vmd_draft_pmx_out = vmd_dir / "draft_pmx.json"
+assert cli("--pmx", 7, vmd_recs[7], std_pmx, "--pmx", 19, vmd_recs[19], std_pmx,
+           "vmd-draft", vmd_book, vmd_draft_src, vmd_draft_req, vmd_draft_pmx_out) == vmd_draft_rep
+assert vmd_draft_pmx_out.read_bytes() == vmd_draft_out.read_bytes()
+cli("vmd-draft", vmd_book, vmd_draft_src, vmd_draft_req, vmd_dir / "blocked_draft.json", error="explicit PMX")
+cli("--pmx-map", vmd_map, "vmd-draft", vmd_book, vmd_draft_src, vmd_draft_req, out / "outside_draft.json",
+    error="save in template")
+outside_draft_src = out / "outside_draft_src.vmd"
+outside_draft_src.write_bytes(_draft_vmd_bytes)
+try:
+    cli("--pmx-map", vmd_map, "vmd-draft", vmd_book, outside_draft_src, vmd_draft_req, vmd_dir / "blocked_draft.json",
+        error="save in template")
+finally:
+    outside_draft_src.unlink()
+ok("external vmd-preview, vmd-copy and vmd-draft")
 
 
 # --- 2.6 detach-preview & detach-apply ---
@@ -982,7 +1023,7 @@ inside_map, _ = make_map(neg / "inside_map.json", inside_pmm, {7: inside_pmx, 19
 cli("--pmx-map", inside_map, "inspect", inside_pmm, 932, error="outside the model directory")
 
 # Unsupported commands remain rejected for both --pmx-map and --pmx
-for cmd in ("vmd-draft", "legacy-inspect", "export-vmd", "import-vmd", "clip-list", "sample", "timing-sample"):
+for cmd in ("legacy-inspect", "export-vmd", "import-vmd", "clip-list", "sample", "timing-sample"):
     cli("--pmx-map", core_map, cmd, core_src, error="not supported")
     cli("--pmx", 7, core_recs[7], lead_pmx, cmd, core_src, error="not supported")
 

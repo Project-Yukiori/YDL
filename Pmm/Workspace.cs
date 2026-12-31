@@ -58,11 +58,11 @@ static class Workspace
         Publish(output, Encode(book));
     }
 
-    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path, ExternalPmx? selection = null, CliReport? cli = null)
+    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path, ExternalPmx? selection = null, CliReport? cli = null, int projectArgIndex = 1)
     {
-        cli?.At("open", 1, jsonInput: true);
+        cli?.At("open", projectArgIndex, jsonInput: true);
         var book = Load<Book>(path);
-        cli?.At("open", 1);
+        cli?.At("open", projectArgIndex);
         Require(book.Files != null && book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
             && book.TemplateName.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase), "invalid template reference");
         var file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, book.TemplateName);

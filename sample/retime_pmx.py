@@ -184,7 +184,7 @@ cli(*bind,"retime-apply",book,other_plan,approval,blocked,error="stale preview")
 cli(*bind,"retime-apply",book,local,full["token"],blocked,error="stale preview")
 cli(*bind,"retime-apply",book,local,approval,library/"outside.ydlp",error="save in template")
 cli(*bind,"retime-apply",book,local,approval,book,error="destination exists")
-for command in ("vmd-draft","legacy-inspect","export-vmd","clip-list"):
+for command in ("legacy-inspect","export-vmd","clip-list"):
     cli(*bind,command,book,error="not supported")
 assert all((project/name).read_bytes() == data for name,data in before.items())
 assert snapshot(library) == assets

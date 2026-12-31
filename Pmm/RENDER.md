@@ -45,12 +45,20 @@
 
 在 `export-pma` 中传入 `--indoor-lights`，或在 `render-frames` / `render-video` 请求 JSON 中设置 `"indoorLights": true` 时：
 
-1. 扫描场景中所有分类为室内环境（`Role == Environment` 且 `EnvironmentIndoor == true`，包括自动分类或 `roles` 覆盖）的模型，计算室内世界包围盒；
-2. 若当前场景尚无任何原生灯光，则在室内天花板下方自动合成 **`1..4` 盏暖色 `SceneLightKind.Area` 区域光**（按房间长宽比排布、垂直照向地面，首盏开启阴影投射）；
-3. 若场景环境光强度 `environmentStrength < 0.35`，自动抬升至 `0.45`，避免封闭室内画面全黑；
+1. 扫描场景中所有分类为室内环境（`Role == Environment` 且 `EnvironmentIndoor == true`，包括自动分类或 `roles` 覆盖）的模型，计算室内世界包围盒，并收集角色（优先 `Character`）的世界焦点位置；
+2. 若当前场景尚无任何原生灯光，围绕角色焦点（无角色时取室内中心 `50% × 50%` 区域）对室内网格执行 `5×5` 垂直射线投射，求得实际地坪与**最低内天花板高度**（忽略上方外屋顶/尖顶壳层），随后在内天花板严格下方按房间长宽比与焦点分布自动合成 **`1..4` 盏暖色 `SceneLightKind.Area` 区域光**（垂直照向地面，仅将离角色焦点最近的主光开启阴影投射，无焦点时取中间灯）；
+3. 若场景环境光强度 `environmentStrength < 0.20`，保守抬升至 `0.22`，避免封闭室内画面全黑或过曝；
 4. 若场景中无室内模型或已存在手工灯光，则不做修改，返回 `"indoorLightsAdded": 0`。
 
-### 4. TGA 贴图内置解码
+### 4. Modern V2 渲染管线对齐与安全校验
+
+硬件 D3D12 路径下的 `render-frames` 与 `render-video` 与 Yukiori Modern V2 渲染器保持完整对齐：
+
+- **风格插件与骨骼索引映射**：初始化 `D3D12ViewRenderer` 时始终启用 `enableStylizedPolish: true`，注册内置风格目录并传入逐模型 `boneIndicesByObject`（将各角色对象 `Guid` 映射到精确骨名索引表），使 `star-rail`、`wuthering-waves`、`endfield` 等风格插件正确定位头部、面部与角色骨骼；
+- **Modern V2 质量配置与 GI Toon 调色板保护**：质量配置固定使用 `RenderPipelineMode.ModernV2` 与 `ViewModernV2Options.Default`。当场景中存在启用 `RayGiToonResponse.PreservePaletteBands` 的有效材质且 GI 为启用的 `Additive` 混合时，自动将 GI 切换为 `RayGiComposition.ToonPalette`（且 `PreviewAcceleration = false`），避免破坏卡通色阶调色板；
+- **损坏 PMX `.pma` 包拒绝**：加载 `.pma` 工程包时，若内置 PMX 模型损坏或截断（`PmxFormatException` / `EndOfStreamException`），显式按业务校验拒绝（`invalid scene asset or texture`；`--report-v1` 下于 `stage: "open"` 返回 `code: "rejected"`），不输出内部路径，不发布半成品。
+
+### 5. TGA 贴图内置解码
 
 内置贴图解码器直接解析无压缩与 RLE 压缩的 24/32 位、灰度及调色板 TGA 文件，并对常见的 **32 位 `descriptor=0` 全零 Alpha 贴图**自动触发保护（整张贴图存在非零 RGB 但所有像素 Alpha 均为 0 时按不透明 Alpha = 255 还原），无需外部转码工具。
 
@@ -130,7 +138,8 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
 
 - `codepage`：默认 `936`，仅允许 `932` 或 `936`。写入骨骼名、表情名与模型名时优先按主代码页严格编码，无法编码的字符（例如 CP936 工程里的日文半角片假名，或 CP932 工程里的简体中文）自动回退到另一代码页并保留原始字节，确保后续 `bindings` / `inspect` / `import` 100% 唯一绑定。
 - `width` / `height`：默认 `1280` × `720`，各允许 `64..4096`。
-- `endFrame`：默认 `0`，允许 `0..1000000`；大于 `0` 时同时在镜头轨道首尾补齐关键帧并启用终帧设置。
+- `endFrame`：默认 `0`，允许 `0..1000000`；大于 `0` 时启用终帧设置，且当未提供额外 `camera.keys` 时在镜头轨道末帧自动补齐保持键。
+- `seedEndFrameKeys`：布尔，默认 `false`。设为 `true` 且 `endFrame > 0` 时，自动为每个角色的全部骨骼轨、表情轨、模型状态轨（末键 `< endFrame` 时）以及镜头轨（即使已提供 `camera.keys` 且末帧 `< endFrame`）在 `endFrame` 处补齐保持键。
 - `physicsMode`：默认 `0`，允许 `0..3`（对应 PMM 物理开关模式）。
 - `fps`：默认 `30`，有限实数 `(0, 240]`。
 - `actors`：必填数组（`1..255` 个角色），每项包含：
@@ -138,9 +147,13 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
   - `position`：`[x, y, z]`，默认 `[0, 0, 0]`；写入名为 `"全ての親"` 的骨骼（不存在时回退至 `0` 号骨骼）。
   - `rotationDeg`（`[rx, ry, rz]` 度数）与 `rotationQuat`（`[x, y, z, w]` 非零四元数）**互斥**，不可同时提供。
   - `initialMorphs`：`{ "<morphName>": weight }` 字典；要求权重有限且表情名在 PMX 中唯一存在（未知或重名即拒绝）。
+  - `initialBonePoses`：可选，用于覆盖第 0 帧任意骨骼的初始位姿，支持**对象写法** `{"<骨名或0基索引>": {"position": [x,y,z], "rotationDeg": [rx,ry,rz] | "rotationQuat": [x,y,z,w]}}` 或**数组写法** `[{"bone": "<骨名>" | <索引>, "position": ..., "rotationDeg": ... | "rotationQuat": ...}]`（重复目标骨或混用 `rotationDeg`/`rotationQuat` 即拒绝）。
+  - `boneKeys`：可选数组，每项 `{ "bone": "<骨名>" | <索引>, "frame": 1..1000000, "position"?: [x,y,z], "rotationDeg"?: [rx,ry,rz], "rotationQuat"?: [x,y,z,w], "curves"?: int[16] | {"x"?, "y"?, "z"?, "rotation"?} }`；省略位移/旋转按 MMD 默认值 `[0,0,0]` / 单位四元数，省略曲线按线性 `[20,20,107,107]`（通道值 `0..127`），同一 `(bone, frame)` 不可重复。
+  - `morphKeys`：可选数组，每项 `{ "morph": "<表情名>" | <索引>, "frame": 1..1000000, "weight": 0..1 }`；同一 `(morph, frame)` 不可重复。
+  - `stateKeys`：可选数组，每项 `{ "frame": 1..1000000, "visible"?: bool, "ik"?: {"<IK骨名或索引>": bool}, "outsideParents"?: {"<外部亲主体骨名或索引>": {"model": int, "bone": int} | null} }`；帧号不可重复，省略字段继承前一状态键（起点为第 0 帧初始态），`outsideParents` 中 `null` 或 `{"model":-1,"bone":-1}` 表示解除挂载。模型 `LastFrame` 自动取 `max(endFrame, maxActorKeyFrame)`。
   - `visible`（默认 `true`）、`ikEnabled`（默认 `true`）、`edgeWidth`（默认 `1.0`，`>= 0`）、`selfShadow`（默认 `true`）。
-- `camera`：`angleDeg` 与 `angleRad` **互斥**；`fov` 为 `1..120`；同时验证 `ViewProjection(1, 1)` 合法性。
-- **往返与原子发布**：写出前在内存执行 `PmmWriter` → `PmmReader` → `PmmWriter` 逐字节往返校验，随后通过同目录临时文件原子发布，绝不覆盖已存在的 `.pmm` 或 `.json` 清单；任一步骤失败均自动清理暂存文件。
+- `camera`：`angleDeg` 与 `angleRad` **互斥**；`fov` 为 `1..120`；另支持可选 `keys` 数组，每项 `{ "frame": 0..1000000, "lookAt"?: [x,y,z], "angleDeg"?: [rx,ry,rz], "angleRad"?: [rx,ry,rz], "distance"?: number, "fov"?: (0,180), "perspective"?: bool, "curves"?: int[24] | {"x"?, "y"?, "z"?, "rotation"?, "distance"?, "fov"?} }`（帧号不可重复；含 `frame: 0` 时覆盖初始镜头键；后续帧省略字段承接前一镜头键；所有镜头键均校验 `ViewProjection(1, 1)` 合法性）。
+- **往返与原子发布**：写出前在内存执行 `PmmWriter` → `PmmReader` → `PmmWriter` 逐字节往返校验与全轨道链表完整性检查，随后通过同目录临时文件原子发布，绝不覆盖已存在的 `.pmm` 或 `.json` 清单；任一步骤失败均自动清理暂存文件。
 
 ### 输出 JSON 结构
 
@@ -153,6 +166,7 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
   "fps": 30,
   "physicsMode": 0,
   "actorCount": 2,
+  "cameraKeyCount": 1,
   "sha256": "<64-HEX>",
   "sizeBytes": 4096,
   "pmxMapEmitted": true,
@@ -163,11 +177,16 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
       "boneCount": 6,
       "morphCount": 3,
       "ikCount": 1,
-      "placementBone": "全ての親"
+      "placementBone": "全ての親",
+      "boneKeyCount": 0,
+      "morphKeyCount": 0,
+      "stateKeyCount": 0
     }
   ]
 }
 ```
+
+其中 `cameraKeyCount` 与各角色的 `boneKeyCount`、`morphKeyCount`、`stateKeyCount` 分别报告不含第 0 帧初始键的附加关键帧数量。
 
 ---
 

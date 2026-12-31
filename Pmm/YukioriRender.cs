@@ -423,10 +423,12 @@ internal static class YukioriRender
             }
             else
             {
-                var quality = BuildQuality(opts.Antialiasing, opts.ShadowResolution);
+                bool hasPaletteReceiver = HasPaletteReceiver(session);
+                var boneIndicesByObject = BuildBoneIndicesByObject(session);
+                var quality = BuildQuality(opts.Antialiasing, opts.ShadowResolution, hasPaletteReceiver);
                 var renderReq = new ViewRenderRequest(opts.Width, opts.Height, quality);
 
-                using var rendererHolder = CreateHardwareRenderer(renderReq);
+                using var rendererHolder = CreateHardwareRenderer(renderReq, boneIndicesByObject);
                 var renderer = rendererHolder.Renderer;
                 string adapterName = renderer.AdapterName;
 
@@ -761,7 +763,9 @@ internal static class YukioriRender
                 effectivePreRoll,
                 includeEndFrame: true);
 
-            var quality = BuildQuality(antialiasing, shadowResolution);
+            bool hasPaletteReceiver = HasPaletteReceiver(session);
+            var boneIndicesByObject = BuildBoneIndicesByObject(session);
+            var quality = BuildQuality(antialiasing, shadowResolution, hasPaletteReceiver);
             var exportRequest = new ExportRequest(plan, quality);
 
             ContactSheetCaptureProcessor? sheetProcessor = null;
@@ -801,7 +805,11 @@ internal static class YukioriRender
                     D3D12ViewRenderer? created = null;
                     try
                     {
-                        created = new D3D12ViewRenderer(renderReq, styleCatalog: CreateStyleCatalog());
+                        created = new D3D12ViewRenderer(
+                            renderReq,
+                            styleCatalog: CreateStyleCatalog(),
+                            boneIndicesByObject: boneIndicesByObject,
+                            enableStylizedPolish: true);
                         if (created.IsWarp)
                             throw new BackendUnavailable("WARP adapter");
                         var caps = created.QueryModernV2Capabilities();
@@ -1026,7 +1034,7 @@ internal static class YukioriRender
             {
                 if (cur is IOException ioEx && AssetPathSafety.IsReparsePointError(ioEx))
                     throw new InvalidDataException("path must not traverse reparse points");
-                if (cur is InvalidDataException or NotSupportedException or FormatException)
+                if (cur is InvalidDataException or NotSupportedException or FormatException or PmxFormatException or EndOfStreamException)
                     throw new InvalidDataException("invalid scene asset or texture");
             }
             throw new IOException("failed to load PMA package");
@@ -1286,7 +1294,52 @@ internal static class YukioriRender
         return indices;
     }
 
-    private static ViewQualityOptions BuildQuality(string antialiasing, int shadowResolution)
+    private static IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? BuildBoneIndicesByObject(SceneProjectSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var motions = session.CaptureAuthoredContent().Motions;
+        if (motions.Count == 0)
+            return null;
+
+        var result = new Dictionary<Guid, IReadOnlyDictionary<string, int>>(motions.Count);
+        foreach (var actor in motions)
+        {
+            var bones = actor.Model.Bones;
+            if (bones.Count == 0)
+                continue;
+            var map = new Dictionary<string, int>(bones.Count, StringComparer.Ordinal);
+            for (int i = 0; i < bones.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(bones[i].Name))
+                    map.TryAdd(bones[i].Name, i);
+            }
+            if (map.Count > 0)
+                result[actor.ObjectId] = map;
+        }
+        return result.Count == 0 ? null : result;
+    }
+
+    private static bool HasPaletteReceiver(SceneProjectSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        foreach (var item in session.Objects)
+        {
+            var frame = SceneModelShadingPolicy.Apply(item.Source, session.GetModelPurpose(item.Id));
+            var surfaceMaterials = frame.Surface.Snapshot.Materials;
+            for (int i = 0; i < frame.Materials.Count; i++)
+            {
+                if (i < surfaceMaterials.Count
+                    && surfaceMaterials[i].IndexCount > 0
+                    && frame.Materials[i].GiToonResponseOverride == RayGiToonResponse.PreservePaletteBands)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static ViewQualityOptions BuildQuality(string antialiasing, int shadowResolution, bool hasPaletteReceiver)
     {
         FrameAntialiasing aa = antialiasing switch
         {
@@ -1298,13 +1351,17 @@ internal static class YukioriRender
             _ => throw new InvalidDataException("invalid antialiasing mode")
         };
         SmaaQuality? smaa = antialiasing == "smaa" ? SmaaQuality.Ultra : null;
-        return new ViewQualityOptions(
+        var quality = new ViewQualityOptions(
             Antialiasing: aa,
             SmaaQuality: smaa,
             PipelineMode: RenderPipelineMode.ModernV2)
         {
-            Shadow = new ViewShadowOptions(shadowResolution)
+            Shadow = new ViewShadowOptions(shadowResolution),
+            ModernV2 = ViewModernV2Options.Default
         };
+        if (hasPaletteReceiver && quality.Gi is { Enabled: true, Strength: > 0f, Composition: RayGiComposition.Additive } gi)
+            quality = quality with { Gi = gi with { Composition = RayGiComposition.ToonPalette, PreviewAcceleration = false } };
+        return quality;
     }
 
     private sealed class HardwareRendererHolder(D3D12ViewRenderer renderer) : IDisposable
@@ -1313,13 +1370,19 @@ internal static class YukioriRender
         public void Dispose() => Renderer.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
-    private static HardwareRendererHolder CreateHardwareRenderer(ViewRenderRequest renderReq)
+    private static HardwareRendererHolder CreateHardwareRenderer(
+        ViewRenderRequest renderReq,
+        IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject)
     {
         ReviewRenderer.ConfigureCompiler();
         D3D12ViewRenderer? renderer = null;
         try
         {
-            renderer = new D3D12ViewRenderer(renderReq, styleCatalog: CreateStyleCatalog());
+            renderer = new D3D12ViewRenderer(
+                renderReq,
+                styleCatalog: CreateStyleCatalog(),
+                boneIndicesByObject: boneIndicesByObject,
+                enableStylizedPolish: true);
             if (renderer.IsWarp)
                 throw new BackendUnavailable("WARP adapter");
             var caps = renderer.QueryModernV2Capabilities();

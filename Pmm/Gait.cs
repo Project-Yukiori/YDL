@@ -1,4 +1,5 @@
 using System.Numerics;
+using Yukiori.Formats;
 using static Template;
 
 sealed class Gait
@@ -11,10 +12,35 @@ sealed class Gait
     readonly Chain left, right;
     readonly Support[] supports;
 
+    static bool IsAncestor(IReadOnlyList<PmxBone> bones, int ancestor, int descendant, out List<int> intermediates)
+    {
+        intermediates = [];
+        if ((uint)ancestor >= (uint)bones.Count || (uint)descendant >= (uint)bones.Count || ancestor == descendant)
+            return false;
+        var visited = new HashSet<int> { descendant };
+        int cur = bones[descendant].ParentIndex;
+        int steps = 0;
+        while ((uint)cur < (uint)bones.Count && steps++ <= bones.Count)
+        {
+            if (cur == ancestor) return true;
+            if (!visited.Add(cur)) return false;
+            intermediates.Add(cur);
+            cur = bones[cur].ParentIndex;
+        }
+        return false;
+    }
+
     public Gait(Template scene, Rhythm motion, GaitRequest input)
     {
         this.motion = motion;
         this.input = input;
+        if (input == null || input.Pelvis == null || input.Left == null || input.Right == null ||
+            input.Left.Hip == null || input.Left.Knee == null || input.Left.Foot == null ||
+            input.Right.Hip == null || input.Right.Knee == null || input.Right.Foot == null)
+            throw new InvalidDataException("select actor bone");
+        if (input.Supports == null || input.Supports.Any(s => s == null || s.Side == null))
+            throw new InvalidDataException("invalid or overlapping support");
+        var bones = scene.Models[motion.Actor].Model.Bones;
         var ids = new HashSet<string>();
         int Joint(string track)
         {
@@ -23,19 +49,26 @@ sealed class Gait
             return scene.Bound(track).PmxIndex;
         }
         int pelvis = Joint(input.Pelvis);
-        Chain Bind(Leg leg)
+        int lHip = Joint(input.Left.Hip), lKnee = Joint(input.Left.Knee), lFoot = Joint(input.Left.Foot);
+        int rHip = Joint(input.Right.Hip), rKnee = Joint(input.Right.Knee), rFoot = Joint(input.Right.Foot);
+        var allJoints = new HashSet<int> { pelvis, lHip, lKnee, lFoot, rHip, rKnee, rFoot };
+        Chain Bind(Leg leg, int hip, int knee, int foot)
         {
-            var bones = scene.Models[motion.Actor].Model.Bones;
-            int hip = Joint(leg.Hip), knee = Joint(leg.Knee), foot = Joint(leg.Foot);
-            Require(bones[hip].ParentIndex == pelvis && bones[knee].ParentIndex == hip &&
-                bones[foot].ParentIndex == knee, "expected pelvis-hip-knee-foot hierarchy");
+            Require(hip != pelvis && knee != hip && foot != knee &&
+                IsAncestor(bones, pelvis, hip, out var pelvisToHip) &&
+                IsAncestor(bones, hip, knee, out var hipToKnee) &&
+                IsAncestor(bones, knee, foot, out var kneeToFoot) &&
+                !pelvisToHip.Any(allJoints.Contains) &&
+                !hipToKnee.Any(allJoints.Contains) &&
+                !kneeToFoot.Any(allJoints.Contains),
+                "expected pelvis-hip-knee-foot hierarchy");
             var a = Vector3.Distance(bones[hip].Position, bones[knee].Position);
             var b = Vector3.Distance(bones[knee].Position, bones[foot].Position);
             Require(a > 0 && b > 0 && float.IsFinite(a+b), "invalid rest leg");
             return new(leg, a+b);
         }
-        left = Bind(input.Left);
-        right = Bind(input.Right);
+        left = Bind(input.Left, lHip, lKnee, lFoot);
+        right = Bind(input.Right, rHip, rKnee, rFoot);
         if (input.SlideBudget is double budget)
             Require(double.IsFinite(budget) && budget >= 0, "invalid slide budget");
         supports = input.Supports.OrderBy(x => x.Start).ToArray();

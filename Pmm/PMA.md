@@ -10,7 +10,7 @@
   - 当目标物理后端为 `Bullet` 时，使用 `PmaNoOpPhysicsProvider` 校验工程元数据（无需安装原生 Bullet 动态库），输出 `"physicsVerified": "metadata-only"`；
   - 未启用 `--verify` 时，`"physicsVerified"` 为 `null`。
   用户通过 `--physics` 指定的目标后端以及从 PMM 解析的重力向量与地面碰撞开关均按 `ProjectPhysicsSettings`（`DefaultRigidBackend = null`）如实校验并写入 `.pma`。
-- **可选室内天棚面光源自动合成（`--indoor-lights`）**：当场景中包含被分类（或经 `--role` 指定）为室内环境（`Role = Environment` 且 `EnvironmentIndoor = true`）的模型且当前场景尚未配置原生灯光时，传入 `--indoor-lights` 会按室内包围盒自动合成 `1..4` 盏暖色天花板 `SceneLightKind.Area` 区域光（首盏开启阴影投射，方向垂直照向地面），并在 `EnvironmentStrength < 0.35` 时将其提升至 `0.45`，避免封闭室内全黑。若场景中无室内环境或已存在原生灯光，则不追加灯光（`indoorLightsAdded = 0`）。
+- **可选室内天棚面光源自动合成（`--indoor-lights`）**：当场景中包含被分类（或经 `--role` 指定）为室内环境（`Role = Environment` 且 `EnvironmentIndoor = true`）的模型且当前场景尚未配置原生灯光时，传入 `--indoor-lights` 会先围绕角色焦点（无角色时取室内中心 `50% × 50%` 区域）执行 `5×5` 垂直射线投射，求得实际地坪与**最低内天花板高度**（越过角色头顶并忽略上方外屋顶/尖顶壳层），随后在真实内天花板严格下方按长宽比自动合成 `1..4` 盏暖色 `SceneLightKind.Area` 区域光（垂直照向地面，仅将离角色焦点最近的 1 盏主光源开启阴影投射；无焦点时取中间灯），并在 `EnvironmentStrength < 0.20` 时保守抬升至 `0.22`，避免封闭室内全黑或环境光过曝。若场景中无室内环境或已存在原生灯光，则不追加灯光（`indoorLightsAdded = 0`）。
 - **只读源模板与精确元数据保留**：
   - 角色按 PMM 原 `(DrawOrderIndex, Index)` 顺序装配，保留 `ScenePmmControlState`（外部亲、IK 与显隐控制元数据）、全局场景相机/灯光轨（`pmm-scene.vmd`，CP932）以及受支持的音频、视频、背景图媒体轨。
   - 在 `PmmMotionAdapter.Convert` 生成角色动作后，会剥离骨骼与表情关键帧上长度 `> 15` 字节的 `OriginalName`，使 Yukiori 的 UTF-8 `ProjectMotionNames` 尾部能够透明编码 `16..20` 字节及 `>= 21` 字节的骨骼/表情轨道名，避免受旧版 VMD 15 字节槽位截断限制（此处理仅针对轨道名，模型头名仍受 VMD 20 字节上限约束并可通过 `--model-header` 覆盖）。
@@ -30,9 +30,9 @@ Yukiori Modern 的光照与渲染管线需要为每个模型指定 `ModelPurpose
    - `1..3` 个 → `Character` **`+0.8`**。
 3. **动态物理拓扑（`dynamic-physics`）**：`Dynamic` / `DynamicAndBoneMerge` 刚体数 `>= 6`、关节数 `>= 4`，且骨骼数 `>= 15` 或具人形骨架链 → `Character` **`+1.5`**。同时统计静态刚体（`Static`）数量及是否存在任一轴尺寸 `>= 8` 的大型静态碰撞体，供环境与物理舞台判定使用。
 
-### 信号 2：静止姿态 3D 几何与包围盒结构（`source: "geometry"`）
+### 信号 2：第 0 帧预变形 3D 几何与包围盒结构（`source: "geometry"`）
 
-仅在模型存在有限顶点且**不具备强人形骨架**时参与主角色评分（避免长裙、拖尾或大型手持挂件干扰人形角色识别）。基于静止姿态所有有限顶点计算 `Width`、`Height`、`Depth`、`HorizontalSpan = max(Width, Depth)`、`MaxExtent = max(HorizontalSpan, Height)` 与原点包围标记 `EnclosesOrigin`（`min.X < -2 && max.X > 2 && min.Z < -2 && max.Z > 2`）：
+仅在模型存在有限顶点且**不具备强人形骨架**时参与主角色评分（避免长裙、拖尾或大型手持挂件干扰人形角色识别）。评估包围盒与室内/室外子提示前，分类器会先对第 0 帧非零有限权重的初始表情（`InitialMorphKeyframes`）执行预变形求值：按拓扑序展开 `Group`/`Flip` 变形图（带环保护），叠加顶点位移（`Position`）表情与骨骼变形（`Bone`）表情的层级 FK 及蒙皮偏移，再基于变形后的有限顶点计算 `Width`、`Height`、`Depth`、`HorizontalSpan = max(Width, Depth)`、`MaxExtent = max(HorizontalSpan, Height)` 与原点包围标记 `EnclosesOrigin`（`min.X < -2 && max.X > 2 && min.Z < -2 && max.Z > 2`）；若无有效第 0 帧几何表情或变形结果非有限则直接回退至静止姿态顶点。
 
 | 几何条件 | 信号 `kind` | 目标与加分 |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ Yukiori Modern 的光照与渲染管线需要为每个模型指定 `ModelPurpose
 | 命中上述任一舞台几何且骨骼数 `<= 12` | `minimal-stage-rig` | `Environment +1.0` |
 | 命中上述任一舞台几何且静态刚体数 `>= 1` | `static-collision-bodies` | `Environment +1.0` |
 | 未命中舞台几何，非合理人形骨架，`0.001 < MaxExtent < 10.0`，骨骼数 `<= 15` | `compact-prop-aabb` | `Prop +3.5` |
+| 未命中舞台几何，第 0 帧表情缩放使 `MaxExtent <= 0.85 * restMaxExtent`，非合理人形骨架，`0.001 < MaxExtent < 24.0`，骨骼数 `<= 25` | `pre-morph-scaled-prop` | `Prop +3.0` |
 | 未命中舞台几何，非合理人形骨架，`10.0 <= MaxExtent < 35.0`，不包围原点，骨骼数 `<= 15` | `midsize-aabb` | `Prop +1.0` 且 `Environment +0.6` |
 
 **Environment 子提示与互斥不变量**（仅在最终角色为 `Environment` 时计算，权重为 `0` 仅作解释记录，底层统一由 `SceneLightingEditor.ValidatePurpose` 强制校验）：
@@ -50,7 +51,7 @@ Yukiori Modern 的光照与渲染管线需要为每个模型指定 `ModelPurpose
 - 否则尝试保守判定 `EnvironmentIndoor`（`true` / `false` / `null`）：
   - **室外天空球（`outdoor-skydome` → `false`）**：`MaxExtent >= 250`、`min(Width, Depth) >= 0.70 * HorizontalSpan`、`Height >= 0.35 * HorizontalSpan`，且至少 `70%` 有限顶点位于球壳（或半球壳）半径 `[0.75R, 1.15R]` 区间内。
   - **室外开放平坦地面（`outdoor-open-ground` → `false`）**：`Height < 5` 且 `HorizontalSpan >= 40`。
-  - **室内封闭空间（`indoor-enclosure` → `true`）**：`Height >= 18`、`MaxExtent < 250`、`EnclosesOrigin` 且含三角面；在中心 `60% × 60%` 活动区 `4×4` 网格上，高度不低于 `min.Y + max(15, 0.60 * Height)` 且法线朝下（`ny < -0.25`）的天花板面覆盖至少 `10/16` 格，且四周（`-X`/`+X`/`-Z`/`+Z`）至少 `3/4` 面存在中段墙体顶点或竖直墙面。
+  - **室内封闭空间（`indoor-enclosure` → `true`）**：不再使用僵化的 `MaxExtent < 250` 上限，改为通用的几何垂直射线与围合判定（同时兼容紧凑房间与大型大厅，要求 `Height >= 15`、`EnclosesOrigin` 或 `HorizontalSpan >= 20`、`MaxExtent <= 1e6` 且含三角面）：在中心 `60% × 60%` 活动区 `5×5` 网格（`25` 格）上发射垂直射线，要求至少 `13/25` 格在各自参考地坪上方 `>= 12` 单位处命中朝下天花板面（`ny < -0.25` 或双面 `|ny| > 0.25`）、至少 `8/25` 格在下沿地坪带（`<= min.Y + max(8, 0.25 * Height)`）命中地面，且四周（`-X`/`+X`/`-Z`/`+Z`）至少 `3/4` 面存在中段墙体顶点或竖直/缓斜墙面（`|ny| < 0.5`）。
   - 证据不足时保持 `EnvironmentIndoor = null`，不做无依据猜测。
 
 ### 信号 3：PMM 场景上下文、外部亲挂载与动画活跃度（`source: "context"`）
@@ -195,7 +196,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json export-pma scene/take.pmm 9
 | `--role <actor>=<spec>` | 自动分类 | 可重复，人工覆盖该角色的自动分类结果（见下表 7 种规格） |
 | `--model-header <actor>=<shortName>` | 原模型名 | 可重复，仅覆盖该角色写入内置 VMD 动作头部的 20 字节模型名（不改变场景显示名）；值须非空、不含 NUL 且在当前代码页下 `<= 20` 字节 |
 | `--allow-missing-dependencies` | 关闭 | 允许缺失或指向模型目录外的贴图留空打包，并在返回 JSON 中列出全部 `skippedTextures`；未启用时遇到缺失或越界贴图直接拒绝导出 |
-| `--indoor-lights` | 关闭 | 检测到室内环境（`Environment` 且 `environmentIndoor = true`）且场景尚无原生灯光时，自动在天花板高度合成 `1..4` 盏暖色 `Area` 区域光（首盏投射阴影），并在环境光强度 `< 0.35` 时提升至 `0.45` |
+| `--indoor-lights` | 关闭 | 检测到室内环境（`Environment` 且 `environmentIndoor = true`）且场景尚无原生灯光时，通过 `5×5` 垂直射线定位真实内天花板高度（忽略外屋顶壳层），在其严格下方自动合成 `1..4` 盏暖色 `Area` 区域光（仅离角色焦点最近的主光投射阴影），并在 `EnvironmentStrength < 0.20` 时保守抬升至 `0.22` |
 | `--verify` | 关闭 | 原子发布前对同目录暂存 `.pma` 执行完整 `PmaProjectStore.Load` 回读校验：对 `BepuMmd`/`Bepu` 使用真实 `ProjectPhysicsRuntime` 刚体运行时（`physicsVerified: "bepu-runtime"`），对 `Bullet` 执行元数据校验（`physicsVerified: "metadata-only"`）；同时核验音频 PCM WAV、角色数量、`Physics.EffectiveBackend`、`DefaultRigidBackend == null`、默认/逐角色渲染预设、逐角色 `ModelPurpose` 以及已添加的室内灯光数量 |
 
 `--role` 支持全部 **7 种规格**（`<spec>` 不区分大小写）：

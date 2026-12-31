@@ -88,7 +88,8 @@ static class MotionReturn
             Require(frames.Contains(cut) == frames.Contains(cut + 1), $"select both cut states {cut}/{cut + 1}");
     }
 
-    public static void Draft(string project, string source, string request, string output, CliReport? cli = null)
+    public static void Draft(string project, string source, string request, string output,
+        ExternalPmx? selection = null, CliReport? cli = null)
     {
         string[] paths = [project, source, request, output];
         for (int i = 0; i < paths.Length; i++)
@@ -106,10 +107,10 @@ static class MotionReturn
         var r = Load<Request>(request);
         cli?.At("request", 3);
         bool extended = r.Extended == true;
-        var (_, scene, scope, revision) = Open(project, cli: cli);
+        var (_, scene, scope, revision) = Open(project, selection, cli);
         cli?.At("plan", 3);
         Require(r.Revision == revision, "stale revision");
-        Require(r.Actor == scope.Actor && r.ModelSha256 == scene.ModelHashes[scope.Actor], "wrong actor or model");
+        Require(scope.AllowsActor(r.Actor) && r.ModelSha256 == scene.ModelHashes[r.Actor], "wrong actor or model");
         Require(r.Start >= scope.Start && r.Start < r.End && r.End <= scope.End, "outside selection");
         if (r.Take is null) throw new InvalidDataException("empty selection");
         Require(r.Take.Length > 0 && r.Take.All(p => p is not null && p.Track is not null && p.Action is not null),
@@ -135,9 +136,11 @@ static class MotionReturn
 
         var edits = new List<Edit>();
         var selected = new Dictionary<(Source, string), string>();
+        string actorPrefix = $"m{r.Actor}/";
         foreach (var pick in r.Take)
         {
-            Require(scope.Tracks.Contains(pick.Track) && pick.Frame >= r.Start && pick.Frame < r.End,
+            Require(scope.Tracks.Contains(pick.Track) && pick.Frame >= r.Start && pick.Frame < r.End &&
+                (camera || (pick.Track.StartsWith(actorPrefix, StringComparison.Ordinal) && scene.Tracks.ContainsKey(pick.Track))),
                 "outside selection " + pick.Track);
             string kind = camera ? "camera" : scene.Tracks[pick.Track][0] is PmmBoneKeyframe ? "bone" : "morph";
             string name = camera ? "camera" : scene.Bound(pick.Track).PmxName;

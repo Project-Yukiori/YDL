@@ -174,7 +174,7 @@ sealed class SpliceBake
         if (spec == null || string.IsNullOrEmpty(spec.Track) || spec.Frames == null || spec.Frames.Length == 0)
             throw new InvalidDataException("empty bake track");
         string track = spec.Track;
-        int actor = scope.Actor;
+        int actor = model.Index;
         Require(scope.Tracks.Contains(track), "outside splice selection");
         string prefix = $"m{actor}/b";
         if (!track.StartsWith(prefix, StringComparison.Ordinal) ||

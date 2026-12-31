@@ -646,13 +646,13 @@ assert exp_bepu["style"] == "star-rail", exp_bepu
 assert exp_bepu["physics"] == "BepuMmd" and exp_bepu["actorCount"] == 2, exp_bepu
 assert bepu_indoor_pma.is_file() and exp_bepu["sha256"] == sha256_file(bepu_indoor_pma), exp_bepu
 
-# Inspect exported .pma ZIP (project.mmdscene) to prove native Area lights + environmentStrength >= 0.35
+# Inspect exported .pma ZIP (project.mmdscene) to prove native Area lights + conservative indoor environmentStrength (0.20..0.30)
 _, pma_scene = inspect_pma_scene(bepu_indoor_pma)
 pma_lights = pma_scene["layout"]["lights"]
 assert len(pma_lights) == exp_bepu["indoorLightsAdded"] and len(pma_lights) >= 1, pma_lights
 assert all(l["kind"] == "Area" and l["enabled"] is True for l in pma_lights), pma_lights
 assert any(l["castShadows"] is True for l in pma_lights), pma_lights
-assert pma_scene["layout"]["settings"]["environmentStrength"] >= 0.35, pma_scene["layout"]["settings"]
+assert 0.20 <= pma_scene["layout"]["settings"]["environmentStrength"] <= 0.30, pma_scene["layout"]["settings"]
 
 # Bullet --verify reports physicsVerified == "metadata-only" and indoorLightsAdded == 0
 bullet_pma = s1_dir / "bullet_meta.pma"

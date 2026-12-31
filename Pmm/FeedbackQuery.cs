@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Numerics;
+using System.Text.Json.Serialization;
 using Yukiori.Formats;
 using static Template;
 
@@ -13,6 +15,24 @@ record Bend(int Frame,int Left,int Right,double Value,double Reference,double Er
 static class FeedbackQuery
 {
     const int SummaryLimit = 12;
+
+    sealed record SummaryReport(
+        string Revision,
+        int Actor,
+        string ModelSha256,
+        int Start,
+        int End,
+        int TrackCount,
+        int LockCount,
+        int CutCount,
+        IEnumerable<object> Tracks,
+        IEnumerable<int> Cuts,
+        IEnumerable<CutPair> CutPairs,
+        IEnumerable<Guard> Locks,
+        string Expand,
+        int Fps,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Actors = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? ModelSha256ByActor = null);
 
     public static CutPair[] Cuts(Template scene,Scope scope)
     {
@@ -34,25 +54,31 @@ static class FeedbackQuery
         if (scoped) scope=Visible(scope);
         var cuts = Cuts(t,scope).Where(c=>!scoped || c.Left<scope.End && c.Right>=scope.Start).ToArray();
         var cutPairs = cuts.Take(detail ? cuts.Length : SummaryLimit);
-        return new { revision,scope.Actor,modelSha256=ModelProfile.ModelHash(t,scope.Actor),
-            scope.Start,scope.End,trackCount=ids.Length,lockCount=scope.Locks.Length,cutCount=cuts.Length,
-            tracks=ids.Take(detail ? ids.Length : SummaryLimit).Select(track=>
-            {
-                var keys=t.Tracks[track];
-                if (scoped) keys=keys.Where(k=>k.Frame>=scope.Start && k.Frame<scope.End).ToArray();
-                return new { track,count=keys.Length,first=keys.FirstOrDefault()?.Frame,last=keys.LastOrDefault()?.Frame,
-                    binding=track=="camera" ? null : t.Bound(track) };
-            }),
-            cuts=cutPairs.Select(c=>c.Left),cutPairs,locks=scope.Locks.Take(detail ? scope.Locks.Length : SummaryLimit),
-            expand="--detail",fps=30 };
+        var tracks = ids.Take(detail ? ids.Length : SummaryLimit).Select(track =>
+        {
+            Require(Clock.TryGetTrack(t, track, out var keys), "unknown track " + track);
+            if (scoped) keys = keys.Where(k => k.Frame >= scope.Start && k.Frame < scope.End).ToArray();
+            bool noBinding = track == "camera" || Clock.TryParseStateTrack(track, out _);
+            return (object)new { track, count = keys.Length, first = keys.FirstOrDefault()?.Frame,
+                last = keys.LastOrDefault()?.Frame, binding = noBinding ? null : t.Bound(track) };
+        });
+        Dictionary<string, string>? actorHashes = scope.Actors is null ? null
+            : scope.Actors.ToDictionary(a => a.ToString(CultureInfo.InvariantCulture), a => ModelProfile.ModelHash(t, a));
+        return new SummaryReport(revision, scope.Actor, ModelProfile.ModelHash(t, scope.Actor),
+            scope.Start, scope.End, ids.Length, scope.Locks.Length, cuts.Length,
+            tracks, cutPairs.Select(c => c.Left), cutPairs,
+            scope.Locks.Take(detail ? scope.Locks.Length : SummaryLimit),
+            "--detail", 30, scope.Actors, actorHashes);
     }
 
     public static PmmKeyframe[] Bind(Template t,Scope scope,string revision,ReviewRange r)
     {
-        Require(r.Revision==revision && r.Actor==scope.Actor &&
+        Require(r.Revision==revision && scope.AllowsActor(r.Actor) &&
             ModelProfile.ModelHash(t,r.Actor)==r.ModelSha256,"stale revision or actor binding");
         Require(r.Start>=scope.Start && r.End<=scope.End && r.End>r.Start &&
-            scope.Tracks.Contains(r.Track),"outside authorized track or window");
+            scope.Tracks.Contains(r.Track) && !Clock.TryParseStateTrack(r.Track, out _) &&
+            (r.Track=="camera" || r.Track.StartsWith($"m{r.Actor}/", StringComparison.Ordinal)) &&
+            t.Tracks.ContainsKey(r.Track),"outside authorized track or window");
         Require(r.End-1<=Clock.Last(t.Doc,Clock.Tracks(t)),"query exceeds timeline");
         return t.Tracks[r.Track];
     }

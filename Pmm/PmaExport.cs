@@ -508,15 +508,18 @@ static class PmaExport
         if (!TryComputeIndoorRoomBounds(session.Objects, pmxByObjectId, purposes, out _, out _))
             return 0;
 
+        var focusPositions = CollectActorFocusPositions(session, pmxByObjectId, purposes);
+
         int added = 0;
-        session.Edit(edit => added = ApplyIndoorLights(edit, pmxByObjectId, purposes));
+        session.Edit(edit => added = ApplyIndoorLights(edit, pmxByObjectId, purposes, focusPositions));
         return added;
     }
 
     internal static int ApplyIndoorLights(
         SceneProjectEdit edit,
         IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
-        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId)
+        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId,
+        IReadOnlyList<Vector3>? focusPositions = null)
     {
         ArgumentNullException.ThrowIfNull(edit);
         ArgumentNullException.ThrowIfNull(pmxByObjectId);
@@ -527,30 +530,107 @@ static class PmaExport
             return 0;
 
         Vector3 size = max - min;
-        float yLight = max.Y - Math.Clamp(size.Y * 0.12f, 1.5f, 8.0f);
-        yLight = MathF.Max(yLight, min.Y + size.Y * 0.5f);
-
         bool alongX = size.X >= size.Z;
+        float longMin = alongX ? min.X : min.Z;
+        float longMax = alongX ? max.X : max.Z;
         float longSpan = alongX ? size.X : size.Z;
+        float shortMin = alongX ? min.Z : min.X;
+        float shortMax = alongX ? max.Z : max.X;
         float shortSpan = alongX ? size.Z : size.X;
+
+        var interior = AnalyzeIndoorInterior(
+            edit.Composition.Objects,
+            pmxByObjectId,
+            purposesByObjectId,
+            min,
+            max,
+            alongX,
+            focusPositions);
+
+        float effectiveFloorY = interior.EffectiveFloorY;
+        float effectiveCeilingY = interior.EffectiveCeilingY;
+        float actualHeight = MathF.Max(effectiveCeilingY - effectiveFloorY, 1f);
+        float roomHeight = MathF.Max(actualHeight, 4f);
+        float clearance = Math.Clamp(actualHeight * 0.08f, MathF.Min(1.0f, actualHeight * 0.25f), 4.0f);
+        float yLight = effectiveCeilingY - clearance;
+        yLight = MathF.Max(yLight, effectiveFloorY + actualHeight * 0.5f);
+
         int n = Math.Clamp((int)MathF.Round(longSpan / MathF.Max(shortSpan, 1f)), 1, 4);
+
+        float crossPos = interior.HasFocus
+            ? Math.Clamp(alongX ? interior.FocusCenterZ : interior.FocusCenterX, shortMin + shortSpan * 0.25f, shortMax - shortSpan * 0.25f)
+            : 0.5f * (shortMin + shortMax);
+
+        Span<float> longPositions = stackalloc float[n];
+        if (n == 1)
+        {
+            longPositions[0] = interior.HasFocus
+                ? Math.Clamp(alongX ? interior.FocusCenterX : interior.FocusCenterZ, longMin + longSpan * 0.15f, longMax - longSpan * 0.15f)
+                : 0.5f * (longMin + longMax);
+        }
+        else if (interior.HasFocus)
+        {
+            float focusLong = alongX ? interior.FocusCenterX : interior.FocusCenterZ;
+            float maxHalf = 0.5f * longSpan * ((n - 1f) / n);
+            float desiredHalf = MathF.Min(
+                maxHalf,
+                MathF.Max(interior.FocusLongSpan * 0.5f + roomHeight, shortSpan * 0.75f * (n - 1f) * 0.5f));
+            float safeMin = longMin + longSpan * 0.10f;
+            float safeMax = longMax - longSpan * 0.10f;
+            float clampedHalf = MathF.Min(desiredHalf, 0.5f * MathF.Max(safeMax - safeMin, 0f));
+            float centerLo = safeMin + clampedHalf;
+            float centerHi = safeMax - clampedHalf;
+            float stripCenter = centerLo >= centerHi
+                ? 0.5f * (safeMin + safeMax)
+                : Math.Clamp(focusLong, centerLo, centerHi);
+            for (int i = 0; i < n; i++)
+            {
+                float t = (float)i / (n - 1);
+                longPositions[i] = stripCenter - clampedHalf + 2f * clampedHalf * t;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                float frac = (i + 0.5f) / n;
+                longPositions[i] = longMin + longSpan * frac;
+            }
+        }
+
+        int shadowIndex = n / 2;
+        if (interior.HasFocus)
+        {
+            float bestDistSq = float.PositiveInfinity;
+            for (int i = 0; i < n; i++)
+            {
+                float lx = alongX ? longPositions[i] : crossPos;
+                float lz = alongX ? crossPos : longPositions[i];
+                float dx = lx - interior.FocusCenterX;
+                float dz = lz - interior.FocusCenterZ;
+                float dSq = dx * dx + dz * dz;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    shadowIndex = i;
+                }
+            }
+        }
 
         var warmColor = new Vector3(1.0f, 0.94f, 0.86f);
         var areaSize = new Vector2(
             Math.Clamp(shortSpan * 0.35f, 4f, 24f),
             Math.Clamp((longSpan / n) * 0.4f, 4f, 24f));
-        float range = Math.Clamp(
-            MathF.Sqrt(size.X * size.X + size.Y * size.Y + size.Z * size.Z) * 0.9f,
-            30f, 250f);
-        float intensity = Math.Clamp(1.35f / MathF.Sqrt(n), 0.75f, 1.35f);
+        float diag = MathF.Sqrt(size.X * size.X + roomHeight * roomHeight + size.Z * size.Z);
+        float range = Math.Clamp(MathF.Max(diag * 0.9f, roomHeight * 2.2f), 40f, 450f);
+        float intensity = Math.Clamp(1.35f / MathF.Sqrt(n), 0.85f, 1.35f);
 
         for (int i = 0; i < n; i++)
         {
-            float frac = (i + 0.5f) / n;
-            float cx = alongX ? min.X + size.X * frac : (min.X + max.X) * 0.5f;
-            float cz = alongX ? (min.Z + max.Z) * 0.5f : min.Z + size.Z * frac;
+            float cx = alongX ? longPositions[i] : crossPos;
+            float cz = alongX ? crossPos : longPositions[i];
             var pos = new Vector3(cx, yLight, cz);
-            var target = new Vector3(cx, min.Y, cz);
+            var target = new Vector3(cx, effectiveFloorY, cz);
 
             var light = new NativeSceneLight(
                 Id: Guid.NewGuid(),
@@ -562,17 +642,500 @@ static class PmaExport
                 Intensity: intensity,
                 Range: range,
                 Enabled: true,
-                CastShadows: i == 0,
+                CastShadows: i == shadowIndex,
                 Receivers: null,
                 AreaSize: areaSize);
             edit.Lighting.Add(SceneLightAim.AimAt(light, target));
         }
 
         var currentSettings = edit.Lighting.Snapshot.Settings;
-        if (currentSettings.EnvironmentStrength < 0.35f)
-            edit.Lighting.UpdateSettings(new SceneLightingSettings(0.45f, currentSettings.ExposureEv));
+        if (currentSettings.EnvironmentStrength < 0.20f)
+            edit.Lighting.UpdateSettings(new SceneLightingSettings(0.22f, currentSettings.ExposureEv));
 
         return n;
+    }
+
+    private readonly record struct IndoorInteriorAnalysis(
+        float EffectiveFloorY,
+        float EffectiveCeilingY,
+        bool HasFocus,
+        float FocusCenterX,
+        float FocusCenterZ,
+        float FocusLongSpan);
+
+    private readonly record struct RayVerticalHit(double Y, double Ny, bool TwoSided);
+
+    private static IReadOnlyList<Vector3>? CollectActorFocusPositions(
+        SceneProjectSession session,
+        IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
+        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId)
+    {
+        const float MaxFocusCoord = 1e6f;
+        var motions = session.CaptureAuthoredContent().Motions;
+        var motionByObjectId = new Dictionary<Guid, SceneActorMotion>(motions.Count);
+        foreach (var m in motions)
+            motionByObjectId.TryAdd(m.ObjectId, m);
+
+        List<Vector3>? characterPositions = null;
+        List<Vector3>? otherPositions = null;
+
+        foreach (var obj in session.Objects)
+        {
+            if (!purposesByObjectId.TryGetValue(obj.Id, out var purpose))
+                continue;
+            if (purpose.Role == ModelRole.Environment)
+                continue;
+
+            Vector3 restCenter = Vector3.Zero;
+            if (pmxByObjectId.TryGetValue(obj.Id, out var pmx) && pmx.Vertices.Count > 0)
+            {
+                double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+                double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+                bool anyV = false;
+                var verts = pmx.Vertices;
+                for (int v = 0; v < verts.Count; v++)
+                {
+                    Vector3 p = verts[v].Position;
+                    if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) continue;
+                    if (MathF.Abs(p.X) > MaxFocusCoord || MathF.Abs(p.Y) > MaxFocusCoord || MathF.Abs(p.Z) > MaxFocusCoord) continue;
+                    if (p.X < minX) minX = p.X;
+                    if (p.Y < minY) minY = p.Y;
+                    if (p.Z < minZ) minZ = p.Z;
+                    if (p.X > maxX) maxX = p.X;
+                    if (p.Y > maxY) maxY = p.Y;
+                    if (p.Z > maxZ) maxZ = p.Z;
+                    anyV = true;
+                }
+                if (anyV)
+                {
+                    restCenter = new Vector3(
+                        (float)(0.5 * (minX + maxX)),
+                        (float)(0.5 * (minY + maxY)),
+                        (float)(0.5 * (minZ + maxZ)));
+                }
+            }
+
+            Vector3 boneOffset = Vector3.Zero;
+            if (motionByObjectId.TryGetValue(obj.Id, out var actorMotion)
+                && actorMotion.Model.Bones.Count > 0
+                && actorMotion.Motion.BoneKeyframes.Count > 0)
+            {
+                boneOffset = ComputeFrame0RootOffset(actorMotion.Model.Bones, actorMotion.Motion);
+            }
+
+            Vector3 worldPos = restCenter + boneOffset;
+            if (obj.World != Matrix4x4.Identity)
+                worldPos = Vector3.Transform(worldPos, obj.World);
+
+            if (!float.IsFinite(worldPos.X) || !float.IsFinite(worldPos.Y) || !float.IsFinite(worldPos.Z)
+                || MathF.Abs(worldPos.X) > MaxFocusCoord
+                || MathF.Abs(worldPos.Y) > MaxFocusCoord
+                || MathF.Abs(worldPos.Z) > MaxFocusCoord)
+            {
+                continue;
+            }
+
+            if (purpose.Role == ModelRole.Character)
+                (characterPositions ??= []).Add(worldPos);
+            else
+                (otherPositions ??= []).Add(worldPos);
+        }
+
+        if (characterPositions is { Count: > 0 })
+            return characterPositions;
+        if (otherPositions is { Count: > 0 })
+            return otherPositions;
+        return null;
+    }
+
+    private static Vector3 ComputeFrame0RootOffset(IReadOnlyList<PmxBone> bones, VmdMotion motion)
+    {
+        int boneCount = bones.Count;
+        var subtreeSize = new int[boneCount];
+        for (int i = 0; i < boneCount; i++)
+        {
+            int cur = i;
+            int steps = 0;
+            while (cur >= 0 && cur < boneCount && steps < boneCount)
+            {
+                subtreeSize[cur]++;
+                int p = bones[cur].ParentIndex;
+                if (p == cur) break;
+                cur = p;
+                steps++;
+            }
+        }
+
+        int rootIdx = -1;
+        int bestRootSize = -1;
+        for (int i = 0; i < boneCount; i++)
+        {
+            if (bones[i].ParentIndex != -1 || (bones[i].Flags & PmxBoneFlags.Ik) != 0)
+                continue;
+            if (subtreeSize[i] > bestRootSize)
+            {
+                bestRootSize = subtreeSize[i];
+                rootIdx = i;
+            }
+        }
+        if (rootIdx < 0)
+            rootIdx = 0;
+
+        int centerIdx = -1;
+        int bestCenterSize = 2; // require at least 3 bones in subtree
+        for (int i = 0; i < boneCount; i++)
+        {
+            if (bones[i].ParentIndex != rootIdx || (bones[i].Flags & PmxBoneFlags.Ik) != 0)
+                continue;
+            if (subtreeSize[i] > bestCenterSize)
+            {
+                bestCenterSize = subtreeSize[i];
+                centerIdx = i;
+            }
+        }
+
+        var (rootTrans, rootRot) = SampleFrame0BoneTransform(motion, bones[rootIdx].Name);
+        if (centerIdx >= 0)
+        {
+            var (centerTrans, _) = SampleFrame0BoneTransform(motion, bones[centerIdx].Name);
+            Vector3 combined = rootTrans + Vector3.Transform(centerTrans, rootRot);
+            if (float.IsFinite(combined.X) && float.IsFinite(combined.Y) && float.IsFinite(combined.Z))
+                return combined;
+        }
+        return rootTrans;
+    }
+
+    private static (Vector3 Translation, Quaternion Rotation) SampleFrame0BoneTransform(VmdMotion motion, string boneName)
+    {
+        if (string.IsNullOrEmpty(boneName))
+            return (Vector3.Zero, Quaternion.Identity);
+
+        bool found = false;
+        uint bestFrame = uint.MaxValue;
+        Vector3 bestTrans = Vector3.Zero;
+        Quaternion bestRot = Quaternion.Identity;
+        var keyframes = motion.BoneKeyframes;
+        for (int i = 0; i < keyframes.Count; i++)
+        {
+            var kf = keyframes[i];
+            if (!string.Equals(kf.BoneName, boneName, StringComparison.Ordinal))
+                continue;
+            if (found && kf.Frame > bestFrame)
+                continue;
+            if (!float.IsFinite(kf.Translation.X) || !float.IsFinite(kf.Translation.Y) || !float.IsFinite(kf.Translation.Z))
+                continue;
+
+            bestFrame = kf.Frame;
+            bestTrans = kf.Translation;
+            float qLenSq = kf.Rotation.LengthSquared();
+            bestRot = float.IsFinite(kf.Rotation.X) && float.IsFinite(kf.Rotation.Y)
+                && float.IsFinite(kf.Rotation.Z) && float.IsFinite(kf.Rotation.W)
+                && float.IsFinite(qLenSq) && qLenSq > 1e-12f
+                ? Quaternion.Normalize(kf.Rotation)
+                : Quaternion.Identity;
+            found = true;
+        }
+        return (bestTrans, bestRot);
+    }
+
+    private static IndoorInteriorAnalysis AnalyzeIndoorInterior(
+        IEnumerable<EditableSceneObject> objects,
+        IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
+        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId,
+        Vector3 min,
+        Vector3 max,
+        bool alongX,
+        IReadOnlyList<Vector3>? focusPositions)
+    {
+        Vector3 size = max - min;
+        float roomMidX = 0.5f * (min.X + max.X);
+        float roomMidZ = 0.5f * (min.Z + max.Z);
+
+        bool hasFocus = false;
+        float focusCenterX = roomMidX;
+        float focusCenterZ = roomMidZ;
+        float focusLongSpan = 0f;
+
+        double sampleMinX = roomMidX - 0.25 * size.X;
+        double sampleMaxX = roomMidX + 0.25 * size.X;
+        double sampleMinZ = roomMidZ - 0.25 * size.Z;
+        double sampleMaxZ = roomMidZ + 0.25 * size.Z;
+
+        if (focusPositions is { Count: > 0 })
+        {
+            double sumX = 0, sumZ = 0;
+            double fMinX = double.PositiveInfinity, fMaxX = double.NegativeInfinity;
+            double fMinZ = double.PositiveInfinity, fMaxZ = double.NegativeInfinity;
+            int validCount = 0;
+            for (int i = 0; i < focusPositions.Count; i++)
+            {
+                Vector3 fp = focusPositions[i];
+                if (!float.IsFinite(fp.X) || !float.IsFinite(fp.Z)) continue;
+                if (fp.X < min.X || fp.X > max.X || fp.Z < min.Z || fp.Z > max.Z) continue;
+                sumX += fp.X;
+                sumZ += fp.Z;
+                if (fp.X < fMinX) fMinX = fp.X;
+                if (fp.X > fMaxX) fMaxX = fp.X;
+                if (fp.Z < fMinZ) fMinZ = fp.Z;
+                if (fp.Z > fMaxZ) fMaxZ = fp.Z;
+                validCount++;
+            }
+
+            if (validCount > 0)
+            {
+                hasFocus = true;
+                focusCenterX = (float)(sumX / validCount);
+                focusCenterZ = (float)(sumZ / validCount);
+                focusLongSpan = alongX ? (float)(fMaxX - fMinX) : (float)(fMaxZ - fMinZ);
+
+                double maxHalfX = size.X * 0.40;
+                double maxHalfZ = size.Z * 0.40;
+                double halfSpanX = Math.Clamp(Math.Max((fMaxX - fMinX) * 0.6, Math.Min(size.X * 0.25, 30.0)), Math.Min(2.0, maxHalfX), maxHalfX);
+                double halfSpanZ = Math.Clamp(Math.Max((fMaxZ - fMinZ) * 0.6, Math.Min(size.Z * 0.25, 30.0)), Math.Min(2.0, maxHalfZ), maxHalfZ);
+                double marginX = size.X * 0.05;
+                double marginZ = size.Z * 0.05;
+                sampleMinX = Math.Clamp(focusCenterX - halfSpanX, min.X + marginX, max.X - marginX);
+                sampleMaxX = Math.Clamp(focusCenterX + halfSpanX, min.X + marginX, max.X - marginX);
+                sampleMinZ = Math.Clamp(focusCenterZ - halfSpanZ, min.Z + marginZ, max.Z - marginZ);
+                sampleMaxZ = Math.Clamp(focusCenterZ + halfSpanZ, min.Z + marginZ, max.Z - marginZ);
+                if (sampleMaxX - sampleMinX < 1e-3)
+                {
+                    sampleMinX = roomMidX - 0.25 * size.X;
+                    sampleMaxX = roomMidX + 0.25 * size.X;
+                }
+                if (sampleMaxZ - sampleMinZ < 1e-3)
+                {
+                    sampleMinZ = roomMidZ - 0.25 * size.Z;
+                    sampleMaxZ = roomMidZ + 0.25 * size.Z;
+                }
+            }
+        }
+
+        const int GridN = 5;
+        const int CellCount = GridN * GridN;
+        double stepX = (sampleMaxX - sampleMinX) / GridN;
+        double stepZ = (sampleMaxZ - sampleMinZ) / GridN;
+        if (stepX <= 1e-6 || stepZ <= 1e-6)
+            return new IndoorInteriorAnalysis(min.Y, max.Y, hasFocus, focusCenterX, focusCenterZ, focusLongSpan);
+
+        Span<double> rayX = stackalloc double[GridN];
+        Span<double> rayZ = stackalloc double[GridN];
+        for (int i = 0; i < GridN; i++)
+        {
+            rayX[i] = sampleMinX + (i + 0.5) * stepX;
+            rayZ[i] = sampleMinZ + (i + 0.5) * stepZ;
+        }
+        double rayMinX = rayX[0];
+        double rayMaxX = rayX[GridN - 1];
+        double rayMinZ = rayZ[0];
+        double rayMaxZ = rayZ[GridN - 1];
+
+        var hitsPerRay = new List<RayVerticalHit>?[CellCount];
+
+        foreach (var obj in objects)
+        {
+            if (!purposesByObjectId.TryGetValue(obj.Id, out var purpose)) continue;
+            if (purpose.Role != ModelRole.Environment || purpose.EnvironmentIndoor != true) continue;
+            if (!pmxByObjectId.TryGetValue(obj.Id, out var pmx)) continue;
+            if (pmx.Faces.Count == 0 || pmx.Vertices.Count == 0) continue;
+
+            Matrix4x4 world = obj.World;
+            bool hasWorld = world != Matrix4x4.Identity;
+            var vertices = pmx.Vertices;
+            int vertexCount = vertices.Count;
+            var faces = pmx.Faces;
+
+            int matIdx = 0;
+            int matFaceEnd = 0;
+            bool matTwoSided = false;
+
+            for (int f = 0; f < faces.Count; f++)
+            {
+                while (f >= matFaceEnd && matIdx < pmx.Materials.Count)
+                {
+                    var mat = pmx.Materials[matIdx++];
+                    matFaceEnd += Math.Max(0, mat.FaceVertexCount / 3);
+                    matTwoSided = (mat.DrawMode & PmxDrawModeFlags.BothFaces) != 0;
+                }
+                bool twoSided = f < matFaceEnd && matTwoSided;
+
+                var face = faces[f];
+                if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
+                    continue;
+                Vector3 a = vertices[face.A].Position;
+                Vector3 b = vertices[face.B].Position;
+                Vector3 c = vertices[face.C].Position;
+                if (!float.IsFinite(a.X) || !float.IsFinite(a.Y) || !float.IsFinite(a.Z)
+                    || !float.IsFinite(b.X) || !float.IsFinite(b.Y) || !float.IsFinite(b.Z)
+                    || !float.IsFinite(c.X) || !float.IsFinite(c.Y) || !float.IsFinite(c.Z))
+                {
+                    continue;
+                }
+
+                if (hasWorld)
+                {
+                    a = Vector3.Transform(a, world);
+                    b = Vector3.Transform(b, world);
+                    c = Vector3.Transform(c, world);
+                    if (!float.IsFinite(a.X) || !float.IsFinite(a.Y) || !float.IsFinite(a.Z)
+                        || !float.IsFinite(b.X) || !float.IsFinite(b.Y) || !float.IsFinite(b.Z)
+                        || !float.IsFinite(c.X) || !float.IsFinite(c.Y) || !float.IsFinite(c.Z))
+                    {
+                        continue;
+                    }
+                }
+
+                double triMinX = Math.Min(a.X, Math.Min(b.X, c.X));
+                double triMaxX = Math.Max(a.X, Math.Max(b.X, c.X));
+                if (triMaxX < rayMinX || triMinX > rayMaxX) continue;
+                double triMinZ = Math.Min(a.Z, Math.Min(b.Z, c.Z));
+                double triMaxZ = Math.Max(a.Z, Math.Max(b.Z, c.Z));
+                if (triMaxZ < rayMinZ || triMinZ > rayMaxZ) continue;
+
+                double dGx0 = Math.Ceiling((triMinX - rayMinX) / stepX - 1e-6);
+                double dGx1 = Math.Floor((triMaxX - rayMinX) / stepX + 1e-6);
+                double dGz0 = Math.Ceiling((triMinZ - rayMinZ) / stepZ - 1e-6);
+                double dGz1 = Math.Floor((triMaxZ - rayMinZ) / stepZ + 1e-6);
+                if (dGx0 > GridN - 1 || dGx1 < 0 || dGx0 > dGx1
+                    || dGz0 > GridN - 1 || dGz1 < 0 || dGz0 > dGz1)
+                {
+                    continue;
+                }
+
+                double e1x = (double)b.X - a.X, e1y = (double)b.Y - a.Y, e1z = (double)b.Z - a.Z;
+                double e2x = (double)c.X - a.X, e2y = (double)c.Y - a.Y, e2z = (double)c.Z - a.Z;
+                double nx = e1y * e2z - e1z * e2y;
+                double nyRaw = e1z * e2x - e1x * e2z;
+                double nz = e1x * e2y - e1y * e2x;
+                double lenSq = nx * nx + nyRaw * nyRaw + nz * nz;
+                if (!double.IsFinite(lenSq) || lenSq <= 1e-12)
+                    continue;
+                double ny = nyRaw / Math.Sqrt(lenSq);
+                if (Math.Abs(ny) <= 0.25)
+                    continue;
+
+                double det = -nyRaw;
+                if (Math.Abs(det) <= 1e-12)
+                    continue;
+                double invDet = 1.0 / det;
+
+                int gx0 = (int)Math.Max(0.0, dGx0);
+                int gx1 = (int)Math.Min(GridN - 1.0, dGx1);
+                int gz0 = (int)Math.Max(0.0, dGz0);
+                int gz1 = (int)Math.Min(GridN - 1.0, dGz1);
+
+                for (int gz = gz0; gz <= gz1; gz++)
+                {
+                    double dz = rayZ[gz] - a.Z;
+                    int rowBase = gz * GridN;
+                    for (int gx = gx0; gx <= gx1; gx++)
+                    {
+                        double dx = rayX[gx] - a.X;
+                        double u = (dx * e2z - e2x * dz) * invDet;
+                        if (u < -1e-5 || u > 1.0 + 1e-5) continue;
+                        double v = (e1x * dz - dx * e1z) * invDet;
+                        if (v < -1e-5 || u + v > 1.0 + 1e-5) continue;
+
+                        double hitY = a.Y + u * e1y + v * e2y;
+                        if (!double.IsFinite(hitY) || hitY < min.Y - 1.0 || hitY > max.Y + 1.0)
+                            continue;
+
+                        int cell = rowBase + gx;
+                        var list = hitsPerRay[cell];
+                        if (list is null)
+                            hitsPerRay[cell] = list = new List<RayVerticalHit>(8);
+                        list.Add(new RayVerticalHit(hitY, ny, twoSided));
+                    }
+                }
+            }
+        }
+
+        double floorBandMax = min.Y + Math.Max(8.0, size.Y * 0.25);
+        var floorSamples = new List<double>(CellCount);
+        var ceilingSamples = new List<double>(CellCount);
+
+        for (int cell = 0; cell < CellCount; cell++)
+        {
+            var hits = hitsPerRay[cell];
+            if (hits is null || hits.Count == 0)
+                continue;
+
+            // Find lowest floor hit near bottom region (preferring upward-facing/two-sided hits),
+            // then take the highest hit within a thin floor slab (+3 units) to clear undersides (e.g. -1.4 -> 0.02).
+            double lowestUpwardFloor = double.PositiveInfinity;
+            double lowestAnyFloor = double.PositiveInfinity;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                var h = hits[i];
+                if (h.Y > floorBandMax) continue;
+                if (h.Y < lowestAnyFloor) lowestAnyFloor = h.Y;
+                if ((h.Ny > 0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25)) && h.Y < lowestUpwardFloor)
+                    lowestUpwardFloor = h.Y;
+            }
+
+            double baseFloor = double.IsFinite(lowestUpwardFloor) ? lowestUpwardFloor : lowestAnyFloor;
+            double rayFloorY = min.Y;
+            if (double.IsFinite(baseFloor))
+            {
+                double slabTop = Math.Min(floorBandMax, baseFloor + 3.0);
+                double topOfFloor = baseFloor;
+                for (int i = 0; i < hits.Count; i++)
+                {
+                    var h = hits[i];
+                    if (h.Y >= baseFloor && h.Y <= slabTop && h.Y > topOfFloor)
+                        topOfFloor = h.Y;
+                }
+                rayFloorY = topOfFloor;
+                floorSamples.Add(rayFloorY);
+            }
+
+            // Cast upward strictly above head height (floorY + 12) to find the LOWEST inner ceiling hit,
+            // ignoring outer roof shells / spires / domes above the inner ceiling.
+            double minCeilingY = rayFloorY + 12.0;
+            double lowestDownwardCeiling = double.PositiveInfinity;
+            double lowestAnyCeiling = double.PositiveInfinity;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                var h = hits[i];
+                if (h.Y < minCeilingY) continue;
+                if (h.Y < lowestAnyCeiling) lowestAnyCeiling = h.Y;
+                if ((h.Ny < -0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25)) && h.Y < lowestDownwardCeiling)
+                    lowestDownwardCeiling = h.Y;
+            }
+
+            double ceilingHit = double.IsFinite(lowestDownwardCeiling) ? lowestDownwardCeiling : lowestAnyCeiling;
+            if (double.IsFinite(ceilingHit))
+                ceilingSamples.Add(ceilingHit);
+        }
+
+        float effectiveFloorY = floorSamples.Count > 0 ? ComputeMedian(floorSamples) : min.Y;
+        float effectiveCeilingY = ceilingSamples.Count > 0 ? ComputeMedian(ceilingSamples) : max.Y;
+
+        if (!float.IsFinite(effectiveFloorY) || !float.IsFinite(effectiveCeilingY)
+            || effectiveCeilingY <= effectiveFloorY + 1f)
+        {
+            effectiveFloorY = min.Y;
+            effectiveCeilingY = max.Y;
+        }
+        else
+        {
+            float floorMax = MathF.Max(min.Y, max.Y - 1f);
+            effectiveFloorY = Math.Clamp(effectiveFloorY, min.Y, floorMax);
+            float ceilMin = MathF.Min(max.Y, effectiveFloorY + 1f);
+            effectiveCeilingY = Math.Clamp(effectiveCeilingY, ceilMin, max.Y);
+        }
+
+        return new IndoorInteriorAnalysis(effectiveFloorY, effectiveCeilingY, hasFocus, focusCenterX, focusCenterZ, focusLongSpan);
+    }
+
+    private static float ComputeMedian(List<double> values)
+    {
+        values.Sort();
+        int mid = values.Count / 2;
+        double median = (values.Count & 1) == 1
+            ? values[mid]
+            : 0.5 * (values[mid - 1] + values[mid]);
+        return (float)median;
     }
 
     private static bool TryComputeIndoorRoomBounds(

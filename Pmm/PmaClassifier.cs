@@ -459,9 +459,24 @@ static class PmaClassifier
         }
 
         // ------------------------------------------------------------------
-        // Signal 2: Rest-Pose 3D Geometry & AABB Structure
+        // Signal 2: Frame-0 (Pre-Morph) 3D Geometry & AABB Structure
         // ------------------------------------------------------------------
-        var geometry = ComputeGeometryBounds(pmx.Vertices);
+        var restGeometry = ComputeGeometryBounds(pmx.Vertices);
+        Vector3[]? deformedPositions = EvaluateFrame0MorphPositions(model, pmx);
+        var geometry = deformedPositions is not null
+            ? ComputeGeometryBounds(deformedPositions)
+            : restGeometry;
+        if (!geometry.HasFiniteVertices && deformedPositions is not null)
+        {
+            deformedPositions = null;
+            geometry = restGeometry;
+        }
+
+        bool frame0MorphShrunk = deformedPositions is not null
+            && restGeometry.HasFiniteVertices
+            && geometry.HasFiniteVertices
+            && geometry.MaxExtent <= 0.85f * restGeometry.MaxExtent;
+
         if (geometry.HasFiniteVertices && !skeleton.HasStrongHumanoidSkeleton)
         {
             bool envGeometryMatched = false;
@@ -531,6 +546,16 @@ static class PmaClassifier
                     "prop",
                     3.5,
                     FormattableString.Invariant($"compact rest-pose extent {geometry.MaxExtent:F2} ({pmx.Bones.Count} bones)")));
+            }
+            else if (frame0MorphShrunk && !skeletallyPlausibleHumanoid && geometry.MaxExtent > 0.001f && geometry.MaxExtent < 24.0f && pmx.Bones.Count <= 25)
+            {
+                propScore += 3.0;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "pre-morph-scaled-prop",
+                    "prop",
+                    3.0,
+                    FormattableString.Invariant($"frame-0 morph-scaled extent {restGeometry.MaxExtent:F1} -> {geometry.MaxExtent:F1} ({pmx.Bones.Count} bones)")));
             }
             else if (!skeletallyPlausibleHumanoid && geometry.MaxExtent >= 10.0f && geometry.MaxExtent < 35.0f && !geometry.EnclosesOrigin && pmx.Bones.Count <= 15)
             {
@@ -692,7 +717,7 @@ static class PmaClassifier
             }
             else if (geometry.HasFiniteVertices)
             {
-                environmentIndoor = ClassifyEnvironmentIndoor(pmx, geometry, signals);
+                environmentIndoor = ClassifyEnvironmentIndoor(pmx, deformedPositions, geometry, signals);
             }
         }
 
@@ -1508,6 +1533,442 @@ static class PmaClassifier
 
     private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
+    private static bool IsFinite(Quaternion q) => float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W);
+
+    private static bool IsFinite(Matrix4x4 m) =>
+        float.IsFinite(m.M11) && float.IsFinite(m.M12) && float.IsFinite(m.M13) && float.IsFinite(m.M14)
+        && float.IsFinite(m.M21) && float.IsFinite(m.M22) && float.IsFinite(m.M23) && float.IsFinite(m.M24)
+        && float.IsFinite(m.M31) && float.IsFinite(m.M32) && float.IsFinite(m.M33) && float.IsFinite(m.M34)
+        && float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43) && float.IsFinite(m.M44);
+
+    private static Quaternion WeightMorphRotation(Quaternion raw, float weight)
+    {
+        float half = MathF.Acos(Math.Clamp(raw.W, -1f, 1f));
+        if (raw.W < 0f) half -= 3.14f;
+        float axisLength = MathF.Sqrt(raw.X * raw.X + raw.Y * raw.Y + raw.Z * raw.Z);
+        if (half == 0f || axisLength < 1.1920929e-7f) return Quaternion.Identity;
+        float angle = half * weight;
+        if (!float.IsFinite(angle)) return Quaternion.Identity;
+        float scale = MathF.Sin(angle) / axisLength;
+        return new Quaternion(raw.X * scale, raw.Y * scale, raw.Z * scale, MathF.Cos(angle));
+    }
+
+    private static int SelectFlipSlot(float weight, int optionCount)
+    {
+        if (optionCount <= 0 || !(weight > 0f)) return -1;
+        float scaled = (optionCount + 1f) * weight;
+        if (!float.IsFinite(scaled) || scaled >= optionCount) return optionCount - 1;
+        int rawIndex = (int)MathF.Floor(scaled) - 1;
+        return rawIndex <= 0 ? 0 : rawIndex;
+    }
+
+    private static Vector3[]? EvaluateFrame0MorphPositions(PmmModel model, PmxModel pmx)
+    {
+        int vertexCount = pmx.Vertices.Count;
+        int morphCount = pmx.Morphs.Count;
+        int trackCount = Math.Min(model.InitialMorphKeyframes.Count, model.MorphNames.Count);
+        if (vertexCount == 0 || morphCount == 0 || trackCount == 0)
+            return null;
+
+        // Fast path: skip all allocations when no frame-0 morph has a non-zero finite weight.
+        bool anyNonZero = false;
+        for (int t = 0; t < trackCount; t++)
+        {
+            float w = model.InitialMorphKeyframes[t].Weight;
+            if (w != 0f && float.IsFinite(w))
+            {
+                anyNonZero = true;
+                break;
+            }
+        }
+        if (!anyNonZero)
+            return null;
+
+        var morphNameToIndex = new Dictionary<string, int>(morphCount, StringComparer.Ordinal);
+        for (int i = 0; i < morphCount; i++)
+            morphNameToIndex.TryAdd(pmx.Morphs[i].Name, i);
+
+        Dictionary<int, double>? rootWeights = null;
+        for (int t = 0; t < trackCount; t++)
+        {
+            float w = model.InitialMorphKeyframes[t].Weight;
+            if (w == 0f || !float.IsFinite(w))
+                continue;
+
+            var pmmMorphName = model.MorphNames[t];
+            var candidates = PmmNameResolver.DecodeCandidates(pmmMorphName);
+            int matchedIdx = -1;
+            bool ambiguous = false;
+            foreach (var cand in candidates)
+            {
+                if (!morphNameToIndex.TryGetValue(cand.Value, out int idx))
+                    continue;
+                if (matchedIdx < 0)
+                {
+                    matchedIdx = idx;
+                }
+                else if (matchedIdx != idx)
+                {
+                    ambiguous = true;
+                    break;
+                }
+            }
+
+            if (ambiguous)
+                continue;
+            if (matchedIdx < 0 && !string.IsNullOrEmpty(pmmMorphName.Value)
+                && morphNameToIndex.TryGetValue(pmmMorphName.Value, out int fallbackIdx))
+            {
+                matchedIdx = fallbackIdx;
+            }
+
+            if (matchedIdx >= 0)
+            {
+                rootWeights ??= new Dictionary<int, double>();
+                rootWeights.TryGetValue(matchedIdx, out double existing);
+                double combined = existing + w;
+                if (double.IsFinite(combined))
+                    rootWeights[matchedIdx] = combined;
+            }
+        }
+
+        if (rootWeights is null || rootWeights.Count == 0)
+            return null;
+
+        // O(V + E) reachable subgraph discovery & Kahn topological weight accumulation.
+        // Handles arbitrary diamond DAGs in linear time and skips cycles cleanly.
+        var reachable = new HashSet<int>();
+        var bfs = new Queue<int>();
+        foreach (int rootIdx in rootWeights.Keys)
+        {
+            if ((uint)rootIdx < (uint)morphCount && reachable.Add(rootIdx))
+                bfs.Enqueue(rootIdx);
+        }
+
+        while (bfs.Count > 0)
+        {
+            int u = bfs.Dequeue();
+            var morph = pmx.Morphs[u];
+            if (morph.Type == PmxMorphType.Group)
+            {
+                foreach (var offset in morph.GroupOffsets)
+                {
+                    int v = offset.MorphIndex;
+                    if ((uint)v < (uint)morphCount && v != u && float.IsFinite(offset.Weight) && offset.Weight != 0f)
+                    {
+                        if (reachable.Add(v))
+                            bfs.Enqueue(v);
+                    }
+                }
+            }
+            else if (morph.Type == PmxMorphType.Flip)
+            {
+                foreach (var offset in morph.FlipOffsets)
+                {
+                    int v = offset.MorphIndex;
+                    if ((uint)v < (uint)morphCount && v != u && float.IsFinite(offset.Weight) && offset.Weight != 0f)
+                    {
+                        if (reachable.Add(v))
+                            bfs.Enqueue(v);
+                    }
+                }
+            }
+        }
+
+        var inDegree = new Dictionary<int, int>(reachable.Count);
+        foreach (int u in reachable)
+            inDegree[u] = 0;
+
+        foreach (int u in reachable)
+        {
+            var morph = pmx.Morphs[u];
+            if (morph.Type == PmxMorphType.Group)
+            {
+                foreach (var offset in morph.GroupOffsets)
+                {
+                    int v = offset.MorphIndex;
+                    if ((uint)v < (uint)morphCount && v != u && float.IsFinite(offset.Weight) && offset.Weight != 0f && reachable.Contains(v))
+                        inDegree[v]++;
+                }
+            }
+            else if (morph.Type == PmxMorphType.Flip)
+            {
+                foreach (var offset in morph.FlipOffsets)
+                {
+                    int v = offset.MorphIndex;
+                    if ((uint)v < (uint)morphCount && v != u && float.IsFinite(offset.Weight) && offset.Weight != 0f && reachable.Contains(v))
+                        inDegree[v]++;
+                }
+            }
+        }
+
+        var effectiveWeights = new Dictionary<int, double>(reachable.Count);
+        var ready = new Queue<int>();
+        foreach (int u in reachable)
+        {
+            if (rootWeights.TryGetValue(u, out double rw))
+                effectiveWeights[u] = rw;
+            if (inDegree[u] == 0)
+                ready.Enqueue(u);
+        }
+
+        while (ready.Count > 0)
+        {
+            int u = ready.Dequeue();
+            effectiveWeights.TryGetValue(u, out double w);
+            var morph = pmx.Morphs[u];
+            if (morph.Type == PmxMorphType.Group)
+            {
+                foreach (var offset in morph.GroupOffsets)
+                {
+                    int v = offset.MorphIndex;
+                    if ((uint)v >= (uint)morphCount || v == u || !float.IsFinite(offset.Weight) || offset.Weight == 0f || !reachable.Contains(v))
+                        continue;
+                    if (w != 0.0 && double.IsFinite(w))
+                    {
+                        double contrib = w * offset.Weight;
+                        if (double.IsFinite(contrib))
+                        {
+                            effectiveWeights.TryGetValue(v, out double cur);
+                            double next = cur + contrib;
+                            if (double.IsFinite(next))
+                                effectiveWeights[v] = next;
+                        }
+                    }
+                    if (--inDegree[v] == 0)
+                        ready.Enqueue(v);
+                }
+            }
+            else if (morph.Type == PmxMorphType.Flip)
+            {
+                int chosenSlot = (w > 0.0 && double.IsFinite(w))
+                    ? SelectFlipSlot((float)w, morph.FlipOffsets.Count)
+                    : -1;
+                for (int s = 0; s < morph.FlipOffsets.Count; s++)
+                {
+                    var offset = morph.FlipOffsets[s];
+                    int v = offset.MorphIndex;
+                    if ((uint)v >= (uint)morphCount || v == u || !float.IsFinite(offset.Weight) || offset.Weight == 0f || !reachable.Contains(v))
+                        continue;
+                    if (s == chosenSlot)
+                    {
+                        effectiveWeights.TryGetValue(v, out double cur);
+                        double next = cur + offset.Weight;
+                        if (double.IsFinite(next))
+                            effectiveWeights[v] = next;
+                    }
+                    if (--inDegree[v] == 0)
+                        ready.Enqueue(v);
+                }
+            }
+        }
+
+        bool hasPositionMorph = false;
+        bool hasBoneMorph = false;
+        foreach (var (mIdx, w) in effectiveWeights)
+        {
+            if (w == 0.0 || !double.IsFinite(w))
+                continue;
+            var morph = pmx.Morphs[mIdx];
+            if (morph.Type == PmxMorphType.Position && morph.PositionOffsets.Count > 0)
+                hasPositionMorph = true;
+            else if (morph.Type == PmxMorphType.Bone && morph.BoneOffsets.Count > 0)
+                hasBoneMorph = true;
+        }
+
+        if (!hasPositionMorph && !hasBoneMorph)
+            return null;
+
+        var positions = new Vector3[vertexCount];
+        for (int i = 0; i < vertexCount; i++)
+            positions[i] = pmx.Vertices[i].Position;
+
+        if (hasPositionMorph)
+        {
+            for (int m = 0; m < morphCount; m++)
+            {
+                if (!effectiveWeights.TryGetValue(m, out double w) || w == 0.0 || !double.IsFinite(w))
+                    continue;
+                var morph = pmx.Morphs[m];
+                if (morph.Type != PmxMorphType.Position || morph.PositionOffsets.Count == 0)
+                    continue;
+                foreach (var offset in morph.PositionOffsets)
+                {
+                    int vi = offset.VertexIndex;
+                    if ((uint)vi >= (uint)vertexCount || !IsFinite(offset.Position))
+                        continue;
+                    Vector3 cur = positions[vi];
+                    if (!IsFinite(cur))
+                        continue;
+                    double nx = cur.X + (double)offset.Position.X * w;
+                    double ny = cur.Y + (double)offset.Position.Y * w;
+                    double nz = cur.Z + (double)offset.Position.Z * w;
+                    float fx = (float)nx, fy = (float)ny, fz = (float)nz;
+                    if (float.IsFinite(fx) && float.IsFinite(fy) && float.IsFinite(fz))
+                        positions[vi] = new Vector3(fx, fy, fz);
+                }
+            }
+        }
+
+        if (hasBoneMorph && pmx.Bones.Count > 0)
+        {
+            int boneCount = pmx.Bones.Count;
+            var boneTrans = new Vector3[boneCount];
+            var boneRot = new Quaternion[boneCount];
+            Array.Fill(boneRot, Quaternion.Identity);
+            bool anyBoneOffset = false;
+
+            for (int m = 0; m < morphCount; m++)
+            {
+                if (!effectiveWeights.TryGetValue(m, out double w) || w == 0.0 || !double.IsFinite(w))
+                    continue;
+                var morph = pmx.Morphs[m];
+                if (morph.Type != PmxMorphType.Bone || morph.BoneOffsets.Count == 0)
+                    continue;
+                float wf = (float)w;
+                if (!float.IsFinite(wf) || wf == 0f)
+                    continue;
+
+                foreach (var bo in morph.BoneOffsets)
+                {
+                    int bi = bo.BoneIndex;
+                    if ((uint)bi >= (uint)boneCount)
+                        continue;
+                    if (IsFinite(bo.Position) && bo.Position != Vector3.Zero)
+                    {
+                        double dx = boneTrans[bi].X + (double)bo.Position.X * w;
+                        double dy = boneTrans[bi].Y + (double)bo.Position.Y * w;
+                        double dz = boneTrans[bi].Z + (double)bo.Position.Z * w;
+                        float fx = (float)dx, fy = (float)dy, fz = (float)dz;
+                        if (float.IsFinite(fx) && float.IsFinite(fy) && float.IsFinite(fz))
+                        {
+                            boneTrans[bi] = new Vector3(fx, fy, fz);
+                            anyBoneOffset = true;
+                        }
+                    }
+                    if (IsFinite(bo.Rotation))
+                    {
+                        Quaternion q = WeightMorphRotation(bo.Rotation, wf);
+                        if (IsFinite(q) && q != Quaternion.Identity)
+                        {
+                            Quaternion combined = q * boneRot[bi];
+                            float lenSq = combined.LengthSquared();
+                            if (float.IsFinite(lenSq) && lenSq > 1e-12f)
+                            {
+                                boneRot[bi] = Quaternion.Normalize(combined);
+                                anyBoneOffset = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (anyBoneOffset)
+            {
+                var world = new Matrix4x4[boneCount];
+                var skin = new Matrix4x4[boneCount];
+                var state = new byte[boneCount]; // 0 = unvisited, 1 = visiting, 2 = done
+                var chain = new List<int>();
+
+                for (int i = 0; i < boneCount; i++)
+                {
+                    if (state[i] == 2) continue;
+                    chain.Clear();
+                    int cur = i;
+                    bool broken = false;
+                    while (cur >= 0 && cur < boneCount)
+                    {
+                        if (state[cur] == 2) break;
+                        if (state[cur] == 1) { broken = true; break; }
+                        state[cur] = 1;
+                        chain.Add(cur);
+                        int parent = pmx.Bones[cur].ParentIndex;
+                        if (parent == -1) break;
+                        if (parent < -1 || parent >= boneCount || parent == cur) { broken = true; break; }
+                        cur = parent;
+                    }
+
+                    for (int k = chain.Count - 1; k >= 0; k--)
+                    {
+                        int b = chain[k];
+                        var bone = pmx.Bones[b];
+                        int p = bone.ParentIndex;
+                        Vector3 restPos = bone.Position;
+                        if (broken || !IsFinite(restPos))
+                        {
+                            world[b] = Matrix4x4.Identity;
+                            skin[b] = Matrix4x4.Identity;
+                            state[b] = 2;
+                            continue;
+                        }
+
+                        Vector3 localRest = p >= 0 && p < boneCount && IsFinite(pmx.Bones[p].Position)
+                            ? restPos - pmx.Bones[p].Position
+                            : restPos;
+                        Matrix4x4 parentWorld = p >= 0 && p < boneCount ? world[p] : Matrix4x4.Identity;
+                        Matrix4x4 local = Matrix4x4.CreateFromQuaternion(boneRot[b])
+                            * Matrix4x4.CreateTranslation(localRest + boneTrans[b]);
+                        Matrix4x4 wMat = local * parentWorld;
+                        Matrix4x4 sMat = Matrix4x4.CreateTranslation(-restPos) * wMat;
+                        if (!IsFinite(wMat) || !IsFinite(sMat))
+                        {
+                            world[b] = Matrix4x4.Identity;
+                            skin[b] = Matrix4x4.Identity;
+                        }
+                        else
+                        {
+                            world[b] = wMat;
+                            skin[b] = sMat;
+                        }
+                        state[b] = 2;
+                    }
+                }
+
+                for (int v = 0; v < vertexCount; v++)
+                {
+                    Vector3 p = positions[v];
+                    if (!IsFinite(p)) continue;
+                    var vtx = pmx.Vertices[v];
+                    var indices = vtx.BoneIndices;
+                    var weights = vtx.BoneWeights;
+                    int influenceCount = vtx.WeightType switch
+                    {
+                        PmxVertexWeightType.Bdef1 => 1,
+                        PmxVertexWeightType.Bdef2 or PmxVertexWeightType.Sdef => 2,
+                        _ => 4
+                    };
+                    influenceCount = Math.Min(influenceCount, Math.Min(indices.Count, weights.Count));
+
+                    double sx = 0, sy = 0, sz = 0, totalW = 0;
+                    for (int k = 0; k < influenceCount; k++)
+                    {
+                        int bi = indices[k];
+                        float bw = weights[k];
+                        if ((uint)bi >= (uint)boneCount || !float.IsFinite(bw) || bw == 0f)
+                            continue;
+                        Vector3 tp = Vector3.Transform(p, skin[bi]);
+                        if (!IsFinite(tp)) continue;
+                        sx += (double)tp.X * bw;
+                        sy += (double)tp.Y * bw;
+                        sz += (double)tp.Z * bw;
+                        totalW += bw;
+                    }
+
+                    if (totalW > 1e-6 && double.IsFinite(sx) && double.IsFinite(sy) && double.IsFinite(sz))
+                    {
+                        float fx = (float)(sx / totalW);
+                        float fy = (float)(sy / totalW);
+                        float fz = (float)(sz / totalW);
+                        if (float.IsFinite(fx) && float.IsFinite(fy) && float.IsFinite(fz))
+                            positions[v] = new Vector3(fx, fy, fz);
+                    }
+                }
+            }
+        }
+
+        return positions;
+    }
+
     private static GeometryBounds ComputeGeometryBounds(IReadOnlyList<PmxVertex> vertices)
     {
         var min = new Vector3(float.PositiveInfinity);
@@ -1522,6 +1983,28 @@ static class PmaClassifier
             count++;
         }
 
+        return FinalizeGeometryBounds(min, max, count);
+    }
+
+    private static GeometryBounds ComputeGeometryBounds(Vector3[] positions)
+    {
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        int count = 0;
+        for (int i = 0; i < positions.Length; i++)
+        {
+            var p = positions[i];
+            if (!IsFinite(p)) continue;
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+            count++;
+        }
+
+        return FinalizeGeometryBounds(min, max, count);
+    }
+
+    private static GeometryBounds FinalizeGeometryBounds(Vector3 min, Vector3 max, int count)
+    {
         if (count == 0)
             return default;
 
@@ -1541,8 +2024,11 @@ static class PmaClassifier
         return new GeometryBounds(true, count, min, max, width, height, depth, horizontalSpan, maxExtent, enclosesOrigin);
     }
 
-    private static bool? ClassifyEnvironmentIndoor(PmxModel pmx, GeometryBounds bounds, List<PmaClassifySignal> signals)
+    private static bool? ClassifyEnvironmentIndoor(PmxModel pmx, Vector3[]? deformedPositions, GeometryBounds bounds, List<PmaClassifySignal> signals)
     {
+        int vertexCount = deformedPositions?.Length ?? pmx.Vertices.Count;
+        Vector3 GetPosition(int idx) => deformedPositions is not null ? deformedPositions[idx] : pmx.Vertices[idx].Position;
+
         // 1. Huge spherical / hemispherical skydome shell check.
         if (bounds.MaxExtent >= 250f && MathF.Min(bounds.Width, bounds.Depth) >= 0.70f * bounds.HorizontalSpan
             && bounds.Height >= 0.35f * bounds.HorizontalSpan)
@@ -1563,9 +2049,9 @@ static class PmaClassifier
 
             int sphereShellCount = 0;
             int hemiShellCount = 0;
-            foreach (var v in pmx.Vertices)
+            for (int i = 0; i < vertexCount; i++)
             {
-                var p = v.Position;
+                var p = GetPosition(i);
                 if (!IsFinite(p)) continue;
 
                 float dSphere = Vector3.Distance(p, center);
@@ -1605,139 +2091,218 @@ static class PmaClassifier
             return false;
         }
 
-        // 3. Conservative indoor overhead ceiling + perimeter walls enclosure check.
-        if (bounds.Height >= 18f && bounds.MaxExtent < 250f && bounds.EnclosesOrigin
-            && bounds.Width > 1e-3f && bounds.Depth > 1e-3f && pmx.Faces.Count > 0)
+        // 3. General geometric vertical raycast & enclosure check (works for both compact rooms and large halls).
+        if (bounds.Height >= 15f && (bounds.EnclosesOrigin || bounds.HorizontalSpan >= 20f)
+            && bounds.Width > 1e-3f && bounds.Depth > 1e-3f && bounds.MaxExtent <= 1e6f && pmx.Faces.Count > 0)
         {
-            float midX = 0.5f * (bounds.Min.X + bounds.Max.X);
-            float midZ = 0.5f * (bounds.Min.Z + bounds.Max.Z);
-            float playHalfW = 0.30f * bounds.Width;
-            float playHalfD = 0.30f * bounds.Depth;
-            float playMinX = midX - playHalfW;
-            float playMaxX = midX + playHalfW;
-            float playMinZ = midZ - playHalfD;
-            float playMaxZ = midZ + playHalfD;
-            float cellW = (playMaxX - playMinX) * 0.25f;
-            float cellD = (playMaxZ - playMinZ) * 0.25f;
-            float ceilingY = bounds.Min.Y + MathF.Max(15f, 0.60f * bounds.Height);
-            float wallVertMinY = bounds.Min.Y + 0.15f * bounds.Height;
-            float wallVertMaxY = bounds.Max.Y - 0.10f * bounds.Height;
-            float wallFaceMinY = bounds.Min.Y + 0.10f * bounds.Height;
+            double midX = 0.5 * ((double)bounds.Min.X + bounds.Max.X);
+            double midZ = 0.5 * ((double)bounds.Min.Z + bounds.Max.Z);
+            double playHalfW = 0.30 * bounds.Width;
+            double playHalfD = 0.30 * bounds.Depth;
+            double playMinX = midX - playHalfW;
+            double playMaxX = midX + playHalfW;
+            double playMinZ = midZ - playHalfD;
+            double playMaxZ = midZ + playHalfD;
 
-            int coveredMask = 0; // 16 bits for 4x4 grid
-            int wallSidesMask = 0; // bit 0: -X, bit 1: +X, bit 2: -Z, bit 3: +Z
-
-            // Check mid-height perimeter wall vertices.
-            foreach (var v in pmx.Vertices)
+            const int GridN = 5;
+            const int CellCount = GridN * GridN;
+            double stepX = (playMaxX - playMinX) / GridN;
+            double stepZ = (playMaxZ - playMinZ) / GridN;
+            if (stepX > 1e-6 && stepZ > 1e-6)
             {
-                var p = v.Position;
-                if (!IsFinite(p)) continue;
-                if (p.Y >= wallVertMinY && p.Y <= wallVertMaxY)
+                Span<double> rayX = stackalloc double[GridN];
+                Span<double> rayZ = stackalloc double[GridN];
+                for (int i = 0; i < GridN; i++)
                 {
-                    if (p.X <= playMinX) wallSidesMask |= 1;
-                    if (p.X >= playMaxX) wallSidesMask |= 2;
-                    if (p.Z <= playMinZ) wallSidesMask |= 4;
-                    if (p.Z >= playMaxZ) wallSidesMask |= 8;
-                    if (wallSidesMask == 0xF) break;
+                    rayX[i] = playMinX + (i + 0.5) * stepX;
+                    rayZ[i] = playMinZ + (i + 0.5) * stepZ;
                 }
-            }
+                double rayMinX = rayX[0];
+                double rayMaxX = rayX[GridN - 1];
+                double rayMinZ = rayZ[0];
+                double rayMaxZ = rayZ[GridN - 1];
 
-            var vertices = pmx.Vertices;
-            int vertexCount = vertices.Count;
-            foreach (var face in pmx.Faces)
-            {
-                if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
-                    continue;
-                Vector3 a = vertices[face.A].Position;
-                Vector3 b = vertices[face.B].Position;
-                Vector3 c = vertices[face.C].Position;
-                if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c))
-                    continue;
+                double floorBandMaxY = bounds.Min.Y + Math.Max(8.0, 0.25 * bounds.Height);
+                double wallVertMinY = bounds.Min.Y + Math.Min(0.15 * bounds.Height, 8.0);
+                double wallVertMaxY = bounds.Max.Y - Math.Min(0.10 * bounds.Height, 8.0);
+                double wallFaceMinY = bounds.Min.Y + Math.Min(0.10 * bounds.Height, 6.0);
 
-                Vector3 cross = Vector3.Cross(b - a, c - a);
-                float lenSq = cross.LengthSquared();
-                if (!float.IsFinite(lenSq) || lenSq <= 1e-10f)
-                    continue;
-                float ny = cross.Y / MathF.Sqrt(lenSq);
-
-                float cx = (a.X + b.X + c.X) * (1f / 3f);
-                float cy = (a.Y + b.Y + c.Y) * (1f / 3f);
-                float cz = (a.Z + b.Z + c.Z) * (1f / 3f);
-
-                // Vertical/sloped perimeter wall face evidence (supports simple 8-vertex rooms too).
-                if (wallSidesMask != 0xF && MathF.Abs(ny) < 0.5f && cy >= wallFaceMinY)
+                Span<double> cellUpwardFloorY = stackalloc double[CellCount];
+                Span<double> cellAnyFloorY = stackalloc double[CellCount];
+                Span<double> cellMaxCeilingY = stackalloc double[CellCount];
+                for (int i = 0; i < CellCount; i++)
                 {
-                    if (cx <= playMinX) wallSidesMask |= 1;
-                    if (cx >= playMaxX) wallSidesMask |= 2;
-                    if (cz <= playMinZ) wallSidesMask |= 4;
-                    if (cz >= playMaxZ) wallSidesMask |= 8;
+                    cellUpwardFloorY[i] = double.PositiveInfinity;
+                    cellAnyFloorY[i] = double.PositiveInfinity;
+                    cellMaxCeilingY[i] = double.NegativeInfinity;
                 }
 
-                // Overhead downward-facing ceiling coverage over the 4x4 central play grid.
-                if (coveredMask != 0xFFFF && cy >= ceilingY && ny < -0.25f)
+                int wallSidesMask = 0; // bit 0: -X, bit 1: +X, bit 2: -Z, bit 3: +Z
+
+                // Check mid-height perimeter wall vertices.
+                for (int i = 0; i < vertexCount; i++)
                 {
-                    float triMinX = MathF.Min(a.X, MathF.Min(b.X, c.X));
-                    float triMaxX = MathF.Max(a.X, MathF.Max(b.X, c.X));
-                    float triMinZ = MathF.Min(a.Z, MathF.Min(b.Z, c.Z));
-                    float triMaxZ = MathF.Max(a.Z, MathF.Max(b.Z, c.Z));
-                    if (triMaxX < playMinX || triMinX > playMaxX || triMaxZ < playMinZ || triMinZ > playMaxZ)
+                    var p = GetPosition(i);
+                    if (!IsFinite(p)) continue;
+                    if (p.Y >= wallVertMinY && p.Y <= wallVertMaxY)
+                    {
+                        if (p.X <= playMinX) wallSidesMask |= 1;
+                        if (p.X >= playMaxX) wallSidesMask |= 2;
+                        if (p.Z <= playMinZ) wallSidesMask |= 4;
+                        if (p.Z >= playMaxZ) wallSidesMask |= 8;
+                        if (wallSidesMask == 0xF) break;
+                    }
+                }
+
+                int matIdx = 0;
+                int matFaceEnd = 0;
+                bool matTwoSided = false;
+
+                var faces = pmx.Faces;
+                for (int f = 0; f < faces.Count; f++)
+                {
+                    while (f >= matFaceEnd && matIdx < pmx.Materials.Count)
+                    {
+                        var mat = pmx.Materials[matIdx++];
+                        matFaceEnd += Math.Max(0, mat.FaceVertexCount / 3);
+                        matTwoSided = (mat.DrawMode & PmxDrawModeFlags.BothFaces) != 0;
+                    }
+                    bool twoSided = f < matFaceEnd && matTwoSided;
+
+                    var face = faces[f];
+                    if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
+                        continue;
+                    Vector3 a = GetPosition(face.A);
+                    Vector3 b = GetPosition(face.B);
+                    Vector3 c = GetPosition(face.C);
+                    if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c))
                         continue;
 
-                    int gx0 = Math.Clamp((int)MathF.Floor((triMinX - playMinX) / cellW), 0, 3);
-                    int gx1 = Math.Clamp((int)MathF.Floor((triMaxX - playMinX) / cellW), 0, 3);
-                    int gz0 = Math.Clamp((int)MathF.Floor((triMinZ - playMinZ) / cellD), 0, 3);
-                    int gz1 = Math.Clamp((int)MathF.Floor((triMaxZ - playMinZ) / cellD), 0, 3);
+                    double triMinX = Math.Min(a.X, Math.Min(b.X, c.X));
+                    double triMaxX = Math.Max(a.X, Math.Max(b.X, c.X));
+                    double triMinZ = Math.Min(a.Z, Math.Min(b.Z, c.Z));
+                    double triMaxZ = Math.Max(a.Z, Math.Max(b.Z, c.Z));
+
+                    bool overlapsGrid = triMaxX >= rayMinX && triMinX <= rayMaxX && triMaxZ >= rayMinZ && triMinZ <= rayMaxZ;
+                    if (!overlapsGrid && wallSidesMask == 0xF)
+                        continue;
+
+                    double e1x = (double)b.X - a.X, e1y = (double)b.Y - a.Y, e1z = (double)b.Z - a.Z;
+                    double e2x = (double)c.X - a.X, e2y = (double)c.Y - a.Y, e2z = (double)c.Z - a.Z;
+                    double nx = e1y * e2z - e1z * e2y;
+                    double nyRaw = e1z * e2x - e1x * e2z;
+                    double nz = e1x * e2y - e1y * e2x;
+                    double lenSq = nx * nx + nyRaw * nyRaw + nz * nz;
+                    if (!double.IsFinite(lenSq) || lenSq <= 1e-12)
+                        continue;
+                    double ny = nyRaw / Math.Sqrt(lenSq);
+
+                    // Vertical/sloped perimeter wall face evidence (supports simple 8-vertex rooms too).
+                    if (wallSidesMask != 0xF && Math.Abs(ny) < 0.5)
+                    {
+                        double cy = ((double)a.Y + b.Y + c.Y) / 3.0;
+                        if (cy >= wallFaceMinY)
+                        {
+                            double cx = ((double)a.X + b.X + c.X) / 3.0;
+                            double cz = ((double)a.Z + b.Z + c.Z) / 3.0;
+                            if (cx <= playMinX) wallSidesMask |= 1;
+                            if (cx >= playMaxX) wallSidesMask |= 2;
+                            if (cz <= playMinZ) wallSidesMask |= 4;
+                            if (cz >= playMaxZ) wallSidesMask |= 8;
+                        }
+                    }
+
+                    if (!overlapsGrid)
+                        continue;
+
+                    if (Math.Abs(ny) <= 0.25)
+                        continue;
+
+                    bool isCeilingCandidate = ny < -0.25 || (twoSided && Math.Abs(ny) > 0.25);
+                    bool isUpwardFloorCandidate = ny > 0.25 || (twoSided && Math.Abs(ny) > 0.25);
+                    double triMinY = Math.Min(a.Y, Math.Min(b.Y, c.Y));
+                    bool couldHitFloor = triMinY <= floorBandMaxY;
+                    if (!isCeilingCandidate && !couldHitFloor)
+                        continue;
+
+                    // 2D barycentric XZ determinant: det = e1x * e2z - e2x * e1z = -nyRaw.
+                    double det = -nyRaw;
+                    if (Math.Abs(det) <= 1e-12)
+                        continue;
+                    double invDet = 1.0 / det;
+
+                    double dGx0 = Math.Ceiling((triMinX - rayMinX) / stepX - 1e-6);
+                    double dGx1 = Math.Floor((triMaxX - rayMinX) / stepX + 1e-6);
+                    double dGz0 = Math.Ceiling((triMinZ - rayMinZ) / stepZ - 1e-6);
+                    double dGz1 = Math.Floor((triMaxZ - rayMinZ) / stepZ + 1e-6);
+                    if (dGx0 > GridN - 1 || dGx1 < 0 || dGx0 > dGx1
+                        || dGz0 > GridN - 1 || dGz1 < 0 || dGz0 > dGz1)
+                    {
+                        continue;
+                    }
+
+                    int gx0 = (int)Math.Max(0.0, dGx0);
+                    int gx1 = (int)Math.Min(GridN - 1.0, dGx1);
+                    int gz0 = (int)Math.Max(0.0, dGz0);
+                    int gz1 = (int)Math.Min(GridN - 1.0, dGz1);
 
                     for (int gz = gz0; gz <= gz1; gz++)
                     {
-                        float cellMinZ = playMinZ + gz * cellD;
-                        float cellMaxZ = cellMinZ + cellD;
-                        float cellCenterZ = cellMinZ + 0.5f * cellD;
+                        double dz = rayZ[gz] - a.Z;
+                        int rowBase = gz * GridN;
                         for (int gx = gx0; gx <= gx1; gx++)
                         {
-                            int bit = 1 << (gz * 4 + gx);
-                            if ((coveredMask & bit) != 0)
-                                continue;
-                            float cellMinX = playMinX + gx * cellW;
-                            float cellMaxX = cellMinX + cellW;
-                            float cellCenterX = cellMinX + 0.5f * cellW;
-                            bool centroidInCell = cx >= cellMinX && cx <= cellMaxX && cz >= cellMinZ && cz <= cellMaxZ;
-                            if (centroidInCell || PointInTriangleXZ(cellCenterX, cellCenterZ, a, b, c))
-                                coveredMask |= bit;
+                            double dx = rayX[gx] - a.X;
+                            double u = (dx * e2z - e2x * dz) * invDet;
+                            if (u < -1e-5 || u > 1.0 + 1e-5) continue;
+                            double v = (e1x * dz - dx * e1z) * invDet;
+                            if (v < -1e-5 || u + v > 1.0 + 1e-5) continue;
+
+                            double hitY = a.Y + u * e1y + v * e2y;
+                            if (!double.IsFinite(hitY)) continue;
+
+                            int cell = rowBase + gx;
+                            if (hitY <= floorBandMaxY)
+                            {
+                                if (isUpwardFloorCandidate && hitY < cellUpwardFloorY[cell])
+                                    cellUpwardFloorY[cell] = hitY;
+                                if (hitY < cellAnyFloorY[cell])
+                                    cellAnyFloorY[cell] = hitY;
+                            }
+                            if (isCeilingCandidate && hitY > cellMaxCeilingY[cell])
+                                cellMaxCeilingY[cell] = hitY;
                         }
                     }
                 }
 
-                if (coveredMask == 0xFFFF && wallSidesMask == 0xF)
-                    break;
-            }
+                int ceilingCells = 0;
+                int floorCells = 0;
+                for (int cell = 0; cell < CellCount; cell++)
+                {
+                    double floorY = double.IsFinite(cellUpwardFloorY[cell]) ? cellUpwardFloorY[cell] : cellAnyFloorY[cell];
+                    bool hasFloor = double.IsFinite(floorY);
+                    if (hasFloor)
+                        floorCells++;
+                    double refFloorY = hasFloor ? floorY : bounds.Min.Y;
+                    if (double.IsFinite(cellMaxCeilingY[cell]) && cellMaxCeilingY[cell] >= refFloorY + 12.0)
+                        ceilingCells++;
+                }
 
-            int coveredCells = BitOperations.PopCount((uint)coveredMask);
-            int wallSides = BitOperations.PopCount((uint)wallSidesMask);
-            if (coveredCells >= 10 && wallSides >= 3)
-            {
-                signals.Add(new PmaClassifySignal(
-                    "geometry",
-                    "indoor-enclosure",
-                    "environment-indoor",
-                    0,
-                    FormattableString.Invariant($"overhead downward ceiling ({coveredCells}/16 cells) with surrounding walls ({wallSides}/4 sides)")));
-                return true;
+                int wallSides = BitOperations.PopCount((uint)wallSidesMask);
+                if (ceilingCells >= 13 && floorCells >= 8 && wallSides >= 3)
+                {
+                    signals.Add(new PmaClassifySignal(
+                        "geometry",
+                        "indoor-enclosure",
+                        "environment-indoor",
+                        0,
+                        FormattableString.Invariant($"overhead ceiling ({ceilingCells}/{CellCount} cells, floor {floorCells}/{CellCount}) with surrounding walls ({wallSides}/4 sides)")));
+                    return true;
+                }
             }
         }
 
         return null;
-    }
-
-    private static bool PointInTriangleXZ(float px, float pz, Vector3 a, Vector3 b, Vector3 c)
-    {
-        float d1 = (px - b.X) * (a.Z - b.Z) - (a.X - b.X) * (pz - b.Z);
-        float d2 = (px - c.X) * (b.Z - c.Z) - (b.X - c.X) * (pz - c.Z);
-        float d3 = (px - a.X) * (c.Z - a.Z) - (c.X - a.X) * (pz - a.Z);
-        const float eps = 1e-4f;
-        bool hasNeg = d1 < -eps || d2 < -eps || d3 < -eps;
-        bool hasPos = d1 > eps || d2 > eps || d3 > eps;
-        return !(hasNeg && hasPos);
     }
 
     // ----------------------------------------------------------------------

@@ -5,11 +5,155 @@ using static Template;
 
 record Guard(string Track, int Start, int End,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Pin = null);
+[JsonConverter(typeof(ScopeConverter))]
 record Scope(int Actor, int Start, int End, string[] Tracks, Guard[] Locks,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Cuts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Accessories = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? OutsideParentSlots = null);
-record Edit(string Track, int Frame, string Action, double[] Values);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? OutsideParentSlots = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Actors = null)
+{
+    public int[] EffectiveActors() => Actors ?? [Actor];
+    public bool AllowsActor(int actor) => Actors is null ? actor == Actor : Array.IndexOf(Actors, actor) >= 0;
+}
+
+sealed class ScopeConverter : JsonConverter<Scope>
+{
+    static int ReadInt(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out int value))
+            throw new JsonException("expected integer");
+        return value;
+    }
+
+    static int[] ReadIntArray(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+            throw new JsonException("expected integer array");
+        var list = new List<int>();
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray) return list.ToArray();
+            list.Add(ReadInt(ref reader));
+        }
+        throw new JsonException("unexpected end of JSON array");
+    }
+
+    static string[] ReadStringArray(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+            throw new JsonException("expected string array");
+        var list = new List<string>();
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray) return list.ToArray();
+            if (reader.TokenType != JsonTokenType.String) throw new JsonException("expected string");
+            list.Add(reader.GetString()!);
+        }
+        throw new JsonException("unexpected end of JSON array");
+    }
+
+    static Guard[] ReadGuards(ref Utf8JsonReader reader, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+            throw new JsonException("expected lock array");
+        var list = new List<Guard>();
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray) return list.ToArray();
+            if (reader.TokenType != JsonTokenType.StartObject) throw new JsonException("expected lock object");
+            var guard = JsonSerializer.Deserialize<Guard>(ref reader, options)
+                ?? throw new JsonException("null lock");
+            list.Add(guard);
+        }
+        throw new JsonException("unexpected end of JSON array");
+    }
+
+    public override Scope Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new JsonException("expected scope object");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int? actor = null, start = null, end = null;
+        string[]? tracks = null;
+        Guard[]? locks = null;
+        int[]? cuts = null, accessories = null, outsideParentSlots = null, actors = null;
+        bool closed = false;
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject) { closed = true; break; }
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                throw new JsonException("expected property name");
+            string name = reader.GetString()!;
+            if (!seen.Add(name))
+                throw new JsonException("duplicate scope property: " + name);
+            if (!reader.Read())
+                throw new JsonException("unexpected end of JSON");
+            if (reader.TokenType == JsonTokenType.Null)
+                throw new JsonException("null scope property: " + name);
+            switch (name)
+            {
+                case "actor": actor = ReadInt(ref reader); break;
+                case "actors": actors = ReadIntArray(ref reader); break;
+                case "start": start = ReadInt(ref reader); break;
+                case "end": end = ReadInt(ref reader); break;
+                case "tracks": tracks = ReadStringArray(ref reader); break;
+                case "locks": locks = ReadGuards(ref reader, options); break;
+                case "cuts": cuts = ReadIntArray(ref reader); break;
+                case "accessories": accessories = ReadIntArray(ref reader); break;
+                case "outsideParentSlots": outsideParentSlots = ReadIntArray(ref reader); break;
+                default: throw new JsonException("unknown scope property: " + name);
+            }
+        }
+        if (!closed) throw new JsonException("unexpected end of scope object");
+        if (!start.HasValue || !end.HasValue || tracks is null || locks is null)
+            throw new JsonException("missing required scope property");
+        if (!actor.HasValue && actors is null)
+            throw new JsonException("missing actor or actors");
+        if (actors is not null)
+        {
+            Require(actors.Length > 0 && actors.Distinct().Count() == actors.Length
+                && (!actor.HasValue || Array.IndexOf(actors, actor.Value) >= 0), "invalid actor scope");
+        }
+        return new Scope(actor ?? actors![0], start.Value, end.Value, tracks, locks,
+            cuts, accessories, outsideParentSlots, actors);
+    }
+
+    public override void Write(Utf8JsonWriter writer, Scope value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("actor", value.Actor);
+        writer.WriteNumber("start", value.Start);
+        writer.WriteNumber("end", value.End);
+        writer.WritePropertyName("tracks");
+        JsonSerializer.Serialize(writer, value.Tracks, options);
+        writer.WritePropertyName("locks");
+        JsonSerializer.Serialize(writer, value.Locks, options);
+        if (value.Cuts is not null)
+        {
+            writer.WritePropertyName("cuts");
+            JsonSerializer.Serialize(writer, value.Cuts, options);
+        }
+        if (value.Accessories is not null)
+        {
+            writer.WritePropertyName("accessories");
+            JsonSerializer.Serialize(writer, value.Accessories, options);
+        }
+        if (value.OutsideParentSlots is not null)
+        {
+            writer.WritePropertyName("outsideParentSlots");
+            JsonSerializer.Serialize(writer, value.OutsideParentSlots, options);
+        }
+        if (value.Actors is not null)
+        {
+            writer.WritePropertyName("actors");
+            JsonSerializer.Serialize(writer, value.Actors, options);
+        }
+        writer.WriteEndObject();
+    }
+}
+
+record Edit(string Track, int Frame, string Action, double[] Values,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AllowBoundary = null);
 record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Step[] History);
 
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
@@ -64,11 +208,20 @@ static class Plan
 {
     public static void Validate(Template t, Scope scope)
     {
-        Require(t.Models.ContainsKey(scope.Actor), "unknown actor");
+        if (scope.Actors is not null)
+            Require(scope.Actors.Length > 0 && scope.Actors.Distinct().Count() == scope.Actors.Length
+                && Array.IndexOf(scope.Actors, scope.Actor) >= 0, "invalid actor scope");
+        foreach (int a in scope.EffectiveActors())
+            Require(t.Models.ContainsKey(a), "unknown actor");
         Require(scope.Start >= 0 && scope.Start < scope.End, "invalid range");
         Require(scope.Tracks.Length > 0 && scope.Tracks.Distinct().Count() == scope.Tracks.Length, "track selection");
         foreach (var id in scope.Tracks)
-            Require(t.Tracks.ContainsKey(id) && (id == "camera" || id.StartsWith($"m{scope.Actor}/", StringComparison.Ordinal)), "outside actor " + id);
+        {
+            bool ok = id == "camera"
+                || (Clock.TryParseActorTrack(id, out int trackActor) && scope.AllowsActor(trackActor)
+                    && Clock.TryGetTrack(t, id, out _));
+            Require(ok, "outside actor " + id);
+        }
         foreach (int slot in scope.OutsideParentSlots ?? [])
             Require((uint)slot<t.Doc.Models.Single(m=>m.Index==scope.Actor).OutsideParentSubjectBoneIndices.Count,
                 "unknown outside parent slot");
@@ -89,6 +242,7 @@ static class Plan
     {
         foreach (var id in scope.Tracks)
         {
+            if (Clock.TryParseStateTrack(id, out _)) continue;
             var keys = t.Tracks[id];
             for (int i = 1; i < keys.Length - 1; i++)
             {
@@ -196,6 +350,12 @@ static class Plan
         return (stage,required);
     }
 
+    static int ActorOf(string track)
+    {
+        Require(Clock.TryParseActorTrack(track, out int actor), "invalid actor track " + track);
+        return actor;
+    }
+
     static (byte[] Data, List<object> Changes) Compile(Template t, Scope scope, Edit[] edits, List<Edit>? translations)
     {
         if (edits == null) throw new InvalidDataException("invalid edit");
@@ -203,52 +363,131 @@ static class Plan
         Require(edits.All(e => e != null && !string.IsNullOrEmpty(e.Track) && !string.IsNullOrEmpty(e.Action) && e.Values != null), "invalid edit");
         var result = t.Bytes.ToArray();
         var report = new List<object>();
-        var arcs = new List<(PmmBoneKeyframe Left, PmmBoneKeyframe Right)>();
+        var arcs = new List<(int Actor, PmmBoneKeyframe Left, PmmBoneKeyframe Right)>();
         var seen = new HashSet<(string, int, string)>();
         // A group delay is simultaneous. Audit both neighbourhoods, without transient collisions.
         var destinations = new Dictionary<(string, int), int>();
         foreach (var e in edits.Where(e => e.Action == "move"))
         {
-            Require(e.Values.Length == 1 && e.Values[0] == Math.Truncate(e.Values[0]), "integer frame");
-            Require(destinations.TryAdd((e.Track, e.Frame), checked((int)e.Values[0])), "duplicate move");
+            Require(e.Values.Length == 1 && double.IsFinite(e.Values[0]) && Math.Floor(e.Values[0]) == e.Values[0]
+                && e.Values[0] >= 0 && e.Values[0] <= int.MaxValue, "integer frame");
+            Require(destinations.TryAdd((e.Track, e.Frame), (int)e.Values[0]), "duplicate move");
         }
         int To(string id, int frame) => destinations.GetValueOrDefault((id, frame), frame);
         foreach (string id in destinations.Keys.Select(k => k.Item1).Distinct())
         {
             Require(scope.Tracks.Contains(id), "outside selection");
+            Require(!Clock.TryParseStateTrack(id, out _), "unsupported action or track type");
             var track = t.Tracks[id];
             for (int k = 1; k < track.Length; k++)
                 Require(To(id, track[k - 1].Frame) < To(id, track[k].Frame), "crossing or duplicate key");
         }
+        int? projectLast = null;
         foreach (var e in edits)
         {
             Require(scope.Tracks.Contains(e.Track), "outside selection " + e.Track);
+            Require(!Clock.TryParseStateTrack(e.Track, out _), "unsupported action or track type");
             string channel = Channel(e.Action);
             Require(seen.Add((e.Track, e.Frame, channel)), "duplicate edit");
             var keys = t.Tracks[e.Track];
+            bool allowBoundary = e.AllowBoundary == true;
             int i = Array.FindIndex(keys, k => k.Frame == e.Frame);
-            Require(i > 0 && i + 1 < keys.Length, "requires existing interior key");
+            if (allowBoundary) Require(i >= 0, "requires existing key");
+            else Require(i > 0 && i + 1 < keys.Length, "requires existing interior key");
             var key = keys[i];
-            Require(key.RecordIndex > 0 && !t.Doc.Models.Any(m => m.InitialBoneKeyframes.Any(k => k == key) || m.InitialMorphKeyframes.Any(k => k == key)), "initial key");
-            int prev = keys[i - 1].Frame, next = keys[i + 1].Frame;
-            int start = checked(Math.Min(prev, To(e.Track, prev)) + 1), end = Math.Max(next, To(e.Track, next));
-            if (key is PmmCameraKeyframe && IsCurve(e.Action)) end = key.Frame;
-            Require(start >= scope.Start && end <= scope.End && key.Frame<scope.End, "interpolation outside selection");
+            bool isInitial = i == 0 && key switch
+            {
+                PmmBoneKeyframe => t.Doc.Models.Any(m => m.InitialBoneKeyframes.Any(k => ReferenceEquals(k, key))),
+                PmmMorphKeyframe => t.Doc.Models.Any(m => m.InitialMorphKeyframes.Any(k => ReferenceEquals(k, key))),
+                PmmCameraKeyframe => ReferenceEquals(t.Doc.Camera.InitialKeyframe, key),
+                _ => false
+            };
+            if (!allowBoundary)
+                Require(key.RecordIndex > 0 && !isInitial, "initial key");
+            else if (e.Action == "move")
+                Require(!isInitial && key.RecordIndex > 0, "initial key");
+            bool cameraIncomingCurve = key is PmmCameraKeyframe && IsCurve(e.Action);
+            bool boneIncomingCurve = key is PmmBoneKeyframe && IsCurve(e.Action);
+            int start, end;
+            bool tailHold;
+            if (i > 0 && i + 1 < keys.Length)
+            {
+                int prev = keys[i - 1].Frame, next = keys[i + 1].Frame;
+                int minPrev = Math.Min(prev, To(e.Track, prev));
+                Require(minPrev < int.MaxValue, "integer frame");
+                start = minPrev + 1;
+                end = cameraIncomingCurve ? key.Frame : Math.Max(next, To(e.Track, next));
+                tailHold = false;
+            }
+            else if (i == 0)
+            {
+                start = 0;
+                if (keys.Length > 1)
+                {
+                    int next = keys[1].Frame;
+                    end = cameraIncomingCurve || boneIncomingCurve ? 0 : Math.Max(next, To(e.Track, next));
+                    tailHold = false;
+                }
+                else
+                {
+                    tailHold = !(cameraIncomingCurve || boneIncomingCurve);
+                    if (tailHold)
+                    {
+                        int last = projectLast ??= Clock.Last(t.Doc, Clock.Tracks(t));
+                        Require(last < scope.End, "interpolation outside selection");
+                        end = Math.Max(0, last);
+                    }
+                    else
+                    {
+                        end = 0;
+                    }
+                }
+            }
+            else
+            {
+                int prev = keys[i - 1].Frame;
+                int minPrev = Math.Min(prev, To(e.Track, prev));
+                Require(minPrev < int.MaxValue, "integer frame");
+                start = minPrev + 1;
+                tailHold = !(cameraIncomingCurve || boneIncomingCurve);
+                if (tailHold)
+                {
+                    int last = projectLast ??= Clock.Last(t.Doc, Clock.Tracks(t));
+                    Require(last < scope.End, "interpolation outside selection");
+                    end = Math.Max(Math.Max(key.Frame, To(e.Track, key.Frame)), last);
+                }
+                else
+                {
+                    end = key.Frame;
+                }
+            }
+            Require(start >= scope.Start && end <= scope.End && key.Frame < scope.End, "interpolation outside selection");
+            if (e.Action == "move")
+            {
+                int targetFrame = To(e.Track, key.Frame);
+                Require(targetFrame >= scope.Start && targetFrame < scope.End, "interpolation outside selection");
+                if (i + 1 == keys.Length && key is PmmBoneKeyframe or PmmMorphKeyframe)
+                {
+                    int modelLast = t.Doc.Models.Single(m => m.Index == ActorOf(e.Track)).LastFrame;
+                    Require(targetFrame <= modelLast, "interpolation outside selection");
+                }
+            }
             foreach (var g in scope.Locks)
-                Require(g.Track != e.Track || start >= g.End || end <= g.Start && key.Frame<g.Start, "manual lock " + g.Track + " affected by frame " + e.Frame);
+                Require(g.Track != e.Track || start >= g.End || (!tailHold && end <= g.Start && key.Frame < g.Start), "manual lock " + g.Track + " affected by frame " + e.Frame);
             var v = e.Values;
             Require(v.Length == (IsCurve(e.Action) || e.Action == "localQuaternion" ? 4 : 1), "invalid arity");
-            int offset = checked((int)key.Offset);
+            // Additional PMM 0002 records have a 16-byte linked-key header; initial records omit the 4-byte object id.
+            int offset = checked((int)key.Offset - (isInitial ? 4 : 0));
             byte[] bytes;
             object before;
             object after = v;
-            // Additional PMM 0002 records have a 16-byte linked-key header.
             switch (key, e.Action)
             {
                 case (PmmBoneKeyframe b, "localQuaternion"):
-                    var target = LocalRotation.Target(t, scope.Actor, e.Track, b.Rotation, v);
-                    arcs.Add(((PmmBoneKeyframe)keys[i - 1], b));
-                    arcs.Add((b, (PmmBoneKeyframe)keys[i + 1]));
+                    int trackActor = ActorOf(e.Track);
+                    var target = LocalRotation.Target(t, trackActor, e.Track, b.Rotation, v);
+                    if (i > 0) arcs.Add((trackActor, (PmmBoneKeyframe)keys[i - 1], b));
+                    if (i + 1 < keys.Length) arcs.Add((trackActor, b, (PmmBoneKeyframe)keys[i + 1]));
                     before = LocalRotation.Components(b.Rotation);
                     after = LocalRotation.Components(target);
                     offset += 44; bytes = Director.Bytes(target); break;
@@ -278,7 +517,10 @@ static class Plan
                     bytes = Curve(v);
                     break;
                 case (PmmBoneKeyframe or PmmMorphKeyframe, "move"):
-                    Require(v[0] == Math.Truncate(v[0]) && v[0] >= start && v[0] < end, "crossing or duplicate key");
+                    long moveEnd = i + 1 < keys.Length
+                        ? end
+                        : Math.Min((long)scope.End, (long)t.Doc.Models.Single(m => m.Index == ActorOf(e.Track)).LastFrame + 1);
+                    Require(double.IsFinite(v[0]) && Math.Floor(v[0]) == v[0] && v[0] >= start && v[0] < moveEnd, "crossing or duplicate key");
                     offset += 4; before = key.Frame; bytes = BitConverter.GetBytes((int)v[0]); break;
                 case (PmmMorphKeyframe m, "weight"):
                     Require(v[0] is >= 0 and <= 1, "weight range");
@@ -319,7 +561,10 @@ static class Plan
             report.Add(new { e.Track, e.Frame, targetFrame = To(e.Track, e.Frame), e.Action, key.ObjectIndex, before, after, impact = new[] { start, end }, offset });
         }
         var updated = Parse(result, t.Doc.AnsiCodePage);
-        if (arcs.Count > 0) LocalRotation.CheckArcs(updated.Models.Single(m => m.Index == scope.Actor), arcs);
+        foreach (var group in arcs.GroupBy(a => a.Actor))
+            LocalRotation.CheckArcs(
+                updated.Models.Single(m => m.Index == group.Key),
+                group.Select(a => (a.Left, a.Right)).ToList());
         foreach (var m in updated.Models)
             Yukiori.Application.PmmMotionAdapter.ResolveTracks(m.InitialMorphKeyframes, m.MorphKeyframes, m.MorphNames.Count, "morph");
         return (result, report);

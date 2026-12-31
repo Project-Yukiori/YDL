@@ -79,7 +79,7 @@ sealed class ExternalPmx
             "pma-classify" or "export-pma" or "render-frames" or "render-video" or
             "camera" or "solve-preview" or "solve-apply" or "layers-preview" or "layers-apply" or
             "snapshot" or "continuity" or "shot-preview" or "shot-apply" or
-            "vmd-preview" or "vmd-copy" or "detach-preview" or "detach-apply" or "grip-preview" or "grip-apply" or
+            "vmd-draft" or "vmd-preview" or "vmd-copy" or "detach-preview" or "detach-apply" or "grip-preview" or "grip-apply" or
             "handoff-preview" or "handoff-apply" or "clip-extract" or "clip-preview" or "clip-apply" or
             "feedback" or "mcp", _, ..], "external PMX not supported by this command");
         if (args is ["advise", _, _, var proposal]) Workspace.SameFolder(args[1], proposal, ".json");

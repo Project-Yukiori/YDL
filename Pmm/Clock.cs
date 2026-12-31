@@ -1,3 +1,4 @@
+using System.Globalization;
 using Yukiori.Formats;
 using static Template;
 
@@ -5,6 +6,46 @@ using static Template;
 static class Clock
 {
     public sealed record Marker(string Track, int Frame, long Offset, bool Active = true);
+
+    public static bool TryParseStateTrack(string id, out int actor)
+    {
+        actor = -1;
+        if (string.IsNullOrEmpty(id) || id.Length < 8 || id[0] != 'm' || !id.EndsWith("/state", StringComparison.Ordinal))
+            return false;
+        return int.TryParse(id.AsSpan(1, id.Length - 7), NumberStyles.None, CultureInfo.InvariantCulture, out actor)
+            && id == $"m{actor}/state";
+    }
+
+    public static bool TryParseActorTrack(string id, out int actor)
+    {
+        actor = -1;
+        if (string.IsNullOrEmpty(id) || id[0] != 'm') return false;
+        int slash = id.IndexOf('/');
+        if (slash <= 1 || slash + 1 >= id.Length) return false;
+        return int.TryParse(id.AsSpan(1, slash - 1), NumberStyles.None, CultureInfo.InvariantCulture, out actor)
+            && id.AsSpan(0, slash + 1).SequenceEqual($"m{actor}/");
+    }
+
+    public static bool TryGetTrack(Template source, string id, out PmmKeyframe[] keys)
+    {
+        if (source.Tracks.TryGetValue(id, out var found))
+        {
+            keys = found;
+            return true;
+        }
+        if (TryParseStateTrack(id, out int actor))
+        {
+            var model = source.Doc.Models.FirstOrDefault(m => m.Index == actor);
+            if (model != null)
+            {
+                keys = model.ModelKeyframes.Prepend(model.InitialModelKeyframe)
+                    .OrderBy(k => k.Frame).Cast<PmmKeyframe>().ToArray();
+                return true;
+            }
+        }
+        keys = [];
+        return false;
+    }
 
     public static Dictionary<string, PmmKeyframe[]> Tracks(Template source)
     {

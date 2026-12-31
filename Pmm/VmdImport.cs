@@ -67,10 +67,27 @@ static class Exchange
     internal static void CheckRecordCount(long count) =>
         Require(count <= Package.MetadataLimit / 100, "too many records for the YDL size budget");
 
-    internal static void VerifyCopy(byte[] bytes)
+    internal static void VerifyCopy(byte[] bytes) => VerifyCopy(bytes, 932);
+
+    internal static void VerifyCopy(byte[] bytes, int codePage)
     {
+        Require(codePage is 932 or 936, "expected codePage 932 or 936");
         Require(bytes.Length <= Package.MetadataLimit, "exchange input exceeds 4 MiB");
-        Import(bytes, NoLocks);
+        if (codePage == 932)
+        {
+            Import(bytes, NoLocks);
+            return;
+        }
+        Require(bytes.AsSpan().StartsWith("Vocaloid Motion Data 0002"u8), "only VMD 0002 is supported");
+        using var stream = new MemoryStream(bytes, writable: false);
+        var parsed = VmdReader.Read(stream, new VmdReadOptions { AnsiCodePage = codePage });
+        long recordCount = (long)parsed.BoneKeyframes.Count + parsed.MorphKeyframes.Count + parsed.CameraKeyframes.Count;
+        CheckRecordCount(recordCount);
+        Require(parsed.LightKeyframes.Count + parsed.SelfShadowKeyframes.Count + parsed.IkKeyframes.Count == 0,
+            $"unsupported light={parsed.LightKeyframes.Count} shadow={parsed.SelfShadowKeyframes.Count} IK/visibility={parsed.IkKeyframes.Count}");
+        Require(recordCount > 0, "empty motion");
+        var roundtripped = VmdWriter.ToBytes(parsed, new VmdWriteOptions { AnsiCodePage = codePage, PreserveOriginalNames = false });
+        Require(roundtripped.AsSpan().SequenceEqual(bytes), $"noncanonical CP{codePage} spelling, padding or unrepresented VMD bytes");
     }
 
     static void Report(byte[] data, byte[] bytes, string command, CliReport? cli)

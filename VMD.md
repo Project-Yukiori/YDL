@@ -24,11 +24,30 @@ dotnet $io vmd-copy $book actor-request.json $preview.token --accept-loss motion
 dotnet $io import-vmd motion-copy-result/take.vmd motion-copy-result/check.ydlp
 ```
 
-确认时重开工程、核对依赖、重放全部历史并复算预检。令牌绑定修订、选择、损失报告和副本摘要。发布前按同一导入入口解码并重写，逐字节核对。模板、历史、依赖或所选轨道有变化时重新预检。缺件、过期、已有目标和不可表达的内容均不覆盖原件。
+确认时重开工程、核对依赖、重放全部历史并复算预检。令牌绑定修订、选择、编码页、可选头覆盖、跳过轨道清单、损失报告和副本摘要。发布前按对应代码页（CP932 走完整导入往返，CP936 走 `VmdReader`/`VmdWriter` 严格逐字节往返）解码并重写核对。模板、历史、依赖、所选轨道或导出选项有变化时需重新预检。缺件、过期、已有目标和不可表达的内容均不覆盖原件。
 
-- 角色副本采用 PMX 模型名和精确绑定的 PMX 骨骼、表情名。头名最多 20 字节，骨骼和表情各 15 字节。按 CP932 严格往返，不截断或替换。保留单独名称的尾空格。同类所选名称经 Unicode NFKC 归一化和去尾空白后重合时，列出冲突轨道并拒绝写入。归一化只用于查重。可改用 `export` 导出原生 PMM。
+### 可选编码、模型头覆盖与跳过不可编码轨道
+
+`vmd-preview` 与 `vmd-copy` 支持三项可选导出参数，既可作为 CLI 选项传入，也可写入请求 JSON 的同名 camelCase 字段（同一参数同时由 CLI 与 JSON 提供且取值冲突时直接拒绝；重复 CLI 选项同样拒绝）：
+
+| CLI 选项 | 请求 JSON 字段 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--model-header <shortName>` | `modelHeader` | 原 PMX 模型名 | 仅覆盖写入 VMD 20 字节模型头的名称（非空、不含 NUL，须在目标代码页下 `<= 20` 字节且严格往返），不改原 PMX/PMM |
+| `--codepage 932\|936` | `codePage` | `932` | 指定导出角色 VMD 的 ANSI 代码页（`932` 或 `936`）；`report.names[]` 相应输出 `cp932` 或 `cp936` 十六进制字节 |
+| `--skip-unencodable-tracks` | `skipUnencodableTracks` | `false` | 遇到空白、含 NUL、无法在目标代码页编码、超过 15 字节或往返冲突的骨骼/表情轨道时跳过该轨而非直接报错；模型头绝不跳过；若全部所选轨道均被跳过（剩余 0 条）仍拒绝，保留轨道间的归一化别名冲突仍拒绝 |
+
+- **镜头 VMD 约束**：独立镜头请求（`"actor": null`、`"tracks": ["camera"]`）强制要求 `codePage == 932`，且禁止覆盖 `modelHeader` 或启用 `skipUnencodableTracks`（误传即拒绝）。
+- **显式损失与跳过报告**：覆盖 `modelHeader` 时，`report.modelHeader` 记录覆盖值，`report.losses` 显式追加说明（原 PMX 模型名未保留于 VMD 头）；跳过轨道时，`report.skippedTracks` 列出每条被跳过轨道的 `{ "id", "kind", "reason" }`，且 `report.losses` 为每条被跳过轨道逐项追加明确损失说明（如 `Skipped unencodable bone track m7/b5: unencodable in CP932.`）。预检令牌绑定整份 `report`，执行 `vmd-copy` 时须携带一致的选项（另附 `--accept-loss`）。
+
+```powershell
+# 示例：CP936 导出并覆盖超长模型头；或按 CP932 导出并显式跳过不可编码轨道
+dotnet $io vmd-preview $book actor-request.json --model-header ShortName --codepage 936
+dotnet $io vmd-preview $book actor-request.json --model-header ShortName --skip-unencodable-tracks
+```
+
+- 角色副本默认采用 PMX 模型名（或 `--model-header` / `modelHeader` 覆盖值）和精确绑定的 PMX 骨骼、表情名。头名最多 20 字节，骨骼和表情各 15 字节。按所选代码页（默认 CP932，可选 CP936）严格往返，不截断或替换。保留单独名称的尾空格。保留轨道的同类名称经 Unicode NFKC 归一化和去尾空白后重合时，列出冲突轨道并拒绝写入。归一化只用于查重。可改用 `export` 导出原生 PMM。
 - 骨骼写局部位移和 xyzw 四元数，表情写权重。不烘焙世界运动，IK 开关、显隐、物理、外部亲、保存姿势、角色身份和资源绑定均无法随这份副本恢复。镜头保留有符号距离、目标、欧拉弧度、整数视角和透视状态。带父级的镜头拒绝复制。硬切相邻键保留，切镜标记、锁和编辑历史留在母版。
-- 逐原帧写出 float32 数值，按 VMD 通道顺序重新排列控制点。采用 30 fps，不按工程首选输出帧率重采样。外部播放器的插值可能不同。附件、灯光、阴影、重力、音频及背景不随副本传递。需要完整工程时继续使用原生流程。
+- 逐原帧写出 float32 数值，按 VMD 通道顺序重新排列控制点。采用 30 fps，不按工程首选输出帧率重采样。外部播放器的插值可能不同。附件、灯光、阴影、重力、音频及背景不随副本传递。需要完整工程时继续使用原生流程。`import-vmd` / `export-vmd`（YDLP1 独立单包）仍仅支持 CP932。
 
 复验时使用下方构建步骤和新目录。[自制测试](sample/motion_copy.py) 会生成以上命令所用的双角色工程。
 
@@ -120,7 +139,7 @@ dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --vmd-curves 
 
 ## 从 VMD 提取普通 PMM 补丁
 
-`vmd-draft` 从一份 VMD 0002 的指定记录取值，为已重开的 YDL-PMM/1 工程生成一份新的普通 JSON 补丁。适合把修改过的手臂局部 X、X 曲线、表情权重或独立镜头距离带回原模板。工程必须能用本地相对依赖重开。命令不接受 `--pmx`，不解析 VMD 里的路径，也不会从同名角色中选择目标。源 VMD、请求和新草稿放在工程同一目录。
+`vmd-draft` 从一份 VMD 0002 的指定记录取值，为已重开的 YDL-PMM/1 工程生成一份新的普通 JSON 补丁。适合把修改过的手臂局部 X、X 曲线、表情权重或独立镜头距离带回原模板。支持本地相对依赖工程，也支持在 `vmd-draft` 前显式传入 `--pmx` 或 `--pmx-map`（见[外部 PMX 说明](Pmm/RELINK.md)）以重开引用外部模型库的工程；不解析 VMD 里的路径，也不会从同名角色中自动选择目标。无论是否启用外部 PMX，源 VMD、请求和新草稿均须放在工程同一目录（拒绝父级跳转、重解析点及覆盖既有文件），且输出草稿、回执与报错均严格脱敏，绝不泄露外部模型库或清单路径。
 
 先构建 Ydl.Pmm。下面用[自制样例](sample/motion_return.py)生成同名双角色、工程和请求，再用新文件名手动走一遍确认流程。测试目录须未占用。
 
@@ -132,6 +151,8 @@ $project = "$d/base.ydlp"
 $patch = "$d/reviewed.json"
 dotnet $io info $project
 dotnet $io vmd-draft $project "$d/local.vmd" "$d/actor-request.json" $patch
+# 若工程使用外部模型库，在 vmd-draft 前传入 --pmx 或 --pmx-map：
+# dotnet $io --pmx-map "$d/pmx-map.json" vmd-draft $project "$d/local.vmd" "$d/actor-request.json" $patch
 Get-Content -Encoding UTF8 $patch
 $preview = dotnet $io preview $project $patch | ConvertFrom-Json
 $preview.changes | ConvertTo-Json -Depth 5

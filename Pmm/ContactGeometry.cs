@@ -12,23 +12,56 @@ sealed class ContactGeometry
     readonly ContactPoint[]? original;
     readonly int target;
     readonly Func<PmmProjectPlayback, Pose>? bone;
+    readonly Vector3? worldTarget;
+    readonly bool gazeOnly;
 
-    public ContactGeometry(Template scene, ObservationRequest window, ContactRequest request)
+    public ContactGeometry(Template scene, ObservationRequest window, ContactRequest request, bool gazeOnly = false)
     {
         this.scene = scene;
+        this.gazeOnly = gazeOnly;
         prop = request.Accessory;
-        Require((request.TargetBone != null) != (prop != null), "select one contact target");
-        if (request.TargetBone is string id)
+        int targetKinds = (request.TargetBone != null ? 1 : 0) + (prop != null ? 1 : 0) + (request.TargetWorld != null ? 1 : 0);
+        Require(targetKinds == 1, "select one contact target");
+        if (request.TargetWorld is { } tw)
         {
-            Require(scene.Tracks.TryGetValue(id, out var keys) && keys[0] is PmmBoneKeyframe, "unknown target bone");
+            Require(tw.Length == 3 && tw.All(v => double.IsFinite(v) && float.IsFinite((float)v)),
+                "invalid contact vector");
+            worldTarget = new Vector3((float)tw[0], (float)tw[1], (float)tw[2]);
+        }
+        else if (request.TargetBone is string id)
+        {
+            Require(scene.Tracks.TryGetValue(id, out var keys) && keys.Length > 0 && keys[0] is PmmBoneKeyframe,
+                "unknown target bone");
             target = scene.Doc.Models.Single(m => id.StartsWith($"m{m.Index}/", StringComparison.Ordinal)).Index;
             Require(target != window.Actor, "select a different target actor");
             bone = Observation.Bone(scene, id);
         }
         else
         {
-            mesh = ReadAccessory(scene, prop!.Value, out _);
-            original = mesh.Vertices.Select(v => ContactPoint.From(v.Position)).ToArray();
+            Require(scene.Doc.Accessories.Any(a => a.Index == prop!.Value), "unknown target accessory");
+            if (!gazeOnly)
+            {
+                mesh = ReadAccessory(scene, prop!.Value, out _);
+                original = mesh.Vertices.Select(v => ContactPoint.From(v.Position)).ToArray();
+            }
+            else
+            {
+                try
+                {
+                    mesh = ReadAccessory(scene, prop!.Value, out _);
+                    original = mesh.Vertices.Select(v => ContactPoint.From(v.Position)).ToArray();
+                }
+                catch (InvalidDataException ex) when (ex.Message is not "changed accessory" and not "unknown accessory path")
+                {
+                    mesh = null;
+                    original = null;
+                }
+                catch (Exception ex) when (ex is NotSupportedException or ArgumentException or FormatException)
+                {
+                    mesh = null;
+                    original = null;
+                }
+            }
         }
     }
 
@@ -101,10 +134,29 @@ sealed class ContactGeometry
 
     public (Matrix4x4 World, ContactMesh? Mesh) Target(PmmProjectPlayback p)
     {
-        if (bone != null) return (bone(p).World!.Value, Actor(p));
-        var (world, pose) = AccessoryWorld(scene, prop!.Value, p);
-        if (!pose.Visible) return (world, null);
-        var vertices = mesh!.Vertices.Select(v => ContactPoint.From(Vector3.Transform(v.Position, world))).ToArray();
-        return (world, new(vertices, mesh.Indices.Select(i => (int)i).ToArray(), original));
+        if (worldTarget is Vector3 tw) return (Matrix4x4.CreateTranslation(tw), null);
+        if (bone != null)
+        {
+            var world = bone(p).World!.Value;
+            if (!gazeOnly) return (world, Actor(p));
+            try { return (world, Actor(p)); }
+            catch (InvalidDataException) { return (world, null); }
+        }
+        var (accWorld, pose) = AccessoryWorld(scene, prop!.Value, p);
+        if (!pose.Visible || mesh == null) return (accWorld, null);
+        if (!gazeOnly)
+        {
+            var vertices = mesh.Vertices.Select(v => ContactPoint.From(Vector3.Transform(v.Position, accWorld))).ToArray();
+            return (accWorld, new(vertices, mesh.Indices.Select(i => (int)i).ToArray(), original));
+        }
+        try
+        {
+            var vertices = mesh.Vertices.Select(v => ContactPoint.From(Vector3.Transform(v.Position, accWorld))).ToArray();
+            return (accWorld, new(vertices, mesh.Indices.Select(i => (int)i).ToArray(), original));
+        }
+        catch (InvalidDataException)
+        {
+            return (accWorld, null);
+        }
     }
 }

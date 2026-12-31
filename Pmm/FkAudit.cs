@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Yukiori.Animation;
 using Yukiori.Application;
 using Yukiori.Application.MotionEditing;
@@ -154,7 +155,20 @@ static class FkAudit
         return error <= r.MaxError && (r.Mode != "contact" || current.AnchorHit?.NearSurface == true && !missedVertex);
     }
 
-    internal sealed record AuditOutcome(object Report, double PeakError, int ChangedWorldBoneCount);
+    sealed record AuditReport(
+        object[] Motion,
+        List<object> Review,
+        double PeakError,
+        SortedSet<string> ChangedWorldBones,
+        List<double> UnchangedGuards,
+        string Interpolation,
+        string[] Unknown,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        int? DegenerateTargetFaces = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string[]? Warnings = null);
+
+    internal sealed record AuditOutcome(object Report, double PeakError, int ChangedWorldBoneCount, int DegenerateTargetFaces = 0);
 
     public static object Check(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
         Dictionary<int,ContactFrame> original, List<object> trials, int? contactFrame = null) =>
@@ -166,16 +180,18 @@ static class FkAudit
         using var a = before.Playback(Observation.ForPlayback(before.Doc), bonesOnly:true);
         using var b = after.Playback(Observation.ForPlayback(after.Doc), bonesOnly:true);
         Require(a.DurationFrames == b.DurationFrames, "changed duration");
-        var probe = FkSolve.Probe(after,r,r.Goal);
+        var probe = FkSolve.Probe(after,r,r.Goal,gazeOnly:r.Mode=="gaze");
         var guards = (r.Protect ?? []).Select(p => (p, left:FkSolve.Probe(before,r,p), right:FkSolve.Probe(after,r,p))).ToArray();
         var review = new List<object>();
         var changed = new SortedSet<string>();
         var outside = new List<double>();
         var descendants = joints.Select(j => j.Limit.PmxIndex).ToHashSet();
         var model = before.Models[r.Actor].Model;
+        int boneCount = model.Bones.Count;
         bool InChain(int i)
         {
-            while (i >= 0)
+            int steps = 0;
+            while ((uint)i < (uint)boneCount && steps++ <= boneCount)
             {
                 if (descendants.Contains(i)) return true;
                 i = model.Bones[i].ParentIndex;
@@ -191,6 +207,7 @@ static class FkAudit
         if (r.Start > 0) samples.Insert(0,r.Start-.5);
         if (r.End <= a.DurationFrames) samples.Add(r.End-.5);
         double peakError = 0;
+        int maxDegenerateTargetFaces = 0;
         foreach (double t in samples)
         {
             a.Seek(t);
@@ -215,6 +232,8 @@ static class FkAudit
             var old = original[(int)t];
             var current = probe.Sample(b);
             Require(current.Target == old.Target, "moving target changed by candidate");
+            if (r.Mode == "contact")
+                maxDegenerateTargetFaces = Math.Max(maxDegenerateTargetFaces, Math.Max(old.Degenerate, current.Degenerate));
             double error = FkSolve.Residual(r,current);
             peakError = Math.Max(peakError,error);
             if (!MeetsGoal(r,current,error))
@@ -229,12 +248,15 @@ static class FkAudit
         var clip = new Lazy<MotionClip>(() => MmdBoneMotionAdapter.Convert(
             b.Plan.Models.Single(m => m.Source.Index == r.Actor).Motion));
         var motion = Motions(after, joints, r, b.DurationFrames, clip);
-        var report = new
-        {
-            motion, review, peakError, changedWorldBones = changed, unchangedGuards = outside,
-            interpolation = "dense keys, both endpoints fixed; rotation bytes only",
-            unknown = new[] { "unprobed contact, torso overlap and foot slip", "visibility", "physics", "lighting", "external player" }
-        };
-        return new(report, peakError, changed.Count);
+        string[]? warnings = maxDegenerateTargetFaces > 0
+            ? [FkSolve.DegenerateTargetWarning(maxDegenerateTargetFaces)]
+            : null;
+        var report = new AuditReport(
+            motion, review, peakError, changed, outside,
+            "dense keys, both endpoints fixed; rotation bytes only",
+            ["unprobed contact, torso overlap and foot slip", "visibility", "physics", "lighting", "external player"],
+            maxDegenerateTargetFaces > 0 ? maxDegenerateTargetFaces : null,
+            warnings);
+        return new(report, peakError, changed.Count, maxDegenerateTargetFaces);
     }
 }

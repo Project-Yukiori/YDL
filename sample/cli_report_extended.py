@@ -122,8 +122,8 @@ def make_secret_pmx(**kwargs) -> bytes:
     return replaced
 
 
-def make_map(folder: Path, pmm_path: Path, pmx_by_actor: dict[int, Path]) -> tuple[Path, list[str]]:
-    actors = ordinary("assets", pmm_path, 932)["actors"]
+def make_map(folder: Path, pmm_path: Path, pmx_by_actor: dict[int, Path], page: int = 932) -> tuple[Path, list[str]]:
+    actors = ordinary("assets", pmm_path, page)["actors"]
     recs = {a["index"]: a["record"] for a in actors}
     entries = [dict(actor=idx, record=recs[idx], file=str(path.resolve())) for idx, path in pmx_by_actor.items()]
     map_path = write_json(folder / "secret_map.json", dict(actors=entries))
@@ -911,10 +911,10 @@ def test_vmd_commands():
 
     ord_dir, _, _, ord_book, ord_rev = setup("ord_local", False)
     rep_dir, _, rep_src, rep_book, rep_rev = setup("rep_local", False)
-    ext_dir, ext_prefix, _, ext_book, ext_rev = setup("rep_ext", True)
+    ext_dir, ext_prefix, ext_src, ext_book, ext_rev = setup("rep_ext", True)
     assert ord_rev == rep_rev
 
-    # 6a. vmd-draft parity (actor + camera extended) + errors + --pmx/--pmx-map rejection
+    # 6a. vmd-draft parity (actor + camera extended) + errors + --pmx/--pmx-map support & guards
     for proj, mode in ((ord_dir, "ord"), (rep_dir, "rep")):
         avmd = proj / "actor.vmd"
         cvmd = proj / "cam.vmd"
@@ -972,13 +972,64 @@ def test_vmd_commands():
                 take=[dict(track="m7/b1", frame=30, action="x")]))
             reported("vmd-draft", rep_book, corrupt_vmd, req_bad_vmd, proj / "blocked.json",
                      fail="decode", code="rejected", arg=4, watch=proj)
-            # Reject --pmx and --pmx-map on vmd-draft!
-            recs = {a["index"]: a["record"] for a in ordinary("assets", rep_src, 932)["actors"]}
-            _, bad_prefix = make_map(proj, rep_src, {7: ext_pmx})
-            reported("--pmx", 7, recs[7], ext_pmx, "vmd-draft", rep_book, avmd, req_a, proj / "blocked.json",
-                     fail="arguments", code="invalidArguments", watch=proj)
-            reported(*bad_prefix, "vmd-draft", rep_book, avmd, req_a, proj / "blocked.json",
-                     fail="arguments", code="invalidArguments", watch=proj)
+            # External --pmx and --pmx-map on vmd-draft succeed with zero canary leaks and strict guards
+            ext_avmd = ext_dir / "actor.vmd"
+            ext_cvmd = ext_dir / "cam.vmd"
+            ext_avmd.write_bytes(actor_vmd_bytes)
+            ext_cvmd.write_bytes(cam_vmd_bytes)
+            ext_req_a = write_json(ext_dir / "draft_a_req.json", dict(
+                revision=ext_rev, sourceSha256=sha256_bytes(actor_vmd_bytes),
+                actor=7, modelSha256=sha256_bytes(pmx_bytes), start=0, end=76,
+                take=[dict(track="m7/b1", frame=30, action="x"),
+                      dict(track="m7/b1", frame=30, action="curveX"),
+                      dict(track="m7/f0", frame=34, action="weight")]))
+            ext_req_c = write_json(ext_dir / "draft_c_req.json", dict(
+                revision=ext_rev, sourceSha256=sha256_bytes(cam_vmd_bytes),
+                actor=7, modelSha256=sha256_bytes(pmx_bytes), start=0, end=76, extended=True,
+                take=[dict(track="camera", frame=19, action="distance"),
+                      dict(track="camera", frame=20, action="distance")]))
+            ext_out_a = ext_dir / "draft_a.json"
+            ext_out_c = ext_dir / "draft_c.json"
+            r_ext_da = reported(*ext_prefix, "vmd-draft", ext_book, ext_avmd, ext_req_a, ext_out_a)
+            r_ext_dc = reported(*ext_prefix, "vmd-draft", ext_book, ext_cvmd, ext_req_c, ext_out_c)
+            assert ext_out_a.read_bytes() == o_da_bytes and ext_out_c.read_bytes() == o_dc_bytes
+            check_canaries(ext_out_a.read_bytes(), "ext_out_a")
+            check_canaries(ext_out_c.read_bytes(), "ext_out_c")
+            assert r_ext_da == {
+                "revision": ext_rev, "actor": 7,
+                "sourceSha256": sha256_bytes(actor_vmd_bytes),
+                "draftSha256": o_da["draftSha256"],
+                "start": 0, "end": 76, "camera": False, "extended": False,
+                "editCount": 3, "recordCount": len(o_da["records"]), "adoptedFieldCount": 3,
+            }
+            assert r_ext_dc == {
+                "revision": ext_rev, "actor": 7,
+                "sourceSha256": sha256_bytes(cam_vmd_bytes),
+                "draftSha256": o_dc["draftSha256"],
+                "start": 0, "end": 76, "camera": True, "extended": True,
+                "editCount": 2, "recordCount": len(o_dc["records"]), "adoptedFieldCount": 2,
+            }
+            ext_recs = {a["index"]: a["record"] for a in ordinary("assets", ext_src, 932)["actors"]}
+            ext_pmx_prefix = ["--pmx", 7, ext_recs[7], ext_pmx, "--pmx", 19, ext_recs[19], ext_pmx]
+            ext_out_pmx = ext_dir / "draft_pmx.json"
+            assert reported(*ext_pmx_prefix, "vmd-draft", ext_book, ext_avmd, ext_req_a, ext_out_pmx) == r_ext_da
+            assert ext_out_pmx.read_bytes() == o_da_bytes
+
+            # Negative guards: missing selection, stale record, wrong PMX file, out-of-folder .vmd and output
+            reported("vmd-draft", ext_book, ext_avmd, ext_req_a, ext_dir / "blocked.json",
+                     fail="open", code="rejected", arg=3, watch=ext_dir)
+            reported("--pmx", 7, ext_recs[19], ext_pmx, "--pmx", 19, ext_recs[19], ext_pmx,
+                     "vmd-draft", ext_book, ext_avmd, ext_req_a, ext_dir / "blocked.json",
+                     fail="binding", code="rejected", arg=4, watch=ext_dir)
+            wrong_pmx = vault / "SecretActor_wrong.pmx"
+            wrong_pmx.write_bytes(pmx_bytes.replace(text("SecretActor"), text("OtherSecret"), 1))
+            reported("--pmx", 7, ext_recs[7], wrong_pmx, "--pmx", 19, ext_recs[19], ext_pmx,
+                     "vmd-draft", ext_book, ext_avmd, ext_req_a, ext_dir / "blocked.json",
+                     fail="open", code="rejected", arg=11, watch=ext_dir)
+            reported(*ext_prefix, "vmd-draft", ext_book, avmd, ext_req_a, ext_dir / "blocked.json",
+                     fail="decode", code="rejected", arg=len(ext_prefix) + 4, watch=ext_dir)
+            reported(*ext_prefix, "vmd-draft", ext_book, ext_avmd, ext_req_a, folder / "outside_draft.json",
+                     fail="save", code="rejected", arg=len(ext_prefix) + 6, watch=ext_dir)
 
     # 6b. vmd-preview & vmd-copy (actor + camera, local + --pmx-map, stale token, save arg=prefix+7, Conflict)
     for proj, prefix, book, rev, mode in (
@@ -1056,7 +1107,109 @@ def test_vmd_commands():
     reported(*cprefix, "vmd-preview", cbook, creq, fail="encode", code="rejected", arg=6, watch=conf_dir)
     reported(*cprefix, "vmd-copy", cbook, creq, "0" * 64, "--accept-loss", conf_dir / "blocked.vmd",
              fail="encode", code="rejected", arg=6, watch=conf_dir)
-    ok("vmd-draft, vmd-preview, vmd-copy parity, Conflict leak-free, approval, save (prefix+7) and --pmx-map checks")
+
+    # 6d. vmd-preview / vmd-copy GAP-06 options: --model-header, --codepage 936, --skip-unencodable-tracks
+    # Header override (canary header value must never leak in --report-v1!)
+    r_hdr = reported(*cprefix, "vmd-preview", cbook, creq, "--model-header", "SecretHeaderCanary")
+    assert r_hdr["codePage"] == 932 and r_hdr["modelHeaderOverridden"] is True and r_hdr["trackCount"] == 1
+    out_hdr = conf_dir / "hdr_override.vmd"
+    assert reported(*cprefix, "vmd-copy", cbook, creq, r_hdr["token"], "--accept-loss", out_hdr,
+                    "--model-header", "SecretHeaderCanary") == r_hdr
+    assert out_hdr.read_bytes()[30:50] == b"SecretHeaderCanary\0\0"
+    reported(*cprefix, "vmd-copy", cbook, creq, r_hdr["token"], "--accept-loss", conf_dir / "blocked.vmd",
+             "--model-header", "OtherHeader", fail="approval", code="approvalRejected", arg=len(cprefix) + 5, watch=conf_dir)
+
+    # CP936 export via CLI flags and via JSON request fields
+    r_cp936 = reported(*cprefix, "vmd-preview", cbook, creq, "--model-header", "测试模型", "--codepage", "936")
+    assert r_cp936["codePage"] == 936 and r_cp936["modelHeaderOverridden"] is True
+    out_cp936 = conf_dir / "cp936.vmd"
+    assert reported(*cprefix, "vmd-copy", cbook, creq, r_cp936["token"], "--accept-loss", out_cp936,
+                    "--model-header", "测试模型", "--codepage", "936") == r_cp936
+    assert out_cp936.read_bytes()[30:50] == "测试模型".encode("cp936").ljust(20, b"\0")
+    assert out_cp936.read_bytes()[54:69] == "右腕".encode("cp936").ljust(15, b"\0")
+    json_936_req = write_json(conf_dir / "req_936.json", dict(
+        revision=crev, actor=7, tracks=["m7/b1"], modelHeader="测试模型", codePage=936))
+    assert reported(*cprefix, "vmd-preview", cbook, json_936_req) == r_cp936
+
+    # Skip unencodable/oversized tracks (CP936 PMM with CP932-unencodable Chinese bone + canary oversized bone)
+    skip_dir = folder / "skip_tracks"
+    skip_dir.mkdir()
+    (skip_dir / "marker.x").write_text("xof 0303txt 0032", encoding="ascii")
+    raw_seed_pmm = skip_dir / "seed.pmm"
+    ordinary("sample", raw_seed_pmm)
+    cp936_pmm_bytes = raw_seed_pmm.read_bytes()
+    for src_name, dst_name in [
+        ("根", "根"), ("右腕", "右腕"), ("右ひじ", "右ひじ"),
+        ("右手首", "右手首"), ("右人指１", "右人指１"), ("頭", "头发"), ("笑い", "笑い"),
+    ]:
+        old_raw = src_name.encode("cp932")
+        new_raw = dst_name.encode("cp936")
+        old_tok = bytes([len(old_raw)]) + old_raw
+        new_tok = bytes([len(new_raw)]) + new_raw
+        assert cp936_pmm_bytes.count(old_tok) == 2, src_name
+        cp936_pmm_bytes = cp936_pmm_bytes.replace(old_tok, new_tok)
+    cp936_pmm = skip_dir / "cp936_scene.pmm"
+    cp936_pmm.write_bytes(cp936_pmm_bytes)
+    cp936_pmx_bytes = model().replace(text("Twin"), text("SecretActor_\u2603"), 1).replace(text("頭"), text("头发"), 1)
+    cp936_pmx = vault / "SecretActor_cp936.pmx"
+    cp936_pmx.write_bytes(cp936_pmx_bytes)
+    _, sprefix = make_map(skip_dir, cp936_pmm, {7: cp936_pmx, 19: cp936_pmx}, page=936)
+    sscope = write_json(skip_dir / "scope.json", dict(actor=7, start=0, end=76, tracks=["m7/b1", "m7/b5", "camera"], locks=[], cuts=[19]))
+    sbook = skip_dir / "book.ydlp"
+    ordinary(*sprefix, "import", cp936_pmm, 936, sscope, sbook)
+    srev = ordinary(*sprefix, "info", sbook)["revision"]
+    sreq_both = write_json(skip_dir / "req_both.json", dict(revision=srev, actor=7, tracks=["m7/b1", "m7/b5"]))
+    sreq_only_bad = write_json(skip_dir / "req_bad.json", dict(revision=srev, actor=7, tracks=["m7/b5"]))
+    sreq_cam = write_json(skip_dir / "req_cam.json", dict(revision=srev, actor=None, tracks=["camera"]))
+
+    # CP932 without skip fails Conflict; CP932 with --skip-unencodable-tracks skips m7/b5 and records explicit loss
+    reported(*sprefix, "vmd-preview", sbook, sreq_both, "--model-header", "Short",
+             fail="encode", code="rejected", arg=len(sprefix) + 4, watch=skip_dir)
+    o_skip = ordinary(*sprefix, "vmd-preview", sbook, sreq_both, "--model-header", "Short", "--skip-unencodable-tracks")
+    assert o_skip["report"]["modelHeader"] == "Short"
+    assert [t["id"] for t in o_skip["report"]["tracks"]] == ["m7/b1"]
+    assert o_skip["report"]["skippedTracks"] == [{"id": "m7/b5", "kind": "bone", "reason": "unencodable in CP932"}]
+    assert any("m7/b5" in line for line in o_skip["report"]["losses"])
+    r_skip = reported(*sprefix, "vmd-preview", sbook, sreq_both, "--model-header", "Short", "--skip-unencodable-tracks")
+    assert r_skip["token"] == o_skip["token"] and r_skip["trackCount"] == 1 and r_skip["skippedTrackCount"] == 1
+    out_skip = skip_dir / "skipped.vmd"
+    assert reported(*sprefix, "vmd-copy", sbook, sreq_both, r_skip["token"], "--accept-loss", out_skip,
+                    "--model-header", "Short", "--skip-unencodable-tracks") == r_skip
+
+    # CP936 keeps BOTH m7/b1 ("右腕") and m7/b5 ("头发") without skipping
+    r_both_936 = reported(*sprefix, "vmd-preview", sbook, sreq_both, "--model-header", "测试模型", "--codepage", "936")
+    assert r_both_936["codePage"] == 936 and r_both_936["trackCount"] == 2 and "skippedTrackCount" not in r_both_936
+    out_both_936 = skip_dir / "both_936.vmd"
+    assert reported(*sprefix, "vmd-copy", sbook, sreq_both, r_both_936["token"], "--accept-loss", out_both_936,
+                    "--model-header", "测试模型", "--codepage", "936") == r_both_936
+    assert "头发".encode("cp936") in out_both_936.read_bytes()
+
+    # All tracks skipped -> clean rejection
+    reported(*sprefix, "vmd-preview", sbook, sreq_only_bad, "--model-header", "Short", "--skip-unencodable-tracks",
+             fail="encode", code="rejected", arg=len(sprefix) + 4, watch=skip_dir)
+
+    # Invalid flags, CLI-vs-JSON conflicts, and camera option rejections
+    reported(*sprefix, "vmd-preview", sbook, sreq_both, "--codepage", "933",
+             fail="arguments", code="invalidArguments", arg=len(sprefix) + 6, watch=skip_dir)
+    reported(*sprefix, "vmd-preview", sbook, sreq_both, "--bogus",
+             fail="arguments", code="invalidArguments", arg=len(sprefix) + 5, watch=skip_dir)
+    reported(*sprefix, "vmd-preview", sbook, sreq_both, "--codepage", "936", "--codepage", "936",
+             fail="arguments", code="invalidArguments", arg=len(sprefix) + 7, watch=skip_dir)
+    reported(*cprefix, "vmd-preview", cbook, json_936_req, "--codepage", "932",
+             fail="request", code="rejected", arg=len(cprefix) + 4, watch=conf_dir)
+    reported(*sprefix, "vmd-preview", sbook, sreq_cam, "--model-header", "Cam",
+             fail="request", code="rejected", arg=len(sprefix) + 4, watch=skip_dir)
+    reported(*sprefix, "vmd-preview", sbook, sreq_cam, "--codepage", "936",
+             fail="request", code="rejected", arg=len(sprefix) + 4, watch=skip_dir)
+    reported(*sprefix, "vmd-preview", sbook, sreq_cam, "--skip-unencodable-tracks",
+             fail="request", code="rejected", arg=len(sprefix) + 4, watch=skip_dir)
+
+    # Leading options before project path still report the exact 1-based argument index of project.ydlp
+    reported("vmd-preview", "--codepage", "936", skip_dir / "missing.ydlp", sreq_both,
+             fail="open", code="ioFailure", arg=5, watch=skip_dir)
+    reported(*sprefix, "vmd-preview", "--codepage", "936", skip_dir / "missing.ydlp", sreq_both,
+             fail="open", code="ioFailure", arg=len(sprefix) + 5, watch=skip_dir)
+    ok("vmd-draft, vmd-preview, vmd-copy parity, GAP-06 options, Conflict leak-free, approval, save (prefix+7) and --pmx-map checks")
 
 
 # =====================================================================

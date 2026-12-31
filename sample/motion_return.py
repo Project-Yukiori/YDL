@@ -237,11 +237,86 @@ cli("vmd-draft", book, actor, out / "actor-request.json", out / "blocked.ydlp", 
 cli("vmd-draft", book, actor, out / "actor-request.json", str(template) + ":blocked.json",
     error="invalid local draft path")
 cli("--pmx", 7, "denied", pmx, "vmd-draft", book, actor, out / "actor-request.json", out / "blocked.json",
-    error="external PMX not supported")
+    error="stale PMM record")
 sub = out / "sub"
 sub.mkdir()
 (sub / "other.vmd").write_bytes(actor.read_bytes())
 reject("template directory", sub / "other.vmd")
+
+# Positive --pmx and --pmx-map vmd-draft tests (roundtrip, same-folder guard, zero path leak)
+vault = out / "secret_vault"
+vault.mkdir()
+ext_pmx = vault / "SecretActor.pmx"
+ext_pmx.write_bytes(model())
+(vault / "white.bmp").write_bytes(bitmap((255, 255, 255)))
+ext_dir = out / "ext_proj"
+ext_dir.mkdir()
+ext_pmm = ext_dir / "twins.pmm"
+ext_pmm.write_bytes(raw)
+(ext_dir / "marker.x").write_text("xof 0303txt 0032", encoding="ascii")
+ext_actor = ext_dir / "local.vmd"
+ext_actor.write_bytes(actor.read_bytes())
+ext_camera = ext_dir / "shot.vmd"
+ext_camera.write_bytes(camera.read_bytes())
+ext_recs = {a["index"]: a["record"] for a in cli("assets", ext_pmm, 932)["actors"]}
+pmx_prefix = ["--pmx", 7, ext_recs[7], ext_pmx, "--pmx", 19, ext_recs[19], ext_pmx]
+ext_map = ext_dir / "secret_map.json"
+ext_map.write_text(json.dumps(dict(actors=[
+    dict(actor=7, record=ext_recs[7], file=str(ext_pmx)),
+    dict(actor=19, record=ext_recs[19], file=str(ext_pmx)),
+])), encoding="utf-8")
+map_prefix = ["--pmx-map", ext_map]
+ext_scope = ext_dir / "scope.json"
+ext_scope.write_text(json.dumps(scope), encoding="utf-8")
+ext_book = ext_dir / "ext.ydlp"
+cli(*map_prefix, "import", ext_pmm, 932, ext_scope, ext_book)
+ext_rev = cli(*map_prefix, "info", ext_book)["revision"]
+ext_req = ext_dir / "actor-request.json"
+ext_req.write_text(json.dumps(dict(
+    revision=ext_rev, sourceSha256=digest(ext_actor), actor=7,
+    modelSha256=digest(ext_pmx), start=0, end=76, take=take)), encoding="utf-8")
+ext_cam_req = ext_dir / "camera-request.json"
+ext_cam_req.write_text(json.dumps(dict(
+    revision=ext_rev, sourceSha256=digest(ext_camera), actor=7,
+    modelSha256=digest(ext_pmx), start=0, end=76, take=cuts)), encoding="utf-8")
+
+
+def cli_external(*args, error=None):
+    if error:
+        before = snapshot()
+    p = subprocess.run(["dotnet", dll, *map(str, args)], capture_output=True)
+    combined = p.stdout + p.stderr
+    for secret in (b"secret_vault", b"SecretActor.pmx", b"secret_map.json"):
+        assert secret not in combined, (secret, args[:4], combined[:400])
+    if error:
+        assert p.returncode == 1 and error in json.loads(p.stderr)["error"], (args[:4], p.stderr)
+        assert before == snapshot()
+        return None
+    assert p.returncode == 0, (args[:4], p.stderr)
+    return json.loads(p.stdout) if p.stdout else None
+
+
+ext_patch_pmx = ext_dir / "draft-pmx.json"
+rep_pmx = cli_external(*pmx_prefix, "vmd-draft", ext_book, ext_actor, ext_req, ext_patch_pmx)
+assert ext_patch_pmx.read_bytes() == patch.read_bytes()
+assert b"secret_vault" not in ext_patch_pmx.read_bytes() and b"SecretActor" not in ext_patch_pmx.read_bytes()
+assert rep_pmx["changes"] == cli_external(*pmx_prefix, "preview", ext_book, ext_patch_pmx)["changes"]
+
+ext_patch_map = ext_dir / "draft-map.json"
+rep_map = cli_external(*map_prefix, "vmd-draft", ext_book, ext_actor, ext_req, ext_patch_map)
+assert ext_patch_map.read_bytes() == patch.read_bytes() and rep_map == rep_pmx
+
+ext_cam_patch = ext_dir / "draft-cam.json"
+rep_cam = cli_external(*map_prefix, "vmd-draft", ext_book, ext_camera, ext_cam_req, ext_cam_patch)
+assert [c["after"] for c in rep_cam["changes"]] == [[-31], [-22]]
+
+cli_external("vmd-draft", ext_book, ext_actor, ext_req, ext_dir / "blocked.json", error="explicit PMX")
+cli_external("--pmx", 7, "denied", ext_pmx, "--pmx", 19, ext_recs[19], ext_pmx,
+             "vmd-draft", ext_book, ext_actor, ext_req, ext_dir / "blocked.json", error="stale PMM record")
+cli_external(*map_prefix, "vmd-draft", ext_book, actor, ext_req, ext_dir / "blocked.json", error="template directory")
+cli_external(*map_prefix, "vmd-draft", ext_book, ext_actor, ext_req, out / "blocked.json", error="template directory")
+ok("external --pmx and --pmx-map vmd-draft roundtrip, same-folder guard and zero path leak")
+
 assert raw == template.read_bytes() and not list(out.rglob("*.tmp"))
 assert actor.read_bytes() == vmd("Twin", [bone(), bone(frame=40)], [morph()])
 assert camera.read_bytes() == vmd("カメラ・照明", cameras=[shot(19, -31), shot(20, -22)])
