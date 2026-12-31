@@ -1095,6 +1095,17 @@ internal static class YukioriRender
                     }
                 });
             }
+            else if (useBepuPhysics && loaded.Session.CaptureAuthoredContent().Motions.Any(m => !m.PhysicsEnabled && m.Model.RigidBodies.Count > 0))
+            {
+                loaded.Session.Edit(edit =>
+                {
+                    for (int i = 0; i < edit.Motions.Count; i++)
+                    {
+                        if (!edit.Motions[i].PhysicsEnabled && edit.Motions[i].Model.RigidBodies.Count > 0)
+                            edit.Motions[i] = edit.Motions[i] with { PhysicsEnabled = true };
+                    }
+                });
+            }
 
             return new PreparedRenderProject(loaded, indoorLightsAdded);
         }
