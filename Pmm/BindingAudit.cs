@@ -6,12 +6,12 @@ static class BindingAudit
 {
     internal sealed record Target(string Name, int Index);
     internal sealed record Row(string Id, PmmString Raw, IReadOnlyList<PmmNameCandidate> Meanings,
-        Target[] Candidates, string? Previous)
+        Target[] Candidates, string? Previous, LocalAxisBasis? LocalAxis = null)
     {
         public string RawHex => Convert.ToHexString(Raw.RawBytes.ToArray());
         public object Readings => Meanings.Select(c => new { page = c.AnsiCodePage, name = c.Value });
         public Template.Binding? Binding { get; } = Candidates is [var match] && Previous == null
-            ? new(Id, Raw.Value, match.Index, match.Name) : null;
+            ? new(Id, Raw.Value, match.Index, match.Name, LocalAxis) : null;
 
         // The first-error CLI contract predates the full report.
         public object Failure(int actor) => new
@@ -22,7 +22,8 @@ static class BindingAudit
     }
 
     // Lazy so import still stops at the first invalid track, in PMM order.
-    internal static IEnumerable<Row> Match(int actor, string kind, IReadOnlyList<PmmString> names, IEnumerable<string> targets)
+    internal static IEnumerable<Row> Match(int actor, string kind, IReadOnlyList<PmmString> names,
+        IEnumerable<string> targets, IReadOnlyList<PmxBone>? bones = null)
     {
         var byName = targets.Select((name, index) => new Target(name, index))
             .ToLookup(item => item.Name, StringComparer.Ordinal);
@@ -37,7 +38,11 @@ static class BindingAudit
             string? previous = null;
             if (matches is [var target] && !claimed.TryAdd(target.Index, id))
                 previous = claimed[target.Index];
-            yield return new(id, raw, meanings, matches, previous);
+            LocalAxisBasis? localAxis = bones != null && matches is [var bound] && previous == null &&
+                (uint)bound.Index < (uint)bones.Count
+                ? LocalAxisOf(bones[bound.Index])
+                : null;
+            yield return new(id, raw, meanings, matches, previous, localAxis);
         }
     }
 
@@ -55,7 +60,7 @@ static class BindingAudit
     static object[] Table(int actor, string kind, IReadOnlyList<PmmString> names, PmxModel? model,
         IEnumerable<string>? targets, out bool unique, out int issueCount)
     {
-        var rows = Match(actor, kind, names, targets ?? []).ToArray();
+        var rows = Match(actor, kind, names, targets ?? [], kind == "b" ? model?.Bones : null).ToArray();
         var conflicts = rows.Where(r => r.Previous != null).Select(r => r.Previous!).ToHashSet();
         unique = model != null && rows.All(r => r.Binding != null);
         int affected = 0;

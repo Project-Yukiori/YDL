@@ -11,22 +11,61 @@ static class Hinge
         return Vector3.Normalize(a);
     }
 
+    internal static bool TryLocalBasis(PmxBone bone, out Vector3 x, out Vector3 y, out Vector3 z)
+    {
+        if (!bone.Flags.HasFlag(PmxBoneFlags.LocalAxis))
+        {
+            x = Vector3.UnitX;
+            y = Vector3.UnitY;
+            z = Vector3.UnitZ;
+            return true;
+        }
+        x = y = z = default;
+        if (!float.IsFinite(bone.LocalXAxis.LengthSquared()) || bone.LocalXAxis.LengthSquared() <= 0 ||
+            !float.IsFinite(bone.LocalZAxis.LengthSquared()) || bone.LocalZAxis.LengthSquared() <= 0)
+            return false;
+        var lx = Vector3.Normalize(bone.LocalXAxis);
+        var lzRaw = Vector3.Normalize(bone.LocalZAxis);
+        if (Math.Abs(Vector3.Dot(lx, lzRaw)) > 1e-3)
+            return false;
+        var lyRaw = Vector3.Cross(lzRaw, lx);
+        if (!float.IsFinite(lyRaw.LengthSquared()) || lyRaw.LengthSquared() <= 1e-12f)
+            return false;
+        var ly = Vector3.Normalize(lyRaw);
+        var lzCross = Vector3.Cross(lx, ly);
+        if (!float.IsFinite(lzCross.LengthSquared()) || lzCross.LengthSquared() <= 1e-12f)
+            return false;
+        x = lx;
+        y = ly;
+        z = Vector3.Normalize(lzCross);
+        return true;
+    }
+
+    internal static (Vector3 X, Vector3 Y, Vector3 Z) LocalBasis(PmxBone bone, string id)
+    {
+        if (!bone.Flags.HasFlag(PmxBoneFlags.LocalAxis))
+            return (Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ);
+        var x = Unit(bone.LocalXAxis);
+        var zRaw = Unit(bone.LocalZAxis);
+        Require(Math.Abs(Vector3.Dot(x, zRaw)) <= 1e-3, "nonorthogonal PMX axes " + id);
+        var yRaw = Vector3.Cross(zRaw, x);
+        Require(float.IsFinite(yRaw.LengthSquared()) && yRaw.LengthSquared() > 1e-12f, "nonorthogonal PMX axes " + id);
+        var y = Vector3.Normalize(yRaw);
+        var zCross = Vector3.Cross(x, y);
+        Require(float.IsFinite(zCross.LengthSquared()) && zCross.LengthSquared() > 1e-12f, "nonorthogonal PMX axes " + id);
+        var z = Vector3.Normalize(zCross);
+        return (x, y, z);
+    }
+
     public static Vector3 Axis(Template scene, string id, string axis)
     {
         var actor = scene.Doc.Models.Single(m => id.StartsWith($"m{m.Index}/b", StringComparison.Ordinal));
         var bone = scene.Models[actor.Index].Model.Bones[scene.Bound(id).PmxIndex];
         Require(bone.Flags.HasFlag(PmxBoneFlags.AllowRotate), "rotation disabled " + id);
-        var x = Vector3.UnitX;
-        var z = Vector3.UnitZ;
-        if (bone.Flags.HasFlag(PmxBoneFlags.LocalAxis))
-        {
-            x = Unit(bone.LocalXAxis);
-            z = Unit(bone.LocalZAxis);
-            Require(Math.Abs(Vector3.Dot(x,z)) <= 1e-6, "nonorthogonal PMX axes " + id);
-        }
+        var (x, y, z) = LocalBasis(bone, id);
         var direction = axis switch
         {
-            "X" => x, "Y" => Unit(Vector3.Cross(z,x)), "Z" => z,
+            "X" => x, "Y" => y, "Z" => z,
             _ => throw new InvalidDataException("unknown hinge axis")
         };
         if (bone.Flags.HasFlag(PmxBoneFlags.FixedAxis))
@@ -74,10 +113,36 @@ static class Hinge
         }
         return angle;
     }
+
+    internal static void ValidateUnitKey(Quaternion q)
+    {
+        Require(float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W) &&
+            Math.Abs(q.LengthSquared() - 1) < 1e-6, "requires normalized single-axis FK keys");
+    }
+
+    internal static double ProjectedNeighborAngle(Quaternion q, Vector3 axis, double referenceDegrees,
+        JointLimit? limits = null)
+    {
+        ValidateUnitKey(q);
+        var qRef = Rotation(axis, referenceDegrees);
+        float dot = Quaternion.Dot(q, qRef);
+        Require(MathF.Abs(dot) > MultiAxis.HalfTurnDot, "ambiguous rotation arc");
+        if (dot < 0) q = -q;
+        var v = new Vector3(q.X, q.Y, q.Z);
+        if (q.W > 0 && EncodedOnAxis(v, axis))
+            return SampleAngle(q, axis, limits);
+        double s = (double)q.X * axis.X + (double)q.Y * axis.Y + (double)q.Z * axis.Z;
+        double w = q.W;
+        Require(s * s + w * w > 1e-12, "ambiguous rotation arc");
+        double twist = Math.Atan2(s, w) * 360.0 / Math.PI;
+        while (twist - referenceDegrees > 180.0) twist -= 360.0;
+        while (twist - referenceDegrees < -180.0) twist += 360.0;
+        return twist;
+    }
 }
 
 // Absolute factorized local Euler composition/decomposition for 2 or 3 orthogonal
-// cardinal axes on a single free bone: q = Q(u_{m-1}, a_{m-1}) * ... * Q(u_0, a_0).
+// local axes on a single free bone: q = Q(u_{m-1}, a_{m-1}) * ... * Q(u_0, a_0).
 static class MultiAxis
 {
     public const float HalfTurnDot = 1e-5f;
@@ -87,9 +152,12 @@ static class MultiAxis
     static QuatD AxisQuat(Vector3 axis, double degrees)
     {
         Require(double.IsFinite(degrees) && degrees is > -180 and < 180, "invalid hinge angle");
+        double ax = axis.X, ay = axis.Y, az = axis.Z;
+        double len = Math.Sqrt(ax * ax + ay * ay + az * az);
+        Require(double.IsFinite(len) && len > 0.0, "degenerate PMX axis");
         double half = degrees * Math.PI / 360.0;
-        double s = Math.Sin(half), c = Math.Cos(half);
-        return new(axis.X * s, axis.Y * s, axis.Z * s, c);
+        double s = Math.Sin(half) / len, c = Math.Cos(half);
+        return new(ax * s, ay * s, az * s, c);
     }
 
     static QuatD Mul(QuatD a, QuatD b) => new(
@@ -172,19 +240,20 @@ static class MultiAxis
         Require(names.Length is 2 or 3, "invalid multi-axis group " + track);
         var bone = scene.Models[actor].Model.Bones[scene.Bound(track).PmxIndex];
         const PmxBoneFlags required = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl;
-        const PmxBoneFlags unsupported = PmxBoneFlags.FixedAxis | PmxBoneFlags.LocalAxis | PmxBoneFlags.Ik |
+        const PmxBoneFlags unsupported = PmxBoneFlags.FixedAxis | PmxBoneFlags.Ik |
             PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate | PmxBoneFlags.DeformOuterParent |
             PmxBoneFlags.DeformAfterPhysics;
         Require((bone.Flags & required) == required && (bone.Flags & unsupported) == 0,
             "unsupported local rotation controls " + track);
+        var (lx, ly, lz) = Hinge.LocalBasis(bone, track);
         var axes = new Vector3[names.Length];
         for (int i = 0; i < names.Length; i++)
         {
             axes[i] = names[i] switch
             {
-                "X" => Vector3.UnitX,
-                "Y" => Vector3.UnitY,
-                "Z" => Vector3.UnitZ,
+                "X" => lx,
+                "Y" => ly,
+                "Z" => lz,
                 _ => throw new InvalidDataException("unknown hinge axis")
             };
         }
@@ -213,7 +282,7 @@ static class MultiAxis
         {
             var u0 = axes[0];
             var u1 = axes[1];
-            var u2 = Vector3.Cross(u1, u0);
+            var u2 = Vector3.Normalize(Vector3.Cross(u1, u0));
             var v = (qd.X, qd.Y, qd.Z);
             double q0 = Dot(v, u0), q1 = Dot(v, u1), q2 = Dot(v, u2), qw = qd.W;
             if (strict)
@@ -224,7 +293,7 @@ static class MultiAxis
         }
         else
         {
-            double s = Vector3.Dot(Vector3.Cross(axes[0], axes[1]), axes[2]);
+            double s = Vector3.Dot(Vector3.Cross(axes[0], axes[1]), axes[2]) >= 0 ? 1.0 : -1.0;
             var r0 = RotateDouble(qd, axes[0]);
             var r1 = RotateDouble(qd, axes[1]);
             var r2 = RotateDouble(qd, axes[2]);

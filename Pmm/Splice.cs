@@ -19,13 +19,15 @@ static class Splice
         long Samples,
         string Units,
         string[] Unknown,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, object>? ActorEnds = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, object>? ActorEnds = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? CutsAdded = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? ScopeCuts = null);
 
     public static void Run(string[] args, ExternalPmx? selection)
     {
         var (book,source,scope,revision)=Open(args[1], selection);
         var request=Load<SpliceRequest>(args[2]);
-        var (scene,report)=Apply(source,scope,revision,request);
+        var (scene,_,report)=ApplyWithScope(source,scope,revision,request);
         var stamp=new SpliceStep(request,Hash(scene.Bytes));
         var next=book with { History=[..book.History,new Step(null,null,Keys:stamp)] };
         string token=Hash(Encode(next));
@@ -94,6 +96,12 @@ static class Splice
 
     public static (Template Scene,object Report) Apply(Template source,Scope scope,string revision,SpliceRequest request)
     {
+        var (scene,_,report)=ApplyWithScope(source,scope,revision,request);
+        return (scene,report);
+    }
+
+    public static (Template Scene,Scope Scope,object Report) ApplyWithScope(Template source,Scope scope,string revision,SpliceRequest request)
+    {
         if (request==null) throw new InvalidDataException("stale splice or actor binding");
         Require(revision==request.Revision,"stale splice or actor binding");
         var verifiedActors=new HashSet<int>();
@@ -139,6 +147,26 @@ static class Splice
         var changes=new List<SpliceChange>(ops.Length);
         foreach (var op in ops)
             changes.Add(SpliceChange.PlanChange(source,scope,op,last,ref budget));
+
+        int[] declaredCuts=changes
+            .SelectMany(c=>c.DeclaredCuts ?? [])
+            .Distinct()
+            .Order()
+            .ToArray();
+        int[]? cutsAdded=null;
+        int[]? scopeCuts=null;
+        Scope updatedScope=scope;
+        if (declaredCuts.Length>0)
+        {
+            int[] existingCuts=scope.Cuts ?? [];
+            int[] added=declaredCuts.Where(c=>Array.IndexOf(existingCuts,c)<0).Order().ToArray();
+            int[] merged=existingCuts.Union(declaredCuts).Order().ToArray();
+            for (int i=1;i<merged.Length;i++)
+                Require(merged[i]-merged[i-1]>=2,"adjacent camera cuts");
+            updatedScope=added.Length>0 ? scope with { Cuts=merged } : scope;
+            cutsAdded=added;
+            scopeCuts=updatedScope.Cuts ?? merged;
+        }
 
         var parts=changes
             .GroupBy(c=>(c.ActorIndex,c.Kind))
@@ -194,6 +222,8 @@ static class Splice
         VerifyCopy(source.Bytes,scene.Bytes,patches);
         foreach (var part in parts) part.Verify(scene.Doc,source.Bytes,scene.Bytes);
         Require(source.Doc.UnknownTail.SequenceEqual(scene.Doc.UnknownTail),"unknown tail changed");
+        if (declaredCuts.Length>0)
+            Plan.Validate(scene,updatedScope);
         var impacts=changes.Select(c=>c.Check(scene,newLast)).ToArray();
 
         int primaryActor=actorEnds.Count==1 ? actorEnds.Keys.Single() : (request.Actor ?? scope.Actor);
@@ -205,7 +235,7 @@ static class Splice
                 p=>p.Key.ToString(CultureInfo.InvariantCulture),
                 p=>(object)new { oldModelEnd=p.Value.OldEnd,newModelEnd=p.Value.NewEnd })
             : null;
-        return (scene,new SpliceReport(
+        return (scene,updatedScope,new SpliceReport(
             primaryActor,
             newLast,
             primaryOldEnd,
@@ -215,7 +245,9 @@ static class Splice
             request.SampleBudget-budget,
             "integer and half frames, local degrees, PMX units, morph weight",
             ["between samples","world IK, parenting, physics and contact","final image"],
-            multiActorEnds));
+            multiActorEnds,
+            cutsAdded,
+            scopeCuts));
     }
 
     public static (Template Scene,object Report,int AddedKeys) Bake(Template source,Scope scope,string revision,BakeKeys request)

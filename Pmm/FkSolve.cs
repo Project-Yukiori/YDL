@@ -11,7 +11,9 @@ record SolveRequest(string Revision, int Actor, int Start, int End, string Mode,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     PoseIntentRequest? PoseIntent = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    bool? BakeSparse = null);
+    bool? BakeSparse = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool AllowMultiAxisNeighbors = false);
 sealed class SolveFailure(string message, object evidence) : Exception(message)
 {
     public object Evidence { get; } = evidence;
@@ -173,9 +175,68 @@ static class FkSolve
         return edits;
     }
 
+    static bool IsOutsideParentSlotActive(PmmModel model, int slotIndex, int? windowStart = null, int? windowEnd = null)
+    {
+        static bool ActiveAt(PmmModelKeyframe key, int slot) =>
+            slot < key.OutsideParents.Count && key.OutsideParents[slot].ModelIndex != -1;
+
+        if (windowStart is not int ws || windowEnd is not int we)
+        {
+            if (ActiveAt(model.InitialModelKeyframe, slotIndex)) return true;
+            if (model.ModelKeyframes.Any(k => ActiveAt(k, slotIndex))) return true;
+            return slotIndex < model.OutsideParentStates.Count &&
+                model.OutsideParentStates[slotIndex].Parent.ModelIndex != -1;
+        }
+
+        PmmModelKeyframe? entering = null;
+        if (model.InitialModelKeyframe.Frame <= ws)
+            entering = model.InitialModelKeyframe;
+        else if (model.InitialModelKeyframe.Frame <= we && ActiveAt(model.InitialModelKeyframe, slotIndex))
+            return true;
+        foreach (var k in model.ModelKeyframes)
+        {
+            if (k.Frame <= ws && (entering == null || k.Frame >= entering.Frame))
+                entering = k;
+        }
+        if (entering != null && ActiveAt(entering, slotIndex)) return true;
+        foreach (var k in model.ModelKeyframes)
+            if (k.Frame > ws && k.Frame <= we && ActiveAt(k, slotIndex))
+                return true;
+        return model.ModelKeyframes.Count == 0 &&
+            slotIndex < model.OutsideParentStates.Count &&
+            model.OutsideParentStates[slotIndex].Parent.ModelIndex != -1;
+    }
+
+    static IEnumerable<PmmOutsideParent> OutsideParentsInWindow(PmmModel model, int ws, int we)
+    {
+        PmmModelKeyframe? entering = null;
+        if (model.InitialModelKeyframe.Frame <= ws)
+            entering = model.InitialModelKeyframe;
+        else if (model.InitialModelKeyframe.Frame <= we)
+            foreach (var op in model.InitialModelKeyframe.OutsideParents)
+                yield return op;
+        foreach (var k in model.ModelKeyframes)
+        {
+            if (k.Frame <= ws && (entering == null || k.Frame >= entering.Frame))
+                entering = k;
+        }
+        if (entering != null)
+            foreach (var op in entering.OutsideParents)
+                yield return op;
+        foreach (var k in model.ModelKeyframes)
+            if (k.Frame > ws && k.Frame <= we)
+                foreach (var op in k.OutsideParents)
+                    yield return op;
+        if (model.ModelKeyframes.Count == 0)
+            foreach (var s in model.OutsideParentStates)
+                yield return s.Parent;
+    }
+
     internal static void RequireIndependent(Template scene,int actor)
     {
-        Require(scene.Doc.Models.All(m => m.OutsideParentSubjectBoneIndices.Count == 0) &&
+        Require(scene.Doc.Models.All(m =>
+                !Enumerable.Range(0, m.OutsideParentSubjectBoneIndices.Count)
+                    .Any(s => IsOutsideParentSlotActive(m, s))) &&
             scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported outside parents or physics");
         var model = scene.Models[actor].Model;
         const PmxBoneFlags unsupported = PmxBoneFlags.Ik | PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate |
@@ -436,8 +497,11 @@ static class FkSolve
             }
         }
 
-        foreach (int subj in pmmModel.OutsideParentSubjectBoneIndices)
+        int opWindowStart = Math.Max(0, r.Start - 1), opWindowEnd = r.End;
+        for (int s = 0; s < pmmModel.OutsideParentSubjectBoneIndices.Count; s++)
         {
+            if (!IsOutsideParentSlotActive(pmmModel, s, opWindowStart, opWindowEnd)) continue;
+            int subj = pmmModel.OutsideParentSubjectBoneIndices[s];
             Require(subj >= 0 && (uint)subj < (uint)pmmModel.BoneNames.Count, "unsupported outside parents or physics");
             int pmxIdx = scene.Bound($"m{r.Actor}/b{subj}").PmxIndex;
             Require(!evalClosure.Contains(pmxIdx) && !descendants.Contains(pmxIdx) && !affected.Contains(pmxIdx),
@@ -454,12 +518,8 @@ static class FkSolve
         }
 
         foreach (var m in scene.Doc.Models)
-        {
-            foreach (var op in m.InitialModelKeyframe.OutsideParents) CheckOutsideParent(op);
-            foreach (var k in m.ModelKeyframes)
-                foreach (var op in k.OutsideParents) CheckOutsideParent(op);
-            foreach (var s in m.OutsideParentStates) CheckOutsideParent(s.Parent);
-        }
+            foreach (var op in OutsideParentsInWindow(m, opWindowStart, opWindowEnd))
+                CheckOutsideParent(op);
     }
 
     static GroupSpec[] ValidateStructure(Template scene, Scope scope, SolveRequest r)
@@ -475,13 +535,21 @@ static class FkSolve
             r.Joints.Select(j => j.Track).Distinct().Count() is >= 1 and <= 4 &&
             r.Joints[0].Track == r.Goal.Source, "invalid distal chain");
         if (r.Mode == "gaze")
+        {
             Require(r.Joints.All(j => j.Track == r.Goal.Source) && r.Joints.Length <= 3 &&
                 r.Goal.Point != null && r.Goal.Point.All(v => v == 0) && r.Goal.Vertex == null &&
                 r.MaxError < 180, "gaze requires a single pivot at its origin");
+            if (r.Goal.Tolerance is double tol)
+                Require(tol >= 0 && double.IsFinite(tol), "invalid contact tolerance");
+        }
         else
         {
             Require(r.Goal.TargetWorld == null, "targetWorld is only supported in gaze mode");
-            Require(r.MaxError <= r.Goal.Tolerance, "contact error exceeds contact band");
+            Require(r.Goal.TargetPoint != null, "invalid contact vector");
+            if (r.Goal.Tolerance is not double tol)
+                throw new InvalidDataException("missing contact tolerance");
+            Require(tol >= 0 && double.IsFinite(tol), "invalid contact tolerance");
+            Require(r.MaxError <= tol, "contact error exceeds contact band");
         }
         if (r.Goal.TargetWorld is { } tw)
         {

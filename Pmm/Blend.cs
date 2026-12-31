@@ -84,7 +84,7 @@ static class BlendCommand
         cli?.At("request",2,jsonInput:true);
         var r=Load<BlendRequest>(path);
         cli?.At("blend",2);
-        Require(r.Revision==revision && r.Actor==scope.Actor && r.ModelSha256==ModelProfile.ModelHash(scene,r.Actor),
+        Require(r.Revision==revision && scope.AllowsActor(r.Actor) && r.ModelSha256==ModelProfile.ModelHash(scene,r.Actor),
             "stale blend binding");
         Require(r.Start>=scope.Start && r.End<=scope.End && r.End>r.Start &&
             r.End-1<=Clock.Last(scene.Doc,Clock.Tracks(scene)),"invalid blend window");
@@ -97,7 +97,8 @@ static class BlendCommand
         foreach (var w in weights)
         {
             if (w.Track is null) throw new InvalidDataException("invalid blend weight, type or track binding");
-            Require(w.Weight is >0 and <=1 && scope.Tracks.Contains(w.Track) &&
+            Require(w.Weight is >0 and <=1 && w.Track.StartsWith($"m{r.Actor}/f",StringComparison.Ordinal) &&
+                scope.Tracks.Contains(w.Track) &&
                 scene.Tracks[w.Track][0] is PmmMorphKeyframe && scene.Bound(w.Track).PmxIndex==w.PmxIndex &&
                 model.Morphs[w.PmxIndex].Type==PmxMorphType.Position,"invalid blend weight, type or track binding");
         }
@@ -110,10 +111,11 @@ static class BlendCommand
                 !Adjacent(model.Faces[p.A],model.Faces[p.B]) && allow.Add(p),"invalid allowed pair");
         int variants=weights.Length+2;
         long evaluations=checked((long)(r.End-r.Start)*variants);
-        long vertexWork=checked(evaluations*scene.Models.Values.Sum(m=>(long)m.Model.Vertices.Count));
-        Require(vertexWork>0 && vertexWork<=r.MaxVertices,"blend vertex budget");
+        long vertexWork=checked(evaluations*(long)model.Vertices.Count);
+        Require(vertexWork>0 && vertexWork<=r.MaxVertices,$"blend vertex budget (required {vertexWork}, max {r.MaxVertices})");
         long faceWork=checked(evaluations*faces.Length);
-        Require(faceWork<=(r.MaxFaces??r.MaxVertices),"blend face budget");
+        long maxFaces=r.MaxFaces??r.MaxVertices;
+        Require(faceWork<=maxFaces,$"blend face budget (required {faceWork}, max {maxFaces})");
         long total=(long)faces.Length*(faces.Length-1)/2;
         long take=Math.Min(total,r.MaxPairs/evaluations);
         Require(take>0,"blend pair budget");

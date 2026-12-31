@@ -1060,6 +1060,8 @@ def suite_2_gap02():
     assert res["actors"][0]["morphKeyCount"] == 4, res["actors"][0]
     # Actor 0 stateKeys: frame 10, 30, seeded 60 -> 3 extra
     assert res["actors"][0]["stateKeyCount"] == 3, res["actors"][0]
+    # MMD 9.32 default OP slots: [-1, 0, 1, 2, 5, 6] (6 slots, OP基点 at index 5)
+    assert res["actors"][0]["outsideParentCount"] == 6, res["actors"][0]
     # Camera keys: frame 20, 40, seeded 60 -> 3 extra (frame 0 updates initial key)
     assert res["cameraKeyCount"] == 3, res
 
@@ -1081,11 +1083,12 @@ def suite_2_gap02():
         verify_linked_track(ks)
         assert [k["frame"] for k in ks] == expected, (trk, ks)
 
-    # Verify stateKeys values at frames 0, 10, 30, 60
+    # Verify stateKeys values at frames 0, 10, 30, 60 across all 6 MMD 9.32 OP slots
     st = {k["frame"]: k["state"] for k in track_keys(insp["timing"], "m0/state")}
-    assert st[0]["visible"] is True and st[0]["ik"] == [True] and st[0]["parents"] == [dict(modelIndex=-1, boneIndex=-1)]
-    assert st[10]["visible"] is False and st[10]["ik"] == [False] and st[10]["parents"] == [dict(modelIndex=1, boneIndex=0)]
-    assert st[30]["visible"] is True and st[30]["ik"] == [True] and st[30]["parents"] == [dict(modelIndex=-1, boneIndex=-1)]
+    unbound = dict(modelIndex=-1, boneIndex=-1)
+    assert st[0]["visible"] is True and st[0]["ik"] == [True] and st[0]["parents"] == [unbound] * 6
+    assert st[10]["visible"] is False and st[10]["ik"] == [False] and st[10]["parents"] == [unbound] * 5 + [dict(modelIndex=1, boneIndex=0)]
+    assert st[30]["visible"] is True and st[30]["ik"] == [True] and st[30]["parents"] == [unbound] * 6
     assert st[60] == st[30]
 
     # Import & observe + verify seedEndFrameKeys unblocks legacy splice insert on untouched bone m0/b3!
@@ -1385,6 +1388,7 @@ def suite_3_gap03():
         ),
     )
     p_cut1 = cli("splice-preview", book3, r_cut1)
+    assert p_cut1["report"]["cutsAdded"] == [30] and p_cut1["report"]["scopeCuts"] == [30], p_cut1["report"]
     book4 = d / "c4.ydlp"
     cli("splice-apply", book3, r_cut1, p_cut1["token"], book4)
 
@@ -1407,6 +1411,7 @@ def suite_3_gap03():
         ),
     )
     p_cut2 = cli("splice-preview", book4, r_cut2)
+    assert p_cut2["report"]["cutsAdded"] == [45] and p_cut2["report"]["scopeCuts"] == [30, 45], p_cut2["report"]
     book5 = d / "c5.ydlp"
     cli("splice-apply", book4, r_cut2, p_cut2["token"], book5)
 
@@ -1462,10 +1467,11 @@ def suite_3_gap03():
     )
     cur_by_f = {s["frame"]: s for s in cam_eval["current"]}
     mid_by_f = {s["frame"]: s for s in cam_eval["midpoints"]}
+    assert 30 in cam_eval["cuts"] and 45 in cam_eval["cuts"], cam_eval["cuts"]
+    assert 30.5 not in mid_by_f, mid_by_f
+    assert 29.5 in mid_by_f and 31.5 in mid_by_f, mid_by_f
     close(cur_by_f[30]["radius"], 34.0)
     close(cur_by_f[30]["fov"], 36.0)
-    close(mid_by_f[30.5]["radius"], 34.0)  # zero interpolation bleed across cut (30, 31)
-    close(mid_by_f[30.5]["fov"], 36.0)
     close(cur_by_f[31]["radius"], 18.0)
     close(cur_by_f[31]["fov"], 24.0)
 
@@ -1664,12 +1670,13 @@ def suite_4_gap04():
     exp3 = cli("export", book3, exp3_pmm)
     st_keys = track_keys(exp3["timing"], "m0/state")
     verify_linked_track(st_keys)
-    parsed_bin = parse_state_partition_from_pmm(exp3_pmm.read_bytes(), st_keys, ik_count=1, op_count=1)
+    parsed_bin = parse_state_partition_from_pmm(exp3_pmm.read_bytes(), st_keys, ik_count=1, op_count=6)
+    u5 = [(-1, -1)] * 5
     assert [(r["frame"], r["visible"], r["ik"], r["ops"]) for r in parsed_bin] == [
-        (0, True, [True], [(-1, -1)]),
-        (10, False, [False], [(1, 0)]),
-        (25, True, [True], [(-2, -1)]),
-        (40, False, [True], [(-2, -1)]),
+        (0, True, [True], u5 + [(-1, -1)]),
+        (10, False, [False], u5 + [(1, 0)]),
+        (25, True, [True], u5 + [(-2, -1)]),
+        (40, False, [True], u5 + [(-2, -1)]),
     ], parsed_bin
 
     # 4. delete frame 40

@@ -150,7 +150,8 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
   - `initialBonePoses`：可选，用于覆盖第 0 帧任意骨骼的初始位姿，支持**对象写法** `{"<骨名或0基索引>": {"position": [x,y,z], "rotationDeg": [rx,ry,rz] | "rotationQuat": [x,y,z,w]}}` 或**数组写法** `[{"bone": "<骨名>" | <索引>, "position": ..., "rotationDeg": ... | "rotationQuat": ...}]`（重复目标骨或混用 `rotationDeg`/`rotationQuat` 即拒绝）。
   - `boneKeys`：可选数组，每项 `{ "bone": "<骨名>" | <索引>, "frame": 1..1000000, "position"?: [x,y,z], "rotationDeg"?: [rx,ry,rz], "rotationQuat"?: [x,y,z,w], "curves"?: int[16] | {"x"?, "y"?, "z"?, "rotation"?} }`；省略位移/旋转按 MMD 默认值 `[0,0,0]` / 单位四元数，省略曲线按线性 `[20,20,107,107]`（通道值 `0..127`），同一 `(bone, frame)` 不可重复。
   - `morphKeys`：可选数组，每项 `{ "morph": "<表情名>" | <索引>, "frame": 1..1000000, "weight": 0..1 }`；同一 `(morph, frame)` 不可重复。
-  - `stateKeys`：可选数组，每项 `{ "frame": 1..1000000, "visible"?: bool, "ik"?: {"<IK骨名或索引>": bool}, "outsideParents"?: {"<外部亲主体骨名或索引>": {"model": int, "bone": int} | null} }`；帧号不可重复，省略字段继承前一状态键（起点为第 0 帧初始态），`outsideParents` 中 `null` 或 `{"model":-1,"bone":-1}` 表示解除挂载。模型 `LastFrame` 自动取 `max(endFrame, maxActorKeyFrame)`。
+  - `stateKeys`：可选数组，每项 `{ "frame": 1..1000000, "visible"?: bool, "ik"?: {"<IK骨名或索引>": bool}, "outsideParents"?: {"<slot:N | -1 | model | 主体骨名或索引>": {"model": int, "bone": int} | null} }`；帧号不可重复，省略字段继承前一状态键（起点为第 0 帧初始态）。`outsideParents` 的主体键支持 `"slot:N"`（`0 <= N < outsideParentCount`）、`"-1"` / `"model"`（不区分大小写，解析为整模 `-1` 槽）、骨骼 0 基索引或唯一骨名；目标支持 `null` 或 `{"model": -1, "bone": -1}`（解除挂载）、`{"model": -2, "bone": -1}`（地面）以及 `{"model": 0..actorCount-1, "bone": 0..targetBoneCount-1}`（挂接到指定角色骨骼）。模型 `LastFrame` 自动取 `max(endFrame, maxActorKeyFrame)`。
+  - `outsideParentSubjects`：可选数组，用于显式覆盖角色的 `OutsideParentSubjectBoneIndices` 外部亲主体槽列表。省略时自动按 **MMD 9.32 默认规则**构建：槽 `0` 固定为 `-1`（整模外部亲），随后按 PMX 骨骼升序收录全部同时具备 `AllowTranslate | Visible | AllowControl`（`0x001C`）、不含 `FixedAxis`（`0x0400`）且非任一 IK 链节的骨骼，并与携带 `DeformOuterParent`（`0x2000`）标志的骨骼取并集。显式传入时每项可为整数骨骼索引（`-1..boneCount-1`）、`"-1"` / `"model"`（不区分大小写）、唯一骨名或规范十进制索引字符串；允许空数组 `[]`（0 个槽）；重复项、越界索引、未知或重名骨骼均拒绝。
   - `visible`（默认 `true`）、`ikEnabled`（默认 `true`）、`edgeWidth`（默认 `1.0`，`>= 0`）、`selfShadow`（默认 `true`）。
 - `camera`：`angleDeg` 与 `angleRad` **互斥**；`fov` 为 `1..120`；另支持可选 `keys` 数组，每项 `{ "frame": 0..1000000, "lookAt"?: [x,y,z], "angleDeg"?: [rx,ry,rz], "angleRad"?: [rx,ry,rz], "distance"?: number, "fov"?: (0,180), "perspective"?: bool, "curves"?: int[24] | {"x"?, "y"?, "z"?, "rotation"?, "distance"?, "fov"?} }`（帧号不可重复；含 `frame: 0` 时覆盖初始镜头键；后续帧省略字段承接前一镜头键；所有镜头键均校验 `ViewProjection(1, 1)` 合法性）。
 - **往返与原子发布**：写出前在内存执行 `PmmWriter` → `PmmReader` → `PmmWriter` 逐字节往返校验与全轨道链表完整性检查，随后通过同目录临时文件原子发布，绝不覆盖已存在的 `.pmm` 或 `.json` 清单；任一步骤失败均自动清理暂存文件。
@@ -177,6 +178,7 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
       "boneCount": 6,
       "morphCount": 3,
       "ikCount": 1,
+      "outsideParentCount": 2,
       "placementBone": "全ての親",
       "boneKeyCount": 0,
       "morphKeyCount": 0,
@@ -186,7 +188,7 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
 }
 ```
 
-其中 `cameraKeyCount` 与各角色的 `boneKeyCount`、`morphKeyCount`、`stateKeyCount` 分别报告不含第 0 帧初始键的附加关键帧数量。
+其中 `outsideParentCount` 报告该角色写入的外部亲主体槽总数（`OutsideParentSubjectBoneIndices.Count`），`cameraKeyCount` 与各角色的 `boneKeyCount`、`morphKeyCount`、`stateKeyCount` 分别报告不含第 0 帧初始键的附加关键帧数量。
 
 ---
 

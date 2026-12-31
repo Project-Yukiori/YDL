@@ -154,6 +154,20 @@ record SpliceKeySpec(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, bool>? Ik = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, SpliceOutsideParent?>? OutsideParents = null);
 
+record SpliceCutSpec(
+    int Frame,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCameraPose? From = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCameraPose? To = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? LookAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? AngleDeg = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? AngleRad = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Distance = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Fov = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Perspective = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCurves? Curves = null);
+
+readonly record struct SpliceInterval(int Left, int Right, bool Tail, bool ModifiedLeft);
+
 // Preserve exact wire serialization of the original 7 properties when new optional properties are omitted.
 record SpliceOp(
     string Track,
@@ -183,7 +197,9 @@ record SpliceOp(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, SpliceOutsideParent?>? OutsideParents = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCameraPose? From = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCameraPose? To = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceKeySpec[]? Keys = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceKeySpec[]? Keys = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCutSpec[]? Cuts = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DeclareCut = null);
 
 record SpliceRequest(
     string Revision,
@@ -206,7 +222,9 @@ sealed record SpliceChange(
     bool Tail,
     bool ModifiedLeft,
     int ReportFrame,
-    SpliceCurve Original)
+    SpliceCurve Original,
+    int[]? DeclaredCuts = null,
+    SpliceInterval[]? Intervals = null)
 {
     sealed record Payload(
         int Frame,
@@ -244,6 +262,11 @@ sealed record SpliceChange(
             frame, null, null, null, null, null, null, null, null, null,
             pose?.LookAt, pose?.AngleDeg, pose?.AngleRad, pose?.Distance,
             pose?.Fov, pose?.Perspective, pose?.Curves, null, null, null);
+
+        public static Payload FromCutSpec(SpliceCutSpec c) => new(
+            c.Frame, null, null, null, null, null, null, null, null, null,
+            c.LookAt, c.AngleDeg, c.AngleRad, c.Distance,
+            c.Fov, c.Perspective, c.Curves, null, null, null);
 
         public bool HasAnyField =>
             Value != null || Position != null || X != null || Y != null || Z != null ||
@@ -313,7 +336,48 @@ sealed record SpliceChange(
         }
     }
 
-    static int ResolveSlot(Template t, PmmModel model, IReadOnlyList<int> indices, string key, string label)
+    internal static bool HasActiveOutsideParentSlot(PmmModel model, int slot)
+    {
+        if ((uint)slot >= (uint)model.OutsideParentSubjectBoneIndices.Count) return false;
+        if (slot < model.InitialModelKeyframe.OutsideParents.Count &&
+            model.InitialModelKeyframe.OutsideParents[slot].ModelIndex != -1)
+            return true;
+        foreach (var k in model.ModelKeyframes)
+        {
+            if (slot < k.OutsideParents.Count && k.OutsideParents[slot].ModelIndex != -1)
+                return true;
+        }
+        if (slot < model.OutsideParentStates.Count &&
+            model.OutsideParentStates[slot].Parent.ModelIndex != -1)
+            return true;
+        return false;
+    }
+
+    internal static bool HasActiveOutsideParent(PmmModel model, int boneIndex)
+    {
+        for (int s = 0; s < model.OutsideParentSubjectBoneIndices.Count; s++)
+        {
+            int subject = model.OutsideParentSubjectBoneIndices[s];
+            if (subject == boneIndex || subject == -1)
+            {
+                if (HasActiveOutsideParentSlot(model, s))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool HasActiveWholeModelOutsideParent(PmmModel model)
+    {
+        for (int s = 0; s < model.OutsideParentSubjectBoneIndices.Count; s++)
+        {
+            if (model.OutsideParentSubjectBoneIndices[s] == -1 && HasActiveOutsideParentSlot(model, s))
+                return true;
+        }
+        return false;
+    }
+
+    static int ResolveSlot(Template t, PmmModel model, IReadOnlyList<int> indices, string key, string label, bool allowWholeModel = false)
     {
         Require(!string.IsNullOrEmpty(key), "unknown " + label + " " + key);
         if (key.StartsWith("slot:", StringComparison.Ordinal))
@@ -321,6 +385,14 @@ sealed record SpliceChange(
             Require(int.TryParse(key.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int slot) &&
                 key == $"slot:{slot}" && (uint)slot < (uint)indices.Count, "unknown " + label + " " + key);
             return slot;
+        }
+        if (allowWholeModel && (key == "-1" || string.Equals(key, "model", StringComparison.OrdinalIgnoreCase)))
+        {
+            var matches = new List<int>();
+            for (int s = 0; s < indices.Count; s++)
+                if (indices[s] == -1) matches.Add(s);
+            Require(matches.Count == 1, matches.Count == 0 ? "unknown " + label + " " + key : "ambiguous " + label + " " + key);
+            return matches[0];
         }
         if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out int boneIdx) &&
             key == boneIdx.ToString(CultureInfo.InvariantCulture))
@@ -414,7 +486,7 @@ sealed record SpliceChange(
         if (kind == SplicePartitionKind.Bone && action is "insert" or "delete" or "resample")
         {
             int slot = keys[0].ObjectIndex;
-            Require(!model!.ConstraintBoneIndices.Contains(slot) && !model.OutsideParentSubjectBoneIndices.Contains(slot),
+            Require(!model!.ConstraintBoneIndices.Contains(slot) && !HasActiveOutsideParent(model, slot),
                 "cannot splice constraint or outside-parent subject");
         }
         if (action == "resample")
@@ -423,16 +495,23 @@ sealed record SpliceChange(
             Require(kind == SplicePartitionKind.Camera, "cut requires camera track");
 
         Require(action == "resample" || (op.End == null && op.Step == null && op.Limit == null), "unexpected sample options");
-        Require(action == "cut" || (op.From == null && op.To == null), "unexpected cut options");
+        Require(action == "cut" || (op.From == null && op.To == null && op.Cuts == null && op.DeclareCut == null), "unexpected cut options");
+
+        var topPayload = Payload.FromOp(op);
+        if (action == "cut" && op.Cuts != null)
+        {
+            Require(op.Frame == 0 && op.From == null && op.To == null && op.Keys == null && !topPayload.HasAnyField,
+                "conflicting camera cut fields");
+        }
+
         Require(action is "append" or "upsert" || op.Keys == null, "unexpected keys array");
         Require(action is "insert" or "append" or "upsert" || op.Value == null, "unexpected value");
 
-        var topPayload = Payload.FromOp(op);
         if (action is "delete" or "resample")
             Require(!topPayload.HasAnyField, "unexpected value");
 
         Payload[] specs = [];
-        Payload? cutFrom = null, cutTo = null;
+        (int Frame, bool HasFrom, Payload From, Payload To)[] cutItems = [];
         if (action is "insert" or "append" or "upsert")
         {
             if (op.Keys != null)
@@ -451,15 +530,44 @@ sealed record SpliceChange(
         }
         else if (action == "cut")
         {
-            Require(!topPayload.HasNonCameraField, "unexpected payload for camera");
-            Require(!(op.To != null && topPayload.HasCameraField), "cannot specify both to and top-level camera fields");
-            Require(op.Frame >= 0 && op.Frame < int.MaxValue, "invalid cut frame");
-            cutFrom = Payload.FromCameraPose(op.Frame, op.From);
-            cutTo = op.To != null
-                ? Payload.FromCameraPose(op.Frame + 1, op.To)
-                : topPayload with { Frame = op.Frame + 1 };
-            ValidatePayloadForKind(cutFrom, SplicePartitionKind.Camera);
-            ValidatePayloadForKind(cutTo, SplicePartitionKind.Camera);
+            if (op.Cuts != null)
+            {
+                Require(op.Cuts.Length > 0 && op.Cuts.All(c => c != null), "invalid camera cuts");
+                var parsedCuts = new List<(int Frame, bool HasFrom, Payload From, Payload To)>(op.Cuts.Length);
+                foreach (var c in op.Cuts)
+                {
+                    var cTop = Payload.FromCutSpec(c);
+                    Require(!(c.To != null && cTop.HasCameraField), "cannot specify both to and top-level camera fields");
+                    Require(c.Frame >= 0 && c.Frame < int.MaxValue, "invalid cut frame");
+                    var cFrom = Payload.FromCameraPose(c.Frame, c.From);
+                    var cTo = c.To != null
+                        ? Payload.FromCameraPose(c.Frame + 1, c.To)
+                        : cTop with { Frame = c.Frame + 1 };
+                    ValidatePayloadForKind(cFrom, SplicePartitionKind.Camera);
+                    ValidatePayloadForKind(cTo, SplicePartitionKind.Camera);
+                    parsedCuts.Add((c.Frame, c.From != null, cFrom, cTo));
+                }
+                parsedCuts.Sort((a, b) => a.Frame.CompareTo(b.Frame));
+                for (int ci = 1; ci < parsedCuts.Count; ci++)
+                {
+                    Require(parsedCuts[ci].Frame != parsedCuts[ci - 1].Frame, "duplicate camera cut frame");
+                    Require(parsedCuts[ci].Frame - parsedCuts[ci - 1].Frame >= 2, "adjacent camera cuts");
+                }
+                cutItems = parsedCuts.ToArray();
+            }
+            else
+            {
+                Require(!topPayload.HasNonCameraField, "unexpected payload for camera");
+                Require(!(op.To != null && topPayload.HasCameraField), "cannot specify both to and top-level camera fields");
+                Require(op.Frame >= 0 && op.Frame < int.MaxValue, "invalid cut frame");
+                var cutFrom = Payload.FromCameraPose(op.Frame, op.From);
+                var cutTo = op.To != null
+                    ? Payload.FromCameraPose(op.Frame + 1, op.To)
+                    : topPayload with { Frame = op.Frame + 1 };
+                ValidatePayloadForKind(cutFrom, SplicePartitionKind.Camera);
+                ValidatePayloadForKind(cutTo, SplicePartitionKind.Camera);
+                cutItems = [(op.Frame, op.From != null, cutFrom, cutTo)];
+            }
         }
 
         int left, right;
@@ -467,6 +575,7 @@ sealed record SpliceChange(
         bool modifiedLeft = false;
         int reportFrame = op.Frame;
         int frame = op.Frame;
+        SpliceInterval[]? intervals = null;
 
         switch (action)
         {
@@ -554,30 +663,80 @@ sealed record SpliceChange(
             }
             case "cut":
             {
-                int f0 = op.Frame, f1 = op.Frame + 1;
-                reportFrame = f1;
-                Require(f0 >= scope.Start && f1 < scope.End, "influence outside splice selection");
-                var prevKey = keys.LastOrDefault(k => k.Frame < f0);
-                if (prevKey != null) { left = prevKey.Frame; modifiedLeft = false; }
-                else { left = 0; modifiedLeft = true; }
-                var nextKey = keys.FirstOrDefault(k => k.Frame > f1);
-                if (nextKey != null) { right = nextKey.Frame; tail = false; }
-                else { right = Math.Max(last, f1); tail = true; }
+                reportFrame = cutItems[0].Frame + 1;
+                var rawIntervals = new List<SpliceInterval>(cutItems.Length);
+                foreach (var item in cutItems)
+                {
+                    int f0 = item.Frame, f1 = item.Frame + 1;
+                    Require(f0 >= scope.Start && f1 < scope.End, "influence outside splice selection");
+                    var prevKey = keys.LastOrDefault(k => k.Frame < f0);
+                    int cLeft;
+                    bool cModifiedLeft;
+                    if (prevKey != null) { cLeft = prevKey.Frame; cModifiedLeft = false; }
+                    else { cLeft = 0; cModifiedLeft = true; }
+                    var nextKey = keys.FirstOrDefault(k => k.Frame > f1);
+                    int cRight;
+                    bool cTail;
+                    if (nextKey != null) { cRight = nextKey.Frame; cTail = false; }
+                    else { cRight = Math.Max(last, f1); cTail = true; }
+                    Require(cLeft >= scope.Start && (cTail ? cRight < scope.End : cRight <= scope.End),
+                        "influence outside splice selection");
+                    foreach (var g in scope.Locks)
+                    {
+                        bool safe = g.Track != track || g.End <= cLeft || (!cTail && g.Start > cRight);
+                        Require(safe, "manual lock in splice neighborhood");
+                    }
+                    rawIntervals.Add(new(cLeft, cRight, cTail, cModifiedLeft));
+                }
+                var merged = new List<SpliceInterval>(rawIntervals.Count);
+                foreach (var iv in rawIntervals)
+                {
+                    if (merged.Count > 0 && iv.Left <= merged[^1].Right)
+                    {
+                        var prev = merged[^1];
+                        merged[^1] = new(
+                            prev.Left,
+                            Math.Max(prev.Right, iv.Right),
+                            prev.Tail || iv.Tail,
+                            prev.ModifiedLeft || (iv.Left == prev.Left && iv.ModifiedLeft));
+                    }
+                    else
+                    {
+                        merged.Add(iv);
+                    }
+                }
+                intervals = merged.ToArray();
+                left = intervals[0].Left;
+                right = intervals[^1].Right;
+                tail = intervals[^1].Tail;
+                modifiedLeft = intervals[0].ModifiedLeft;
                 break;
             }
             default:
                 throw new InvalidDataException("unknown splice action");
         }
 
-        Require(left >= scope.Start && (tail ? right < scope.End : right <= scope.End), "influence outside splice selection");
-        foreach (var g in scope.Locks)
+        if (intervals != null)
         {
-            bool safe = g.Track != track || g.End <= left || (!tail && (kind == SplicePartitionKind.State ? g.Start >= right : g.Start > right));
-            Require(safe, "manual lock in splice neighborhood");
+            foreach (var iv in intervals)
+            {
+                long count = 2L * (iv.Right - iv.Left) + 1;
+                Require(count <= budget, "sample budget");
+                budget -= count;
+            }
         }
-        long count = 2L * (right - left) + 1;
-        Require(count <= budget, "sample budget");
-        budget -= count;
+        else
+        {
+            Require(left >= scope.Start && (tail ? right < scope.End : right <= scope.End), "influence outside splice selection");
+            foreach (var g in scope.Locks)
+            {
+                bool safe = g.Track != track || g.End <= left || (!tail && (kind == SplicePartitionKind.State ? g.Start >= right : g.Start > right));
+                Require(safe, "manual lock in splice neighborhood");
+            }
+            long count = 2L * (right - left) + 1;
+            Require(count <= budget, "sample budget");
+            budget -= count;
+        }
 
         if (kind == SplicePartitionKind.Bone && action is "insert" or "delete" or "resample")
         {
@@ -701,7 +860,7 @@ sealed record SpliceChange(
             };
         }
 
-        PmmCameraKeyframe BuildCamera(int f, Payload p, PmmCameraKeyframe? existing)
+        PmmCameraKeyframe BuildCamera(int f, Payload p, PmmCameraKeyframe? existing, SpliceCurve sampleCurve)
         {
             Vector3 lookAt, angle;
             float distance;
@@ -721,7 +880,7 @@ sealed record SpliceChange(
             }
             else
             {
-                var sampled = curve.ReadCamera(f);
+                var sampled = sampleCurve.ReadCamera(f);
                 lookAt = sampled.LookAt;
                 angle = sampled.Angle;
                 distance = sampled.Distance;
@@ -803,7 +962,7 @@ sealed record SpliceChange(
                 var seenSlots = new HashSet<int>();
                 foreach (var (k, v) in p.OutsideParents)
                 {
-                    int slot = ResolveSlot(t, model!, model!.OutsideParentSubjectBoneIndices, k, "outside parent subject");
+                    int slot = ResolveSlot(t, model!, model!.OutsideParentSubjectBoneIndices, k, "outside parent subject", allowWholeModel: true);
                     Require(seenSlots.Add(slot), "duplicate outside parent subject " + k);
                     ops[slot] = ResolveOutsideParentTarget(t, v);
                 }
@@ -829,7 +988,7 @@ sealed record SpliceChange(
         {
             SplicePartitionKind.Bone => BuildBone(f, p, (PmmBoneKeyframe?)existing),
             SplicePartitionKind.Morph => BuildMorph(f, p, (PmmMorphKeyframe?)existing),
-            SplicePartitionKind.Camera => BuildCamera(f, p, (PmmCameraKeyframe?)existing),
+            SplicePartitionKind.Camera => BuildCamera(f, p, (PmmCameraKeyframe?)existing, curve),
             SplicePartitionKind.State => BuildState(f, p, (PmmModelKeyframe?)existing),
             _ => throw new InvalidDataException("unsupported splice partition kind")
         };
@@ -853,18 +1012,23 @@ sealed record SpliceChange(
         }
         else if (action == "cut")
         {
-            int f0 = op.Frame, f1 = op.Frame + 1;
-            if (byFrame.TryGetValue(f0, out var ex0))
+            for (int ci = 0; ci < cutItems.Length; ci++)
             {
-                if (op.From != null) byFrame[f0] = BuildCamera(f0, cutFrom!, (PmmCameraKeyframe)ex0);
+                var item = cutItems[ci];
+                var sampleCurve = ci == 0 ? curve : new SpliceCurve(track, byFrame.Values.ToArray());
+                int f0 = item.Frame, f1 = item.Frame + 1;
+                if (byFrame.TryGetValue(f0, out var ex0))
+                {
+                    if (item.HasFrom) byFrame[f0] = BuildCamera(f0, item.From, (PmmCameraKeyframe)ex0, sampleCurve);
+                }
+                else
+                {
+                    byFrame[f0] = BuildCamera(f0, item.From, null, sampleCurve);
+                }
+                byFrame[f1] = byFrame.TryGetValue(f1, out var ex1)
+                    ? BuildCamera(f1, item.To, (PmmCameraKeyframe)ex1, sampleCurve)
+                    : BuildCamera(f1, item.To, null, sampleCurve);
             }
-            else
-            {
-                byFrame[f0] = BuildCamera(f0, cutFrom!, null);
-            }
-            byFrame[f1] = byFrame.TryGetValue(f1, out var ex1)
-                ? BuildCamera(f1, cutTo!, (PmmCameraKeyframe)ex1)
-                : BuildCamera(f1, cutTo!, null);
         }
         else
         {
@@ -877,7 +1041,11 @@ sealed record SpliceChange(
 
         var ordered = byFrame.Values.ToArray();
         Require(!keys.SequenceEqual(ordered), "unchanged key set");
-        return new(op, kind, actorIndex, keys, ordered, left, right, tail, modifiedLeft, reportFrame, curve);
+        int[]? declaredCuts = action == "cut" && op.DeclareCut != false
+            ? cutItems.Select(c => c.Frame).ToArray()
+            : null;
+        return new(op, kind, actorIndex, keys, ordered, left, right, tail, modifiedLeft, reportFrame, curve,
+            declaredCuts, intervals is { Length: > 1 } ? intervals : null);
     }
 
     public object Check(Template output, int last)
@@ -886,7 +1054,35 @@ sealed record SpliceChange(
         Require(actual.Select(k => (k.Frame, k.ObjectIndex)).SequenceEqual(After.Select(k => (k.Frame, k.ObjectIndex))),
             "splice track readback mismatch");
         var curve = new SpliceCurve(Op.Track, actual);
-        var measure = Original.Check(curve, Left, Right, last, Tail, Op.Limit, ModifiedLeft);
+        object measure;
+        if (Intervals is { Length: > 1 } multi)
+        {
+            var intervalMeasures = new object[multi.Length];
+            var peak = new CurveLimit(0, 0, 0);
+            long totalSamples = 0;
+            for (int idx = 0; idx < multi.Length; idx++)
+            {
+                var iv = multi[idx];
+                intervalMeasures[idx] = Original.Check(curve, iv.Left, iv.Right, last, iv.Tail, Op.Limit, iv.ModifiedLeft);
+                totalSamples += 2L * (iv.Right - iv.Left) + 1;
+                long hStart = iv.Left * 2L, hEnd = iv.Right * 2L;
+                for (long h = hStart; h <= hEnd; h++)
+                {
+                    double f = h * 0.5;
+                    if (f > last) break;
+                    var d = Original.ReadCamera(f).Difference(curve.ReadCamera(f));
+                    peak = new(Math.Max(peak.Degrees, d.Degrees), Math.Max(peak.Position, d.Position), Math.Max(peak.Weight, d.Weight));
+                }
+            }
+            object? tailHold = Tail
+                ? new { frame = (double)Math.Min(Right, last), before = Original.DescribeAt(Math.Min(Right, last)), after = curve.DescribeAt(Math.Min(Right, last)) }
+                : null;
+            measure = new { peak, limit = Op.Limit, intervals = intervalMeasures, tailHold, samples = totalSamples };
+        }
+        else
+        {
+            measure = Original.Check(curve, Left, Right, last, Tail, Op.Limit, ModifiedLeft);
+        }
         return new
         {
             Op.Track,

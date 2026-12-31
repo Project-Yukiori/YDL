@@ -171,3 +171,5 @@ jobs:
         run: python -B sample/yukiori_render.py yukiori-render-result
       - name: Verify M7 authoring, multi-actor scope, camera cuts, state tracks, VMD CP936, solve tolerance and indoor lights
         run: python -B sample/m7_authoring_e2e.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m7-authoring-result
+      - name: Verify M8 trial polish (MMD 9.32 OP slots, LocalAxis FK, auto-synced cuts, camera self-occlusion/subsampling, blend budget, animated-prop classifier, modelSha256ByActor)
+        run: python -B sample/m8_trial_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m8-trial-polish-result

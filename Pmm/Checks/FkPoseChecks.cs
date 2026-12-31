@@ -1,4 +1,5 @@
 using System.Numerics;
+using Yukiori.Formats;
 using End = FkPoseSearch.End;
 using Pivot = FkSearch.Pivot;
 
@@ -21,6 +22,7 @@ static class FkPoseChecks
     {
         RunOriginal();
         RunMultiAxis();
+        RunLocalAxis();
     }
 
     static void RunOriginal()
@@ -454,6 +456,264 @@ static class FkPoseChecks
                 best.Distance < 0.005 && best.Degrees < 0.1 &&
                 best.ChangedBones == 2 && nonDecreasing,
                 "FkPoseSearch.Find ranks near-feasible 2-bone candidate ahead of huge-error 0-DOF when infeasible");
+        }
+    }
+
+    static void RunLocalAxis()
+    {
+        static PmxBone MakeBone(Vector3 lx, Vector3 lz,
+            PmxBoneFlags flags = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl | PmxBoneFlags.LocalAxis) => new()
+        {
+            Name = "arm",
+            EnglishName = "arm",
+            Position = Vector3.Zero,
+            ParentIndex = 0,
+            DeformDepth = 0,
+            Flags = flags,
+            LocalXAxis = lx,
+            LocalZAxis = lz
+        };
+
+        static bool AnglesClose(double[] a, double[] b, double tol = 1e-4) =>
+            a.Length == b.Length && a.Zip(b, (u, v) => Math.Abs(u - v) <= tol).All(ok => ok);
+
+        static double QuatChord(Quaternion a, Quaternion b)
+        {
+            var na = Quaternion.Normalize(a);
+            var nb = Quaternion.Normalize(b);
+            return Math.Min((na - nb).Length(), (na + nb).Length());
+        }
+
+        static Quaternion ComposeFromAxisAngle(Vector3[] axes, double[] degs)
+        {
+            var acc = Quaternion.Identity;
+            for (int i = axes.Length - 1; i >= 0; i--)
+                acc = Quaternion.Normalize(acc * Quaternion.CreateFromAxisAngle(axes[i], (float)(degs[i] * Math.PI / 180.0)));
+            return acc;
+        }
+
+        static End ApplyWorldTurns(End start, Pivot[] chain, double[] targetAngles)
+        {
+            var cur = start;
+            for (int i = 0; i < chain.Length; i++)
+            {
+                double delta = targetAngles[i] - chain[i].Original;
+                if (delta == 0) continue;
+                var q = Quaternion.CreateFromAxisAngle(chain[i].Axis, (float)(delta * Math.PI / 180.0));
+                cur = new(
+                    Vector3.Transform(cur.Point - chain[i].Position, q) + chain[i].Position,
+                    Vector3.Normalize(Vector3.Transform(cur.Direction, q)));
+            }
+            return cur;
+        }
+
+        var qParent = MultiAxis.Compose([Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ], [29.0, -41.0, 33.0], Quaternion.Identity);
+        var pivotPos = new Vector3(-1.1f, 2.3f, 0.45f);
+        var localPt = new Vector3(0.35f, -0.85f, 0.55f);
+        var localDir = Vector3.Normalize(new Vector3(-0.4f, 0.65f, 0.6f));
+
+        // 1. Permuted orthogonal basis lx=(0,1,0), lz=(0,0,1) => ly=(-1,0,0)
+        // 2. Oblique arm-like basis lx=(-0.7358,-0.6767,0.0271), lz=(0.0200,0.0184,0.9996)
+        var basisCases = new (string Label, Vector3 RawX, Vector3 RawZ)[]
+        {
+            ("permuted", new Vector3(0f, 1f, 0f), new Vector3(0f, 0f, 1f)),
+            ("oblique-arm", new Vector3(-0.7358f, -0.6767f, 0.0271f), new Vector3(0.0200f, 0.0184f, 0.9996f)),
+        };
+
+        var plainBone = MakeBone(Vector3.Zero, Vector3.Zero, PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl);
+        Check(Hinge.TryLocalBasis(plainBone, out var px, out var py, out var pz) &&
+            px == Vector3.UnitX && py == Vector3.UnitY && pz == Vector3.UnitZ &&
+            Template.LocalAxisOf(plainBone) == null,
+            "LocalBasis defaults to cardinal axes and LocalAxisOf is null when LocalAxis flag is clear");
+
+        foreach (var (basisLabel, rawX, rawZ) in basisCases)
+        {
+            var bone = MakeBone(rawX, rawZ);
+            bool tryOk = Hinge.TryLocalBasis(bone, out var tx, out var ty, out var tz);
+            var (lx, ly, lz) = Hinge.LocalBasis(bone, "m0/b1");
+            var exported = Template.LocalAxisOf(bone);
+            Check(tryOk && lx == tx && ly == ty && lz == tz && exported != null &&
+                MathF.Abs(lx.Length() - 1f) < 1e-6f &&
+                MathF.Abs(ly.Length() - 1f) < 1e-6f &&
+                MathF.Abs(lz.Length() - 1f) < 1e-6f &&
+                MathF.Abs(Vector3.Dot(lx, ly)) < 1e-6f &&
+                MathF.Abs(Vector3.Dot(lx, lz)) < 1e-6f &&
+                MathF.Abs(Vector3.Dot(ly, lz)) < 1e-6f &&
+                MathF.Abs(Vector3.Dot(Vector3.Cross(lx, ly), lz) - 1f) < 1e-6f,
+                $"LocalBasis orthonormal right-handed det=+1 ({basisLabel})");
+
+            if (basisLabel == "permuted")
+            {
+                Check(lx == new Vector3(0f, 1f, 0f) && ly == new Vector3(-1f, 0f, 0f) && lz == new Vector3(0f, 0f, 1f),
+                    "permuted LocalAxis basis equals (0,1,0), (-1,0,0), (0,0,1)");
+            }
+
+            Vector3 Pick(char c) => c switch
+            {
+                'X' => lx,
+                'Y' => ly,
+                'Z' => lz,
+                _ => throw new ArgumentOutOfRangeException(nameof(c))
+            };
+
+            foreach (string order in new[] { "XY", "YX", "XZ", "YZ" })
+            {
+                var axes = order.Select(Pick).ToArray();
+                var limits = Enumerable.Range(0, 2)
+                    .Select(i => new JointLimit("m0/b1", 1, order[i].ToString(), -120, 120))
+                    .ToArray();
+                var origAngles = new[] { 24.5, -37.25 };
+                var nextAngles = new[] { -43.0, 51.75 };
+
+                var qComposed = MultiAxis.Compose(axes, origAngles, Quaternion.Identity);
+                var qRefAxisAngle = ComposeFromAxisAngle(axes, origAngles);
+                var decoded = MultiAxis.Angles(qComposed, axes, limits);
+                var qNeg = MultiAxis.Compose(axes, origAngles, -qComposed);
+                var decodedNeg = MultiAxis.Angles(qNeg, axes, limits);
+                Check(QuatChord(qComposed, qRefAxisAngle) < 1e-5 &&
+                    AnglesClose(decoded, origAngles, 1e-4) &&
+                    qNeg.W < 0f && AnglesClose(decodedNeg, origAngles, 1e-4),
+                    $"LocalAxis 2-axis Compose/Angles/AxisAngle parity ({basisLabel} {order})");
+
+                var qWorldOrig = Quaternion.Normalize(qParent * qComposed);
+                var worldMat = Matrix4x4.CreateFromQuaternion(qWorldOrig);
+                worldMat.Translation = pivotPos;
+                var worldAxes = MultiAxis.WorldAxes(worldMat, qComposed, axes, origAngles);
+                var pivots = Enumerable.Range(0, 2)
+                    .Select(k => TrackJoint("m0/b1", 1, order[k].ToString(), pivotPos, worldAxes[k], origAngles[k], -120, 120))
+                    .ToArray();
+                var endOrig = new End(
+                    pivotPos + Vector3.Transform(localPt, qWorldOrig),
+                    Vector3.Normalize(Vector3.Transform(localDir, qWorldOrig)));
+                var qWorldNext = Quaternion.Normalize(qParent * MultiAxis.Compose(axes, nextAngles, qComposed));
+                var endExpected = new End(
+                    pivotPos + Vector3.Transform(localPt, qWorldNext),
+                    Vector3.Normalize(Vector3.Transform(localDir, qWorldNext)));
+                var endTurn = ApplyWorldTurns(endOrig, pivots, nextAngles);
+                Check(Vector3.Distance(endTurn.Point, endExpected.Point) < 1e-5 &&
+                    Vector3.Distance(endTurn.Direction, endExpected.Direction) < 1e-5,
+                    $"LocalAxis 2-axis WorldAxes kinematics parity ({basisLabel} {order})");
+            }
+
+            foreach (string order in new[] { "XYZ", "YXZ", "ZYX" })
+            {
+                var axes = order.Select(Pick).ToArray();
+                var limits = Enumerable.Range(0, 3)
+                    .Select(i => new JointLimit("m0/b1", 1, order[i].ToString(), -120, 120))
+                    .ToArray();
+                var origAngles = new[] { 19.25, -31.5, 46.75 };
+                var nextAngles = new[] { -34.5, 27.0, -53.25 };
+
+                var qComposed = MultiAxis.Compose(axes, origAngles, Quaternion.Identity);
+                var qRefAxisAngle = ComposeFromAxisAngle(axes, origAngles);
+                var decoded = MultiAxis.Angles(qComposed, axes, limits);
+                var qNeg = MultiAxis.Compose(axes, origAngles, -qComposed);
+                var decodedNeg = MultiAxis.Angles(qNeg, axes, limits);
+                Check(QuatChord(qComposed, qRefAxisAngle) < 1e-5 &&
+                    AnglesClose(decoded, origAngles, 1e-4) &&
+                    qNeg.W < 0f && AnglesClose(decodedNeg, origAngles, 1e-4),
+                    $"LocalAxis 3-axis Compose/Angles/AxisAngle parity ({basisLabel} {order})");
+
+                var qWorldOrig = Quaternion.Normalize(qParent * qComposed);
+                var worldMat = Matrix4x4.CreateFromQuaternion(qWorldOrig);
+                worldMat.Translation = pivotPos;
+                var worldAxes = MultiAxis.WorldAxes(worldMat, qComposed, axes, origAngles);
+                var pivots = Enumerable.Range(0, 3)
+                    .Select(k => TrackJoint("m0/b1", 1, order[k].ToString(), pivotPos, worldAxes[k], origAngles[k], -120, 120))
+                    .ToArray();
+                var endOrig = new End(
+                    pivotPos + Vector3.Transform(localPt, qWorldOrig),
+                    Vector3.Normalize(Vector3.Transform(localDir, qWorldOrig)));
+                var qWorldNext = Quaternion.Normalize(qParent * MultiAxis.Compose(axes, nextAngles, qComposed));
+                var endExpected = new End(
+                    pivotPos + Vector3.Transform(localPt, qWorldNext),
+                    Vector3.Normalize(Vector3.Transform(localDir, qWorldNext)));
+                var endTurn = ApplyWorldTurns(endOrig, pivots, nextAngles);
+                Check(Vector3.Distance(endTurn.Point, endExpected.Point) < 1e-5 &&
+                    Vector3.Distance(endTurn.Direction, endExpected.Direction) < 1e-5,
+                    $"LocalAxis 3-axis WorldAxes kinematics parity ({basisLabel} {order})");
+            }
+        }
+
+        // Negative LocalAxis validation: skewed and degenerate axes rejected
+        {
+            var skewed = MakeBone(Vector3.UnitX, new Vector3(0.1f, 0f, 1f));
+            bool rejectedSkewed = false;
+            try { Hinge.LocalBasis(skewed, "m0/b1"); }
+            catch (InvalidDataException e) when (e.Message.Contains("nonorthogonal PMX axes")) { rejectedSkewed = true; }
+            Check(!Hinge.TryLocalBasis(skewed, out _, out _, out _) && Template.LocalAxisOf(skewed) == null && rejectedSkewed,
+                "skewed LocalAxis rejected by TryLocalBasis and LocalBasis");
+
+            foreach (var (lbl, bad) in new[] { ("zero", Vector3.Zero), ("nan", new Vector3(float.NaN, 0f, 0f)) })
+            {
+                var degen = MakeBone(bad, Vector3.UnitZ);
+                bool rejectedDegen = false;
+                try { Hinge.LocalBasis(degen, "m0/b1"); }
+                catch (InvalidDataException e) when (e.Message.Contains("degenerate PMX axis")) { rejectedDegen = true; }
+                Check(!Hinge.TryLocalBasis(degen, out _, out _, out _) && Template.LocalAxisOf(degen) == null && rejectedDegen,
+                    $"degenerate LocalAxis ({lbl}) rejected by TryLocalBasis and LocalBasis");
+            }
+        }
+
+        // ProjectedNeighborAngle & ValidateUnitKey checks (Item 2.4)
+        {
+            var (obliqueX, _, obliqueZ) = Hinge.LocalBasis(
+                MakeBone(new Vector3(-0.7358f, -0.6767f, 0.0271f), new Vector3(0.0200f, 0.0184f, 0.9996f)), "m0/b1");
+
+            foreach (var (lbl, axis, swingAxis) in new[]
+            {
+                ("cardinal-Y", Vector3.UnitY, Vector3.UnitX),
+                ("oblique-Z", obliqueZ, obliqueX)
+            })
+            {
+                var pure = Hinge.Rotation(axis, 27.5);
+                double exact = Hinge.Angle(pure, axis);
+                double projectedPure = Hinge.ProjectedNeighborAngle(pure, axis, 0.0);
+                double projectedNegPure = Hinge.ProjectedNeighborAngle(-pure, axis, 0.0);
+                Check(projectedPure == exact && projectedNegPure == exact,
+                    $"ProjectedNeighborAngle bit-identical on pure single-axis (+W/-W) ({lbl})");
+
+                var qSwingTwist = Quaternion.Normalize(Hinge.Rotation(swingAxis, 35.0) * Hinge.Rotation(axis, 22.5));
+                var qTwistSwing = Quaternion.Normalize(Hinge.Rotation(axis, 22.5) * Hinge.Rotation(swingAxis, 35.0));
+                double a1 = Hinge.ProjectedNeighborAngle(qSwingTwist, axis, 10.0);
+                double a2 = Hinge.ProjectedNeighborAngle(qTwistSwing, axis, 10.0);
+                double aNeg = Hinge.ProjectedNeighborAngle(-qSwingTwist, axis, 10.0);
+                Check(Math.Abs(a1 - 22.5) < 1e-4 && Math.Abs(a2 - 22.5) < 1e-4 && Math.Abs(aNeg - 22.5) < 1e-4,
+                    $"ProjectedNeighborAngle extracts exact twist under orthogonal swing ({lbl})");
+            }
+
+            // Shortest-arc unwrapping near reference
+            double unwrapped = Hinge.ProjectedNeighborAngle(Hinge.Rotation(Vector3.UnitY, 150.0), Vector3.UnitY, -50.0);
+            Check(Math.Abs(unwrapped - (-210.0)) < 1e-4,
+                "ProjectedNeighborAngle unwraps closest to referenceDegrees");
+
+            // Invalid unit/NaN keys rejected
+            foreach (var (lbl, badQ) in new[]
+            {
+                ("non-unit", new Quaternion(0f, 0f, 0f, 2f)),
+                ("nan", new Quaternion(float.NaN, 0f, 0f, 1f))
+            })
+            {
+                bool vRej = false, pRej = false;
+                try { Hinge.ValidateUnitKey(badQ); }
+                catch (InvalidDataException e) when (e.Message.Contains("requires normalized single-axis FK keys")) { vRej = true; }
+                try { Hinge.ProjectedNeighborAngle(badQ, Vector3.UnitY, 0.0); }
+                catch (InvalidDataException e) when (e.Message.Contains("requires normalized single-axis FK keys")) { pRej = true; }
+                Check(vRej && pRej, $"ProjectedNeighborAngle/ValidateUnitKey reject {lbl} quaternion");
+            }
+
+            // Ambiguous 180-degree swing & half-turn arc rejected
+            foreach (var (lbl, badQ, refDeg) in new[]
+            {
+                ("pure-180-swing", new Quaternion(1f, 0f, 0f, 0f), 0.0),
+                ("half-turn-from-ref", Hinge.Rotation(Vector3.UnitY, 150.0), -30.0)
+            })
+            {
+                bool arcRej = false;
+                try { Hinge.ProjectedNeighborAngle(badQ, Vector3.UnitY, refDeg); }
+                catch (InvalidDataException e) when (e.Message.Contains("ambiguous rotation arc")) { arcRej = true; }
+                Check(arcRej, $"ProjectedNeighborAngle rejects {lbl} as ambiguous rotation arc");
+            }
         }
     }
 }

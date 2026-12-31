@@ -4,7 +4,9 @@ using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
 
-record ContactRequest(string Source, float[] Point, float[] Axis, float[] TargetPoint, double Tolerance,
+record ContactRequest(string Source, float[] Point, float[] Axis,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float[]? TargetPoint = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Tolerance = null,
     string? TargetBone = null, int? Accessory = null, int? Vertex = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? TargetWorld = null);
 
@@ -19,6 +21,7 @@ sealed class Contact
     readonly Func<PmmProjectPlayback, Pose> source;
     readonly ContactGeometry geometry;
     readonly Vector3 point, axis, targetPoint;
+    readonly double tolerance;
     readonly List<ContactFrame> frames = new(), selected = new();
 
     public Contact(Template scene, ObservationRequest window, ContactRequest request, bool gazeOnly = false)
@@ -43,7 +46,19 @@ sealed class Contact
             : Vector(request.TargetPoint);
         Require(axis != Vector3.Zero && float.IsFinite(axis.LengthSquared()) && axis.LengthSquared() > 0,
             "invalid gaze axis");
-        Require(request.Tolerance >= 0 && double.IsFinite(request.Tolerance), "invalid contact tolerance");
+        if (request.Tolerance is double tol)
+        {
+            Require(tol >= 0 && double.IsFinite(tol), "invalid contact tolerance");
+            tolerance = tol;
+        }
+        else if (gazeOnly || request.TargetWorld != null)
+        {
+            tolerance = 0.0;
+        }
+        else
+        {
+            throw new InvalidDataException("missing contact tolerance");
+        }
         if (request.Vertex is int index)
             Require((uint)index < scene.Models[window.Actor].Model.Vertices.Count, "invalid source vertex");
         geometry = new(scene, window, request, gazeOnly);
@@ -68,7 +83,7 @@ sealed class Contact
         var vertex = request.Vertex is int index ? ContactGeometry.Vertex(playback, window.Actor, index) : null;
         return new((int)playback.CurrentFrame, anchor, target, forward, offset, local, range, angle,
             mesh?.Evidence ?? "not published", mesh?.ValidFaces ?? 0, mesh?.Degenerate ?? 0,
-            mesh?.Probe(anchor, request.Tolerance), vertex, vertex == null ? null : mesh?.Probe(vertex.Value, request.Tolerance));
+            mesh?.Probe(anchor, tolerance), vertex, vertex == null ? null : mesh?.Probe(vertex.Value, tolerance));
     }
 
     public void Add(ContactFrame frame, bool verify)

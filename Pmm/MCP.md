@@ -131,20 +131,20 @@ python -B sample/mcp_director.py $p mcp-director-result
 | --- | --- | --- |
 | `info` | 只读 | 空对象。返回去路径的工程概览（`format = "YDL-Project/1"`、`mode = "director"`、`revision`、`original`、`scope`、`historyCount`、`dependencyCount`、`external`、`actors`、`accessories`、`clips`），不输出 `templateName`、依赖文件名或本地路径 |
 | `diagnose` | 只读 | 空对象。返回 `revision`、`scope`、`tracks` 及去路径的 `info` 诊断投影（仅含 `dependencyCount`，不含本地路径） |
-| `observe` | 只读 | `ObservationRequest`，支持 `poseIntent`、`contact`、`rhythm`、`regions`、`corrections` 与 `verifyFrames` |
-| `camera` | 只读 | `CameraQuery`，评估舞台几何、关键点构图、射线可见性与环绕安全 |
+| `observe` | 只读 | `ObservationRequest`，支持 `poseIntent`、`contact`（`targetWorld` 下可省略 `targetPoint` 与 `tolerance`）、`rhythm`、`regions`、`corrections` 与 `verifyFrames`；`profile.bones` 对有效正交 `LocalAxis` 骨输出 `localAxis: { x, y, z }` |
+| `camera` | 只读 | `CameraQuery`，评估舞台几何、关键点构图、射线可见性与环绕安全；支持可选 `ignoreActors`、`ignoreSelfActor` 及互斥的 `step`/`frames` 子采样，在报告顶层（保留原 6 键 `counts` 兼容）与 `pointRanges` 中无条件附带 `selfBlocked`/`environmentBlocked`（`pointRanges` 另含 `blocked`），详见 [摄影机与舞台](CAMERA.md) |
 | `seam` | 只读 | `SeamRequest`，检查骨骼 X 位移或独立镜头距离接缝及可选控制点提案 |
 | `impact` | 只读 | `{ edits, request, revision? }`。在内存计算补丁的局部/世界空间影响，返回 `nextRevision` 与 `impact`，**不签发确认令牌** |
 | `snapshot` | 只读 | 可选字段 `{ revision?, scene?, name?, summary?, start?, end?, prerollStart?, cast?, pending?, plants? }`；省略项按工程选区与全角色自动补全，完整传入时与 CLI `snapshot` 一致 |
 | `pma_classify` | 只读 | 空对象 `{}`。对当前工程模型运行四信号可解释角色分类（`Character`/`Environment`/`Prop`/`Unspecified` 及互斥的 `physicalStage`/`environmentIndoor` 提示）与 `.pma` 导出前预检，返回去路径的 `PmaClassifyResult`（`inputKind`、`codePage`、`revision`、`canExport`、`ordinaryAccessoryCount`、`hasBackgroundTransform`、`mediaCount`、`issues`、`actors`），详见 [Modern .pma 导出与角色分类](PMA.md) |
 | `patch_preview` | 草稿 | `{ edits, revision? }`。支持全部原生骨骼与镜头通道，返回 `confirmed = false` 及域隔离令牌 |
 | `retime_preview` | 草稿 | `{ request }`。在内存检查时间映射与可选 `protection`/`surface`；任一保护未通过时返回 `allowed = false`、`token = null` |
-| `solve_preview` | 草稿 | `{ request }`。支持依赖作用域 FK、同骨多轴联合求解、`poseIntent` 与 `bakeSparse`，返回域隔离令牌 |
+| `solve_preview` | 草稿 | `{ request }`。支持依赖作用域 FK（外部亲仅按窗内激活槽检查）、正交 `LocalAxis`（`0x0800`）同骨多轴联合求解、`gaze` + `targetWorld` 省略 `targetPoint`/`tolerance`、`poseIntent`、`bakeSparse` 与 `allowMultiAxisNeighbors`，返回域隔离令牌 |
 | `render_frames` | 草稿（`readOnlyHint=false`） | `{ outputName, frames?, startFrame?, endFrame?, count?, width?, height?, physicsMode?, preRollFrames?, antialiasing?, shadowResolution?, style?, modelStyles?: [{actor, value}], roles?: [{actor, value}], modelHeaders?: [{actor, value}], indoorLights?, allowMissingDependencies?, contactSheet? }`。严格把输出限定到 `<工程目录>/ydl-renders/<outputName>`（拒绝 `..`、路径分隔符与既有目录覆盖），遵守 `YDL_RENDERER` 后端策略（`cpu` 下拒绝 `physicsMode: "bepu"`），返回 `{ revision, outputName, render }`，详见 [场景创建与 Modern V2 渲染](RENDER.md) |
 | `patch_apply` | 授权（`.ydlp`） | `{ edits, token, revision? }`。复核令牌与底稿后原子写入新 `.ydlp` |
 | `retime_apply` | 授权（`.ydlp`） | `{ request, token }`。强制执行 `protection`/`surface` 检查（`preview = false`），复核令牌后原子写入 |
 | `solve_apply` | 授权（`.ydlp`） | `{ request, token }`。复算 FK 候选并复核域隔离令牌后原子写入 |
-| `init_pmm` | 授权（`.pmm`） | `{ token, actors: [{ file, name?, englishName?, position?, rotationDeg?, rotationQuat?, visible?, ikEnabled?, initialMorphs?: [{name, weight}], edgeWidth?, selfShadow? }], codepage?, width?, height?, endFrame?, physicsMode?, fps?, camera?, light?, gravity?, selfShadow?, revision? }`。仅在以 `--approve <token> <new.pmm>` 启动时可用；角色 `file` 必须为工程目录内的安全相对 `.pmx` 路径；原子写入可逐字节往返的新 `.pmm` 并返回 `{ revision, confirmed: true, pmm }`，详见 [场景创建与 Modern V2 渲染](RENDER.md) |
+| `init_pmm` | 授权（`.pmm`） | `{ token, actors: [{ file, name?, englishName?, position?, rotationDeg?, rotationQuat?, visible?, ikEnabled?, initialMorphs?: [{name, weight}], edgeWidth?, selfShadow?, outsideParentSubjects? }], codepage?, width?, height?, endFrame?, physicsMode?, fps?, camera?, light?, gravity?, selfShadow?, revision? }`。仅在以 `--approve <token> <new.pmm>` 启动时可用；角色 `file` 必须为工程目录内的安全相对 `.pmx` 路径；`outsideParentSubjects` 省略时按 MMD 9.32 默认规则生成外部亲槽（并在 `pmm.actors[].outsideParentCount` 报告槽数）；原子写入可逐字节往返的新 `.pmm` 并返回 `{ revision, confirmed: true, pmm }`，详见 [场景创建与 Modern V2 渲染](RENDER.md) |
 
 ### 域隔离令牌、目录约束与安全不变量
 

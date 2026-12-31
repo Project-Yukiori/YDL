@@ -62,8 +62,8 @@ static class FeedbackQuery
             return (object)new { track, count = keys.Length, first = keys.FirstOrDefault()?.Frame,
                 last = keys.LastOrDefault()?.Frame, binding = noBinding ? null : t.Bound(track) };
         });
-        Dictionary<string, string>? actorHashes = scope.Actors is null ? null
-            : scope.Actors.ToDictionary(a => a.ToString(CultureInfo.InvariantCulture), a => ModelProfile.ModelHash(t, a));
+        var actorHashes = scope.EffectiveActors()
+            .ToDictionary(a => a.ToString(CultureInfo.InvariantCulture), a => ModelProfile.ModelHash(t, a));
         return new SummaryReport(revision, scope.Actor, ModelProfile.ModelHash(t, scope.Actor),
             scope.Start, scope.End, ids.Length, scope.Locks.Length, cuts.Length,
             tracks, cutPairs.Select(c => c.Left), cutPairs,

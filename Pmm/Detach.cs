@@ -32,9 +32,11 @@ static class Detach
         string track=$"m{r.Actor}/b{r.Bone}";
         Require(scope.Tracks.Contains(track) && (scope.OutsideParentSlots??[]).Contains(r.Slot),"unauthorized bone or slot");
         var actor=scene.Doc.Models.Single(m=>m.Index==r.Actor);
-        Require(actor.OutsideParentSubjectBoneIndices[r.Slot]==r.Bone &&
+        Require(r.Bone>=0 &&
+            (uint)r.Slot<(uint)actor.OutsideParentSubjectBoneIndices.Count &&
+            actor.OutsideParentSubjectBoneIndices[r.Slot]==r.Bone &&
             actor.OutsideParentSubjectBoneIndices.Distinct().Count()==actor.OutsideParentSubjectBoneIndices.Count &&
-            !actor.OutsideParentSubjectBoneIndices.Contains(-1),"invalid OP subject");
+            !SpliceChange.HasActiveWholeModelOutsideParent(actor),"invalid OP subject");
         var model=scene.Models[r.Actor].Model;
         Require(actor.BoneNames.Count==model.Bones.Count,"need complete bone bindings");
         int index=scene.Bound(track).PmxIndex;

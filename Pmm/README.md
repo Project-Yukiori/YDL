@@ -12,15 +12,15 @@
 
 [曲线接缝检查](SEAM.md) 对照骨骼 X 位移和独立镜头距离的端点切线、实际逐帧速度，并按指定目标生成可预览的控制点建议。
 
-[局部四元数精修](LOCAL_ROTATION.md) 可用普通补丁替换自由骨骼内部键的完整局部旋转。
+[局部四元数精修](LOCAL_ROTATION.md) 可用普通补丁替换自由骨骼（含正交 `LocalAxis` 骨）内部键的完整局部旋转。
 
-[原生稀疏键编辑](KEYS.md) 支持骨骼、表情、`camera` 与 `mN/state` 状态轨的 `insert`/`delete`/`resample`/`append`/`upsert`（含多帧批量、IK/外部亲骨与仅含首帧轨道）、镜头原子 `cut`（`(f, f+1)`）、多角色 `scope.json`（`actors`）以及普通 `preview`/`apply` 的 `allowBoundary: true` 边界键 opt-in。
+[原生稀疏键编辑](KEYS.md) 支持骨骼、表情、`camera` 与 `mN/state` 状态轨（`outsideParents` 支持 `"-1"`/`"model"` 整模槽）的 `insert`/`delete`/`resample`/`append`/`upsert`（含多帧批量、激活态外部亲精确校验与仅含首帧轨道）、镜头单次与批量原子 `cut`（自动同步 `scope.cuts`，支持 `declareCut: false` 退出）、多角色 `scope.json`（`actors`）以及普通 `preview`/`apply` 的 `allowBoundary: true` 边界键 opt-in。
 
 [本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，16 个工具、三级权限、域隔离令牌、受限渲染目录与严格去路径防泄露）。
 
-[Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类与导出预检）、支持真实托管 `BepuMmd` 运行时校验与 `--indoor-lights` 室内面光源合成的 `export-pma`（含 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--indoor-lights`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
+[Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类，含 `animated-prop-bones` 可动道具信号与导出预检）、支持真实托管 `BepuMmd` 运行时校验与 `--indoor-lights` 室内面光源合成的 `export-pma`（含 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--indoor-lights`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
 
-[场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002、初帧姿态与骨骼/表情/状态/镜头关键帧预设及可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）和 `render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格、骨骼映射与 GI Toon 调色板保护及室内垂直射线自动补光。
+[场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002、MMD 9.32 默认外部亲槽与可选 `outsideParentSubjects`、初帧姿态与骨骼/表情/状态/镜头关键帧预设及可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）和 `render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格、骨骼映射与 GI Toon 调色板保护及室内垂直射线自动补光。
 
 Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、PMA 分类与导出、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 49 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
@@ -28,13 +28,13 @@ Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑�
 
 同一程序集还提供 [VMD 交换命令](../VMD.md)。VMD 导入生成 YDLP1，使用根目录 Ydl 命令编辑。从当前工程复制所选局部键或独立镜头时，先[核对预检和损失](../VMD.md#从当前-pmm-工程另导副本)（支持可选 `--model-header`、`--codepage 932|936` 与 `--skip-unencodable-tracks`）。PMM 的 import 和 export 仍然只读原模板、直接回写新副本。
 
-[组合表情检查](BLEND.md) 在同一姿态下比较单项与叠加位移，定位新增交线和退化面。
+[组合表情检查](BLEND.md) 在同一姿态下比较单项与叠加位移，支持多角色选区与按目标角色顶点数计费，定位新增交线和退化面。
 
 [按速度或目标长度重定时](TIMING.md) 使用同一模板和历史。它统一调整各角色与场景事件的时间，普通手动方案仍只编辑已选角色及轨道。
 
 [观测动作与模型](OBSERVE.md) 按帧窗核对指锁、外部亲跟动和成对切镜，从顶点变形区分同名表情。
 
-[摄影机与舞台](CAMERA.md) 从同一工程只读查询构图、遮挡、穿墙和候选环绕角度。
+[摄影机与舞台](CAMERA.md) 从同一工程只读查询构图、自遮挡与环境遮挡细分（`selfBlocked`/`environmentBlocked`）、穿墙、可选角色忽略（`ignoreActors`/`ignoreSelfActor`）、`step`/`frames` 子采样和候选环绕角度。
 
 [局部动作库与跨骨架复用](RETARGET.md) 把已验证的单轴动作另存为本地片段，按目标骨架比例换算接触点并核验世界误差。
 
@@ -111,7 +111,7 @@ dotnet $dll undo $after $p.token pmm-result/reverted.ydlp
 
 [跨入口搬迁复验](../README.md#搬迁与重开) 会移走自制工程原目录，再从新位置重开。info 校验历史和依赖，输出外部引用格式、原模板摘要、当前版本与依赖清单。手写 JSON 和 advise 方案使用相同的 preview 和 apply。完整检查结果应显示建议与手写的同一组编辑产生相同的工程字节。
 
-inspect 中的 actor index 是 PMM 角色号。每个轨道保留原名 name 和确切的 PMX 零基序号 pmxIndex、模型名表文本 pmxName。名称逐字匹配，尾空格不删除。对原始名称字节同时检查 CP932 和 CP936 的严格解码结果。若同名、不同解码都能匹配、两个 PMM 轨道指向同一项或无法匹配，拒绝导入。错误中的 binding 给出角色号、源轨道、原名、原始字节、各编码读法与候选 PMX 编号。previous 非空表示已占用该项的轨道。先核对素材和轨道表，不能直接用第一个候选替换。
+inspect 中的 actor index 是 PMM 角色号。每个轨道保留原名 name 和确切的 PMX 零基序号 pmxIndex、模型名表文本 pmxName；携带有效正交 `PmxBoneFlags.LocalAxis`（`0x0800`）的骨骼绑定额外附带正交归一化后的 `localAxis: { x, y, z }`（非有效 `LocalAxis` 骨省略，同见 `bindings`、`observe` 与 `feedback summary`）。名称逐字匹配，尾空格不删除。对原始名称字节同时检查 CP932 和 CP936 的严格解码结果。若同名、不同解码都能匹配、两个 PMM 轨道指向同一项或无法匹配，拒绝导入。错误中的 binding 给出角色号、源轨道、原名、原始字节、各编码读法与候选 PMX 编号。previous 非空表示已占用该项的轨道。先核对素材和轨道表，不能直接用第一个候选替换。外部 PMX 模式下的 JSON 解析失败在保留 `"invalid project or request JSON"` 前缀的同时附带零泄露的结构诊断（缺失必填字段、未知字段父路径、已知模式非法值路径或行列字节偏移）。
 
 用 original 模板摘要、track 和 objectIndex 追踪同一条记录。revision 指定本次编辑的起点。changes 里的 frame 是该版本的原帧，targetFrame 是整批生效后的帧。第 34 帧笑容峰值在角色 7 的 m7/f0 轨道，记录号 52。要在延后笑容的同批改峰值，向完整提案追加以下对象。
 

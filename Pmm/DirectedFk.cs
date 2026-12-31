@@ -134,13 +134,17 @@ sealed class DirectedFk
             }
             return values;
         }
+        var startValues = Values(request.Start);
+        var endValues = Values(request.End - 1);
         var clip = new Lazy<MotionClip>(() => MmdBoneMotionAdapter.Convert(
             playback.Plan.Models.Single(m => m.Source.Index == request.Actor).Motion));
         double[]? before = request.Start > 0
-            ? FkAudit.Neighbors(source, joints, request.Start - 1, clip) : null;
+            ? FkAudit.Neighbors(source, joints, request.Start - 1, clip, request.AllowMultiAxisNeighbors, startValues)
+            : null;
         double[]? after = request.End <= playback.DurationFrames
-            ? FkAudit.Neighbors(source, joints, request.End, clip) : null;
-        var selected = FkPosePath.Select(rows.ToArray(), Values(request.Start), Values(request.End - 1),
+            ? FkAudit.Neighbors(source, joints, request.End, clip, request.AllowMultiAxisNeighbors, endValues)
+            : null;
+        var selected = FkPosePath.Select(rows.ToArray(), startValues, endValues,
             request.MaxStep, request.MaxAcceleration, before, after);
         if (selected == null)
             throw new SolveFailure("no continuous path among pose candidates", new { request.MaxStep, request.MaxAcceleration, trials });

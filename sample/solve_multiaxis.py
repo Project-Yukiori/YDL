@@ -202,10 +202,15 @@ def build_realistic_pmx(*, arm_append=False, wrist_fixed_axis=False, wrist_local
         data += struct.pack("<11fB5f", *rgb, 1.0, 0, 0, 0, 1.0, *(c * 0.4 for c in rgb), 1, 0, 0, 0, 0, 0)
         data += struct.pack("<bbBBB", 0, -1, 0, 1, 0) + text("") + integer(len(tris))
 
+    local_axis_vecs = None
+    if wrist_local_axis is True:
+        local_axis_vecs = ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+    elif wrist_local_axis:
+        local_axis_vecs = wrist_local_axis
     wrist_flags = 0x1A
     if wrist_fixed_axis:
         wrist_flags |= 0x0400
-    if wrist_local_axis:
+    if local_axis_vecs is not None:
         wrist_flags |= 0x0800
 
     # (name, pos, parent, depth, flags, extra_bytes)
@@ -221,7 +226,7 @@ def build_realistic_pmx(*, arm_append=False, wrist_fixed_axis=False, wrist_local
             0,
             wrist_flags,
             (struct.pack("<3f", 0.0, 0.0, 1.0) if wrist_fixed_axis else b"")
-            + (struct.pack("<6f", 1.0, 0.0, 0.0, 0.0, 0.0, 1.0) if wrist_local_axis else b""),
+            + (struct.pack("<6f", *local_axis_vecs[0], *local_axis_vecs[1]) if local_axis_vecs is not None else b""),
         ),
         ("右人指１", (-1.0, 9.8, 0.0), 3, 0, 0x1A, b""),
         ("頭", HEAD_PIVOT, 0, 0, 0x1A, b""),
@@ -302,9 +307,13 @@ def build_pmm(
     actor_idx=7,
     constraint_bones=(10,),
     op_subjects=(),
+    op_bindings=None,
 ):
     """Build a valid PMM 0002 binary for the 15-bone realistic rig."""
     morph_tracks = morph_tracks or {0: [(0, 0.0)], 1: [(0, 0.6)]}
+    if op_bindings is None:
+        op_bindings = [(-1, -1)] * len(op_subjects)
+    assert len(op_bindings) == len(op_subjects)
     out_bytes = bytearray()
 
     # Header (30B) + view/panel settings
@@ -380,8 +389,8 @@ def build_pmm(
     # Initial model keyframe + 0 extra model keyframes
     out_bytes += struct.pack("<3iB", 0, 0, 0, 1)
     out_bytes += bytes([1] * len(constraint_bones))
-    for _ in op_subjects:
-        out_bytes += struct.pack("<2i", -1, -1)
+    for pm, pb in op_bindings:
+        out_bytes += struct.pack("<2i", pm, pb)
     out_bytes += bytes([0])  # Selected=0
     out_bytes += struct.pack("<i", 0)
 
@@ -389,8 +398,8 @@ def build_pmm(
     out_bytes += b"".join(bone_states)
     out_bytes += b"".join(morph_states)
     out_bytes += bytes([1] * len(constraint_bones))
-    for _ in op_subjects:
-        out_bytes += struct.pack("<4i", 0, 0, -1, -1)
+    for pm, pb in op_bindings:
+        out_bytes += struct.pack("<4i", 0, 0, pm, pb)
     out_bytes += struct.pack("<BfBB", 0, 1.0, 1, 0)
 
     # Camera: initial at 0 + extra key at last_frame so playback duration >= last_frame
@@ -967,19 +976,73 @@ reject_solve(s2, s2_book, dict(req_2a_obj, joints=[
     dict(track="m7/b3", pmxIndex=3, axis="Y", min=-80, max=80),
 ]), "invalid joint order", "non_contiguous")
 
-# 3 & 4. FixedAxis and LocalAxis on multi-axis bone
-for flag_label, kw in [("fixed_axis", dict(wrist_fixed_axis=True)), ("local_axis", dict(wrist_local_axis=True))]:
-    fdir = out / f"scenario2_{flag_label}"
+# 3 & 4. FixedAxis rejected; orthogonal LocalAxis succeeds; skewed LocalAxis rejected
+fdir_fixed = out / "scenario2_fixed_axis"
+fdir_fixed.mkdir()
+(fdir_fixed / "white.bmp").write_bytes(bitmap((255, 255, 255)))
+(fdir_fixed / "actor.pmx").write_bytes(build_realistic_pmx(wrist_fixed_axis=True))
+(fdir_fixed / "target.x").write_text(TARGET_BOX_X, encoding="ascii")
+(fdir_fixed / "floor.x").write_text(TARGET_BOX_X, encoding="ascii")
+(fdir_fixed / "scene.pmm").write_bytes(s2_pmm_bytes)
+fbook_fixed = fdir_fixed / "rig.ydlp"
+cli("import", fdir_fixed / "scene.pmm", 932, s2_scope, fbook_fixed)
+frev_fixed = cli("info", fbook_fixed)["revision"]
+reject_solve(fdir_fixed, fbook_fixed, dict(req_2a_obj, revision=frev_fixed), "unsupported local rotation controls", "fixed_axis")
+
+# 4a. Orthogonal LocalAxis (canonical & permuted) succeeds in multi-axis solve-preview + solve-apply + export
+for la_label, la_vecs, la_joints, check_canon in [
+    ("local_axis_ortho", ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)), joints_2a, True),
+    ("local_axis_permuted", ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), [
+        dict(track="m7/b3", pmxIndex=3, axis="Y", min=-80, max=80),
+        dict(track="m7/b3", pmxIndex=3, axis="X", min=-80, max=80),
+    ], False),
+]:
+    fdir = out / f"scenario2_{la_label}"
     fdir.mkdir()
     (fdir / "white.bmp").write_bytes(bitmap((255, 255, 255)))
-    (fdir / "actor.pmx").write_bytes(build_realistic_pmx(**kw))
+    (fdir / "actor.pmx").write_bytes(build_realistic_pmx(wrist_local_axis=la_vecs))
     (fdir / "target.x").write_text(TARGET_BOX_X, encoding="ascii")
     (fdir / "floor.x").write_text(TARGET_BOX_X, encoding="ascii")
     (fdir / "scene.pmm").write_bytes(s2_pmm_bytes)
     fbook = fdir / "rig.ydlp"
     cli("import", fdir / "scene.pmm", 932, s2_scope, fbook)
     frev = cli("info", fbook)["revision"]
-    reject_solve(fdir, fbook, dict(req_2a_obj, revision=frev), "unsupported local rotation controls", flag_label)
+    freq = save(fdir / "req.json", dict(req_2a_obj, revision=frev, joints=la_joints))
+    fprev = cli("solve-preview", fbook, freq)
+    assert len(fprev["changes"]) == 1 and fprev["changes"][0]["action"] == "localQuaternion", fprev
+    assert fprev["audit"]["peakError"] <= 0.00005, fprev["audit"]
+    fsolved = fdir / "solved.ydlp"
+    assert cli("solve-apply", fbook, freq, fprev["token"], fsolved) == fprev
+    fexp = fdir / "solved.pmm"
+    cli("export", fsolved, fexp)
+    if check_canon:
+        verify_native_quaternion_changes(fprev, s2_pmm_bytes, fexp.read_bytes(), {"m7/b3": ["X", "Y"]})
+    else:
+        # Permuted (lx=(0,1,0), ly=(-1,0,0), lz=(0,0,1)) with [Y, X] recovers [-28, -34]
+        motion = fprev["audit"]["motion"]
+        assert abs(motion[0]["angles"][1] - (-28.0)) < 1e-2, motion[0]
+        assert abs(motion[1]["angles"][1] - (-34.0)) < 1e-2, motion[1]
+        ffresh = fdir / "fresh.ydlp"
+        cli("import", fexp, 932, s2_scope, ffresh)
+        fobs = observe_tracks(fdir, ffresh, ["m7/b3"], 3, 6, contact=goal_2a, label="obs")
+        assert fobs["contact"]["samples"][1]["range"] <= 0.00005, fobs["contact"]
+        assert fobs["contact"]["samples"][1]["vertexHit"]["nearSurface"]
+    fundo = fdir / "undo.ydlp"
+    cli("undo", fsolved, fprev["nextRevision"], fundo)
+    assert fundo.read_bytes() == fbook.read_bytes()
+
+# 4b. Non-orthogonal / skewed LocalAxis strictly rejects with "nonorthogonal PMX axes"
+fdir_skew = out / "scenario2_local_axis_skewed"
+fdir_skew.mkdir()
+(fdir_skew / "white.bmp").write_bytes(bitmap((255, 255, 255)))
+(fdir_skew / "actor.pmx").write_bytes(build_realistic_pmx(wrist_local_axis=((1.0, 0.0, 0.0), (0.5, 0.866, 0.0))))
+(fdir_skew / "target.x").write_text(TARGET_BOX_X, encoding="ascii")
+(fdir_skew / "floor.x").write_text(TARGET_BOX_X, encoding="ascii")
+(fdir_skew / "scene.pmm").write_bytes(s2_pmm_bytes)
+fbook_skew = fdir_skew / "rig.ydlp"
+cli("import", fdir_skew / "scene.pmm", 932, s2_scope, fbook_skew)
+frev_skew = cli("info", fbook_skew)["revision"]
+reject_solve(fdir_skew, fbook_skew, dict(req_2a_obj, revision=frev_skew), "nonorthogonal PMX axes", "local_axis_skewed")
 
 # 5. Off-manifold 2-axis initial key
 def s2_variant(name, overrides, req_builder, expected_err):
@@ -1045,7 +1108,7 @@ s2_variant(
     ),
     "ambiguous half turn",
 )
-ok("Scenario 2e: duplicate axis, non-contiguous bone, FixedAxis/LocalAxis, off-manifold, gimbal & half-turn rejected")
+ok("Scenario 2e: duplicate axis, non-contiguous bone, FixedAxis, skewed LocalAxis, off-manifold, gimbal & half-turn rejected; orthogonal LocalAxis solved")
 
 
 # =====================================================================
@@ -1684,8 +1747,36 @@ cli("undo", s5e_solved, s5e_prev["nextRevision"], s5e_undo)
 assert s5e_undo.read_bytes() == s5e_book.read_bytes()
 ok("Scenario 5.5a: non-linear Bezier moving-gap bakeSparse preserves outer curve via De Casteljau & undoes byte-exact")
 
-# --- 5.5b: OutsideParent dependency rejections & malformed protect:[null] (Critic P2-5 & P2-3) ---
-for op_label, op_subj in [("whole_model_op", (-1,)), ("solved_wrist_op", (3,))]:
+# --- 5.5b: Unattached OP slots allowed; active OP (-1 & wrist) rejected; malformed protect:[null] rejected ---
+op_free_dir = out / "scenario5_unattached_op"
+op_free_dir.mkdir()
+(op_free_dir / "white.bmp").write_bytes(bitmap((255, 255, 255)))
+(op_free_dir / "actor.pmx").write_bytes(build_realistic_pmx())
+(op_free_dir / "target.x").write_text(TARGET_BOX_X, encoding="ascii")
+op_free_pmm = op_free_dir / "op_free.pmm"
+op_free_pmm.write_bytes(build_pmm(
+    last_frame=10, bone_tracks=dense_rig_tracks(10),
+    accessories=[(0, "Target2A", "target.x", pos_2a, 1.0)],
+    op_subjects=(-1, 3),
+    op_bindings=[(-1, -1), (-1, -1)],
+))
+op_free_book = op_free_dir / "op_free.ydlp"
+cli("import", op_free_pmm, 932, s5a_scope, op_free_book)
+op_free_rev = cli("info", op_free_book)["revision"]
+op_free_req = save(op_free_dir / "req.json", dict(
+    revision=op_free_rev, actor=7, start=3, end=6, mode="contact",
+    goal=dict(source="m7/b3", point=list(WRIST_LOCAL_PT), axis=[0, 0, 1],
+              accessory=0, targetPoint=[0, 0, 0], tolerance=0.00005),
+    joints=joints_2a, iterations=32, maxError=0.00005, maxStep=60, maxAcceleration=120,
+))
+op_free_prev = cli("solve-preview", op_free_book, op_free_req)
+assert op_free_prev["audit"]["peakError"] <= 0.00005, op_free_prev["audit"]
+assert len(op_free_prev["changes"]) == 1 and op_free_prev["changes"][0]["action"] == "localQuaternion"
+
+for op_label, op_subj, op_bind in [
+    ("whole_model_op_active", (-1,), [(-2, -1)]),
+    ("solved_wrist_op_active", (3,), [(-2, -1)]),
+]:
     op_dir = out / f"scenario5_{op_label}"
     op_dir.mkdir()
     (op_dir / "white.bmp").write_bytes(bitmap((255, 255, 255)))
@@ -1696,6 +1787,7 @@ for op_label, op_subj in [("whole_model_op", (-1,)), ("solved_wrist_op", (3,))]:
         last_frame=10, bone_tracks=dense_rig_tracks(10),
         accessories=[(0, "Target2A", "target.x", pos_2a, 1.0)],
         op_subjects=op_subj,
+        op_bindings=op_bind,
     ))
     op_book = op_dir / "op.ydlp"
     cli("import", op_pmm, 932, s5a_scope, op_book)
@@ -1709,4 +1801,4 @@ for op_label, op_subj in [("whole_model_op", (-1,)), ("solved_wrist_op", (3,))]:
 
 # Malformed protect: [null] cleanly rejects with "invalid protected probe" (Critic P2-3)
 reject_solve(s2, s2_book, dict(req_2a_obj, protect=[None]), "invalid protected probe", "null_protect")
-ok("Scenario 5.5b: OutsideParent (-1 & wrist) rejected & malformed protect:[null] rejected cleanly (Critic P2-5 & P2-3)")
+ok("Scenario 5.5b: Unattached OP allowed, active OP (-1 & wrist) rejected & malformed protect:[null] rejected cleanly")

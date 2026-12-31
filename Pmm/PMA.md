@@ -37,12 +37,12 @@ Yukiori Modern 的光照与渲染管线需要为每个模型指定 `ModelPurpose
 | 几何条件 | 信号 `kind` | 目标与加分 |
 | --- | --- | --- |
 | `HorizontalSpan >= 60` 或 `MaxExtent >= 70` | `large-stage-aabb` | `Environment +5.0` |
-| `HorizontalSpan >= 35` 或 `MaxExtent >= 40` 或（`HorizontalSpan >= 28` 且 `EnclosesOrigin`） | `large-stage-aabb` | `Environment +4.0` |
-| `HorizontalSpan >= 24` 且 `EnclosesOrigin` 且骨骼数 `<= 25` | `enclosing-stage-aabb` | `Environment +2.5` |
+| `HorizontalSpan >= 35` 或 `MaxExtent >= 40` 或（非活动道具条件且 `HorizontalSpan >= 28` 且 `EnclosesOrigin`） | `large-stage-aabb` | `Environment +4.0` |
+| 非活动道具条件且 `HorizontalSpan >= 24` 且 `EnclosesOrigin` 且骨骼数 `<= 25` | `enclosing-stage-aabb` | `Environment +2.5` |
 | 命中上述任一舞台几何且骨骼数 `<= 12` | `minimal-stage-rig` | `Environment +1.0` |
 | 命中上述任一舞台几何且静态刚体数 `>= 1` | `static-collision-bodies` | `Environment +1.0` |
 | 未命中舞台几何，非合理人形骨架，`0.001 < MaxExtent < 10.0`，骨骼数 `<= 15` | `compact-prop-aabb` | `Prop +3.5` |
-| 未命中舞台几何，第 0 帧表情缩放使 `MaxExtent <= 0.85 * restMaxExtent`，非合理人形骨架，`0.001 < MaxExtent < 24.0`，骨骼数 `<= 25` | `pre-morph-scaled-prop` | `Prop +3.0` |
+| 未命中舞台几何，第 0 帧表情缩放使 `MaxExtent <= 0.85 * restMaxExtent`，非合理人形骨架，`0.001 < MaxExtent < 24.0`（满足 `animated-prop-bones` 活动道具条件时放宽至 `< 35.0`），骨骼数 `<= 25` | `pre-morph-scaled-prop` | `Prop +3.0` |
 | 未命中舞台几何，非合理人形骨架，`10.0 <= MaxExtent < 35.0`，不包围原点，骨骼数 `<= 15` | `midsize-aabb` | `Prop +1.0` 且 `Environment +0.6` |
 
 **Environment 子提示与互斥不变量**（仅在最终角色为 `Environment` 时计算，权重为 `0` 仅作解释记录，底层统一由 `SceneLightingEditor.ValidatePurpose` 强制校验）：
@@ -61,6 +61,7 @@ Yukiori Modern 的光照与渲染管线需要为每个模型指定 `ModelPurpose
   - **挂载宿主（`op-parent-host`）**：若宿主挂载骨匹配躯干、手、腕、臂、肩、头、颈等人体部位骨（同时检验 CP932/CP936 解码候选与英文骨名），`Character +2.0`；否则 `Character +1.5`。
 - **动画活跃度**：
   - 存在额外关键帧的独立骨骼轨 `>= 4` 且骨骼关键帧总数 `>= 8` → `rich-bone-animation`（`Character +1.8`）。
+  - **可动骨骼道具（`animated-prop-bones` → `Prop +3.0`）**：与上项互斥，满足具备有限顶点、非合理人形骨架（`!skeletallyPlausibleHumanoid`）、PMX 骨骼数 `1..25`、存在额外关键帧的独立骨骼轨 `1..3`、额外骨骼关键帧总数 `>= 2`、`HorizontalSpan < 40`、`MaxExtent < 45` 且预检室内围合判定 `environmentIndoor != true`（避免封闭室内房间因含动画门窗被误判为道具）。满足该活动道具条件时，同时在信号 2 中屏蔽临界 `24..35` 跨度的原点包围舞台启发（`enclosing-stage-aabb` 的 `HorizontalSpan >= 24` 及 `large-stage-aabb` 中 `HorizontalSpan >= 28 && EnclosesOrigin` 分支），并将 `pre-morph-scaled-prop` 的 `MaxExtent` 上限由 `24.0` 放宽至 `35.0`。
   - 骨架具备合理人形结构且表情关键帧数 `>= 4` → `morph-animation`（`Character +1.2`；非人形道具上的形变/缩放变形动画不计入角色加分）。
   - 非强人形骨架、骨骼与表情关键帧均为 `0` 且具备大尺度几何（`HorizontalSpan >= 35` 或 `MaxExtent >= 40`）→ `static-unanimated`（`Environment +1.0`）。
 

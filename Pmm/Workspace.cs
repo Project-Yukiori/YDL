@@ -80,7 +80,9 @@ static class Workspace
             if (step.Keys is {} splice)
             {
                 var prior=book with { History=book.History[..i] };
-                current=Splice.Apply(current,scope,Hash(Encode(prior)),splice.Splice).Scene;
+                var res=Splice.ApplyWithScope(current,scope,Hash(Encode(prior)),splice.Splice);
+                current=res.Scene;
+                scope=res.Scope;
                 Require(Hash(current.Bytes)==splice.Output,"splice replay differs");
             }
             else if (step.Detach is {} detach)

@@ -477,6 +477,25 @@ static class PmaClassifier
             && geometry.HasFiniteVertices
             && geometry.MaxExtent <= 0.85f * restGeometry.MaxExtent;
 
+        int distinctAnimatedBones = CountAnimatedBoneTracks(model);
+        bool? precomputedIndoor = null;
+        PmaClassifySignal? precomputedIndoorSignal = null;
+        bool indoorEvaluated = false;
+
+        bool animatedPropCandidate = geometry.HasFiniteVertices
+            && !skeletallyPlausibleHumanoid
+            && pmx.Bones.Count is >= 1 and <= 25
+            && distinctAnimatedBones is >= 1 and < 4
+            && model.BoneKeyframes.Count >= 2
+            && geometry.HorizontalSpan < 40f
+            && geometry.MaxExtent < 45f;
+        if (animatedPropCandidate)
+        {
+            (precomputedIndoor, precomputedIndoorSignal) = ClassifyEnvironmentIndoor(pmx, deformedPositions, geometry);
+            indoorEvaluated = true;
+        }
+        bool animatedArticulatedProp = animatedPropCandidate && precomputedIndoor != true;
+
         if (geometry.HasFiniteVertices && !skeleton.HasStrongHumanoidSkeleton)
         {
             bool envGeometryMatched = false;
@@ -491,7 +510,8 @@ static class PmaClassifier
                     5.0,
                     FormattableString.Invariant($"rest-pose span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1}")));
             }
-            else if (geometry.HorizontalSpan >= 35f || geometry.MaxExtent >= 40f || (geometry.HorizontalSpan >= 28f && geometry.EnclosesOrigin))
+            else if (geometry.HorizontalSpan >= 35f || geometry.MaxExtent >= 40f
+                || (!animatedArticulatedProp && geometry.HorizontalSpan >= 28f && geometry.EnclosesOrigin))
             {
                 envScore += 4.0;
                 envGeometryMatched = true;
@@ -502,7 +522,7 @@ static class PmaClassifier
                     4.0,
                     FormattableString.Invariant($"rest-pose span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1}")));
             }
-            else if (geometry.HorizontalSpan >= 24f && geometry.EnclosesOrigin && pmx.Bones.Count <= 25)
+            else if (!animatedArticulatedProp && geometry.HorizontalSpan >= 24f && geometry.EnclosesOrigin && pmx.Bones.Count <= 25)
             {
                 envScore += 2.5;
                 envGeometryMatched = true;
@@ -547,7 +567,8 @@ static class PmaClassifier
                     3.5,
                     FormattableString.Invariant($"compact rest-pose extent {geometry.MaxExtent:F2} ({pmx.Bones.Count} bones)")));
             }
-            else if (frame0MorphShrunk && !skeletallyPlausibleHumanoid && geometry.MaxExtent > 0.001f && geometry.MaxExtent < 24.0f && pmx.Bones.Count <= 25)
+            else if (frame0MorphShrunk && !skeletallyPlausibleHumanoid && geometry.MaxExtent > 0.001f
+                && geometry.MaxExtent < (animatedArticulatedProp ? 35.0f : 24.0f) && pmx.Bones.Count <= 25)
             {
                 propScore += 3.0;
                 signals.Add(new PmaClassifySignal(
@@ -605,7 +626,6 @@ static class PmaClassifier
                     : "actor hosts an outside-parent mounted model"));
         }
 
-        int distinctAnimatedBones = CountAnimatedBoneTracks(model);
         if (distinctAnimatedBones >= 4 && model.BoneKeyframes.Count >= 8)
         {
             charScore += 1.8;
@@ -615,6 +635,16 @@ static class PmaClassifier
                 "character",
                 1.8,
                 FormattableString.Invariant($"{model.BoneKeyframes.Count} bone keyframes across {distinctAnimatedBones} tracks")));
+        }
+        else if (animatedArticulatedProp)
+        {
+            propScore += 3.0;
+            signals.Add(new PmaClassifySignal(
+                "context",
+                "animated-prop-bones",
+                "prop",
+                3.0,
+                FormattableString.Invariant($"bones={pmx.Bones.Count}, animatedBones={distinctAnimatedBones}, boneKeys={model.BoneKeyframes.Count}, maxExtent={geometry.MaxExtent:F1}")));
         }
         if (skeletallyPlausibleHumanoid && model.MorphKeyframes.Count >= 4)
         {
@@ -717,7 +747,19 @@ static class PmaClassifier
             }
             else if (geometry.HasFiniteVertices)
             {
-                environmentIndoor = ClassifyEnvironmentIndoor(pmx, deformedPositions, geometry, signals);
+                PmaClassifySignal? indoorSignal;
+                if (indoorEvaluated)
+                {
+                    environmentIndoor = precomputedIndoor;
+                    indoorSignal = precomputedIndoorSignal;
+                }
+                else
+                {
+                    (environmentIndoor, indoorSignal) = ClassifyEnvironmentIndoor(pmx, deformedPositions, geometry);
+                }
+
+                if (indoorSignal is not null)
+                    signals.Add(indoorSignal);
             }
         }
 
@@ -2024,7 +2066,7 @@ static class PmaClassifier
         return new GeometryBounds(true, count, min, max, width, height, depth, horizontalSpan, maxExtent, enclosesOrigin);
     }
 
-    private static bool? ClassifyEnvironmentIndoor(PmxModel pmx, Vector3[]? deformedPositions, GeometryBounds bounds, List<PmaClassifySignal> signals)
+    private static (bool? Indoor, PmaClassifySignal? Signal) ClassifyEnvironmentIndoor(PmxModel pmx, Vector3[]? deformedPositions, GeometryBounds bounds)
     {
         int vertexCount = deformedPositions?.Length ?? pmx.Vertices.Count;
         Vector3 GetPosition(int idx) => deformedPositions is not null ? deformedPositions[idx] : pmx.Vertices[idx].Position;
@@ -2069,26 +2111,24 @@ static class PmaClassifier
             double threshold = 0.70 * bounds.FiniteVertexCount;
             if (sphereShellCount >= threshold || (checkHemisphere && hemiShellCount >= threshold))
             {
-                signals.Add(new PmaClassifySignal(
+                return (false, new PmaClassifySignal(
                     "geometry",
                     "outdoor-skydome",
                     "environment-outdoor",
                     0,
                     FormattableString.Invariant($"large spherical skydome shell (extent {bounds.MaxExtent:F1})")));
-                return false;
             }
         }
 
         // 2. Open flat ground check.
         if (bounds.Height < 5f && bounds.HorizontalSpan >= 40f)
         {
-            signals.Add(new PmaClassifySignal(
+            return (false, new PmaClassifySignal(
                 "geometry",
                 "outdoor-open-ground",
                 "environment-outdoor",
                 0,
                 FormattableString.Invariant($"open flat stage geometry (height {bounds.Height:F1}, span {bounds.HorizontalSpan:F1})")));
-            return false;
         }
 
         // 3. General geometric vertical raycast & enclosure check (works for both compact rooms and large halls).
@@ -2291,18 +2331,17 @@ static class PmaClassifier
                 int wallSides = BitOperations.PopCount((uint)wallSidesMask);
                 if (ceilingCells >= 13 && floorCells >= 8 && wallSides >= 3)
                 {
-                    signals.Add(new PmaClassifySignal(
+                    return (true, new PmaClassifySignal(
                         "geometry",
                         "indoor-enclosure",
                         "environment-indoor",
                         0,
                         FormattableString.Invariant($"overhead ceiling ({ceilingCells}/{CellCount} cells, floor {floorCells}/{CellCount}) with surrounding walls ({wallSides}/4 sides)")));
-                    return true;
                 }
             }
         }
 
-        return null;
+        return (null, null);
     }
 
     // ----------------------------------------------------------------------

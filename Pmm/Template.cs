@@ -1,8 +1,11 @@
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Formats;
+
+sealed record LocalAxisBasis(float[] X, float[] Y, float[] Z);
 
 sealed class BindingFailure(string reason, object detail) : Exception(reason)
 {
@@ -107,7 +110,7 @@ sealed class Template
         foreach (var m in Doc.Models)
         {
             var (model, asset) = LoadModel(m);
-            Bind(m.Index, "b", m.BoneNames, model.Bones.Select(b => b.Name));
+            Bind(m.Index, "b", m.BoneNames, model.Bones.Select(b => b.Name), model.Bones);
             Bind(m.Index, "f", m.MorphNames, model.Morphs.Select(f => f.Name));
             Models.Add(m.Index, (model, asset));
             foreach (var group in PmmMotionAdapter.ResolveTracks(m.InitialBoneKeyframes, m.BoneKeyframes, m.BoneNames.Count, "bone").GroupBy(x => x.Track))
@@ -123,14 +126,21 @@ sealed class Template
             Require(Files.Count == expected.Count, "changed dependency");
     }
 
-    public record Binding(string Id, string Name, int PmxIndex, string PmxName);
+    public sealed record Binding(string Id, string Name, int PmxIndex, string PmxName,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LocalAxisBasis? LocalAxis = null);
     readonly Dictionary<string, Binding> bindings = new();
     public Binding Bound(string track) => bindings[track];
 
+    internal static LocalAxisBasis? LocalAxisOf(PmxBone bone) =>
+        bone.Flags.HasFlag(PmxBoneFlags.LocalAxis) && Hinge.TryLocalBasis(bone, out var x, out var y, out var z)
+            ? new LocalAxisBasis(ModelProfile.V(x), ModelProfile.V(y), ModelProfile.V(z))
+            : null;
+
     // Use the same raw-byte interpretations as playback, retaining every PMX index for review.
-    void Bind(int actor, string kind, IReadOnlyList<PmmString> names, IEnumerable<string> targets)
+    void Bind(int actor, string kind, IReadOnlyList<PmmString> names, IEnumerable<string> targets,
+        IReadOnlyList<PmxBone>? bones = null)
     {
-        foreach (var row in BindingAudit.Match(actor, kind, names, targets))
+        foreach (var row in BindingAudit.Match(actor, kind, names, targets, bones))
         {
             if (row.Binding == null)
                 throw new BindingFailure(row.Candidates.Length == 0 ? "unmatched PMX track" : "ambiguous PMX binding",

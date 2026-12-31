@@ -414,7 +414,7 @@ catch (Exception ex)
     string error = external ? ex switch
     {
         InvalidDataException => ex.Message,
-        JsonException => "invalid project or request JSON",
+        JsonException j => SafeExternalJsonError(j, "invalid project or request JSON"),
         _ => "external binding or command failed"
     } : args is ["pma-classify" or "export-pma", ..] ? ex switch
     {
@@ -423,11 +423,160 @@ catch (Exception ex)
     } : args is ["init-pmm" or "render-frames" or "render-video", ..] ? ex switch
     {
         IOException or UnauthorizedAccessException => "input or output file not found or inaccessible",
-        JsonException => "invalid JSON input",
+        JsonException j => SafeExternalJsonError(j, "invalid JSON input"),
         BackendUnavailable => "modern-v2 required: " + ex.Message,
         InvalidDataException or ArgumentException => ex.Message,
         _ => "command failed"
     } : ex.Message;
     Console.Error.WriteLine(JsonSerializer.Serialize(new { error }));
     return 1;
+}
+
+partial class Program
+{
+    // Dictionary / map properties whose child JSON keys are arbitrary user input (paths, bone/morph names, etc.).
+    static readonly HashSet<string> UserKeyedMapProperties = new(StringComparer.Ordinal)
+    {
+        "files",
+        "initialMorphs",
+        "initialBonePoses",
+        "ik",
+        "outsideParents",
+        "modelStyles",
+        "roles",
+        "modelHeaders",
+        "modelSha256ByActor",
+        "overrides",
+        "fields",
+    };
+
+    static bool IsIdentStart(char c) => char.IsAsciiLetter(c) || c == '_';
+    static bool IsIdentPart(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+
+    static List<string> ExtractSingleQuotedIdentifiers(string text, int maxCount)
+    {
+        var result = new List<string>();
+        for (int i = 0; i < text.Length && result.Count < maxCount; i++)
+        {
+            if (text[i] != '\'') continue;
+            int start = i + 1;
+            if (start >= text.Length || !IsIdentStart(text[start])) continue;
+            int end = start + 1;
+            while (end < text.Length && IsIdentPart(text[end])) end++;
+            if (end < text.Length && text[end] == '\'' && end - start <= 64)
+            {
+                result.Add(text[start..end]);
+                i = end;
+            }
+        }
+        return result;
+    }
+
+    static string? SafeSchemaPath(string? path, bool dropLastProperty = false)
+    {
+        if (string.IsNullOrEmpty(path) || path[0] != '$') return null;
+        var segments = new List<(string Text, bool IsProperty)>();
+        int i = 1;
+        bool truncatedAtMap = false;
+        bool hasUnparsedTail = false;
+        while (i < path.Length)
+        {
+            if (path[i] == '.')
+            {
+                int start = i + 1;
+                if (start >= path.Length || !IsIdentStart(path[start]))
+                {
+                    hasUnparsedTail = true;
+                    break;
+                }
+                int end = start + 1;
+                while (end < path.Length && IsIdentPart(path[end])) end++;
+                if (end - start > 32)
+                {
+                    hasUnparsedTail = true;
+                    break;
+                }
+                string name = path[start..end];
+                segments.Add(("." + name, true));
+                i = end;
+                if (UserKeyedMapProperties.Contains(name))
+                {
+                    truncatedAtMap = true;
+                    break;
+                }
+            }
+            else if (path[i] == '[')
+            {
+                int start = i + 1;
+                int end = start;
+                while (end < path.Length && char.IsAsciiDigit(path[end])) end++;
+                if (end == start || end - start > 9 || end >= path.Length || path[end] != ']')
+                {
+                    hasUnparsedTail = true;
+                    break;
+                }
+                segments.Add((path[i..(end + 1)], false));
+                i = end + 1;
+            }
+            else
+            {
+                hasUnparsedTail = true;
+                break;
+            }
+        }
+
+        if (hasUnparsedTail)
+        {
+            if (!dropLastProperty || (path[i] != '[' && path[i] != '.')) return null;
+        }
+        else if (dropLastProperty && !truncatedAtMap)
+        {
+            if (segments.Count > 0 && segments[^1].IsProperty)
+                segments.RemoveAt(segments.Count - 1);
+        }
+
+        return segments.Count == 0 ? "$" : "$" + string.Concat(segments.Select(s => s.Text));
+    }
+
+    internal static string SafeExternalJsonError(JsonException j, string prefix)
+    {
+        string msg = j.Message ?? "";
+
+        // Case A: Missing required properties (single-quoted names originate from C# DTO definitions).
+        int missingIdx = msg.IndexOf("was missing required properties", StringComparison.Ordinal);
+        if (missingIdx >= 0)
+        {
+            string tail = msg[(missingIdx + "was missing required properties".Length)..];
+            var names = ExtractSingleQuotedIdentifiers(tail, maxCount: 8);
+            if (names.Count > 0)
+            {
+                string? path = SafeSchemaPath(j.Path);
+                string list = string.Join(", ", names);
+                return path != null && path != "$"
+                    ? $"{prefix}: missing required properties ({list}) at {path}"
+                    : $"{prefix}: missing required properties ({list})";
+            }
+        }
+
+        // Case B: Unmapped / unexpected JSON property (never echo the unknown property name).
+        if (msg.Contains("could not be mapped", StringComparison.Ordinal) ||
+            msg.Contains("Unmapped", StringComparison.Ordinal))
+        {
+            string? parentPath = SafeSchemaPath(j.Path, dropLastProperty: true);
+            return parentPath != null && parentPath != "$"
+                ? $"{prefix}: unexpected property at {parentPath}"
+                : $"{prefix}: unexpected property";
+        }
+
+        // Case C: Invalid value or conversion error at a known mapped schema path.
+        string? safePath = SafeSchemaPath(j.Path);
+        if (safePath != null && safePath != "$")
+            return $"{prefix}: invalid value at {safePath}";
+
+        // Case D: Syntax or root-level JSON error with line/byte location.
+        if (j.LineNumber is >= 0 and long line && j.BytePositionInLine is >= 0 and long col)
+            return $"{prefix} (line {line + 1}, byte {col})";
+
+        return prefix;
+    }
 }

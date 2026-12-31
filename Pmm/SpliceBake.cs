@@ -182,7 +182,7 @@ sealed class SpliceBake
             !int.TryParse(track.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int slot) ||
             track != $"{prefix}{slot}" ||
             model.ConstraintBoneIndices.Contains(slot) ||
-            model.OutsideParentSubjectBoneIndices.Contains(slot))
+            SpliceChange.HasActiveOutsideParent(model, slot))
             throw new InvalidDataException("unsupported splice bone");
         var before = raw.Cast<PmmBoneKeyframe>().ToArray();
         Require(before.Length > 0 && before[0].Frame == 0 && before[0].ObjectIndex == slot, "unsupported initial key");

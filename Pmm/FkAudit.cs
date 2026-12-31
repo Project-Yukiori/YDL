@@ -9,7 +9,8 @@ static class FkAudit
 {
     // Keep the stored quaternion when keyed. Otherwise evaluate the same
     // local track as playback, without a world/parent inverse round trip.
-    internal static double[] GroupNeighbor(Template scene, FkSolve.BoneGroup group, int f, Lazy<MotionClip> clip)
+    internal static double[] GroupNeighbor(Template scene, FkSolve.BoneGroup group, int f, Lazy<MotionClip> clip,
+        bool allowMultiAxisNeighbors = false, double? referenceAngle = null)
     {
         var track = scene.Tracks[group.Track].Cast<PmmBoneKeyframe>();
         var key = track.SingleOrDefault(k => k.Frame == f);
@@ -17,17 +18,30 @@ static class FkAudit
         {
             var axis = group.Axes[0];
             var limit = group.Limits[0];
+            if (allowMultiAxisNeighbors)
+            {
+                double reference = referenceAngle ?? 0;
+                if (key != null) return [Hinge.ProjectedNeighborAngle(key.Rotation, axis, reference, limit)];
+                var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
+                var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
+                if (left != null) Hinge.ValidateUnitKey(left.Rotation);
+                if (right != null) Hinge.ValidateUnitKey(right.Rotation);
+                var name = scene.Bound(group.Track).PmxName;
+                var local = clip.Value.Tracks.Single(t => t.BoneName == name);
+                var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
+                return [Hinge.ProjectedNeighborAngle(pose.Rotation, axis, reference, limit)];
+            }
             if (key != null) return [Hinge.Angle(key.Rotation, axis, limit)];
             // Validate both source keys before interpolation can hide a small
             // swing. The interpolated sample itself is never written to PMM.
-            var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
-            var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
-            if (left != null) Hinge.Angle(left.Rotation, axis);
-            if (right != null) Hinge.Angle(right.Rotation, axis);
-            var name = scene.Bound(group.Track).PmxName;
-            var local = clip.Value.Tracks.Single(t => t.BoneName == name);
-            var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
-            return [Hinge.SampleAngle(pose.Rotation, axis, limit)];
+            var leftStrict = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
+            var rightStrict = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
+            if (leftStrict != null) Hinge.Angle(leftStrict.Rotation, axis);
+            if (rightStrict != null) Hinge.Angle(rightStrict.Rotation, axis);
+            var strictName = scene.Bound(group.Track).PmxName;
+            var strictLocal = clip.Value.Tracks.Single(t => t.BoneName == strictName);
+            var strictPose = CharacterAnimator.EvaluateTrack(strictLocal, f, clip.Value.CurveOwnership, null);
+            return [Hinge.SampleAngle(strictPose.Rotation, axis, limit)];
         }
         if (key != null) return MultiAxis.Angles(key.Rotation, group.Axes, group.Limits);
         var mLeft = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
@@ -40,28 +54,26 @@ static class FkAudit
         return MultiAxis.SampleAngles(mPose.Rotation, group.Axes, group.Limits);
     }
 
-    internal static double Neighbor(Template scene, FkSolve.Joint joint, int f, Lazy<MotionClip> clip)
+    internal static double Neighbor(Template scene, FkSolve.Joint joint, int f, Lazy<MotionClip> clip,
+        bool allowMultiAxisNeighbors = false, double? referenceAngle = null)
     {
-        if (joint.Group is { IsMulti: true } g) return GroupNeighbor(scene, g, f, clip)[joint.AxisIndex];
-        var track = scene.Tracks[joint.Limit.Track].Cast<PmmBoneKeyframe>();
-        var key = track.SingleOrDefault(k => k.Frame == f);
-        if (key != null) return Hinge.Angle(key.Rotation, joint.Axis, joint.Limit);
-        var left = track.Where(k => k.Frame < f).MaxBy(k => k.Frame);
-        var right = track.Where(k => k.Frame > f).MinBy(k => k.Frame);
-        if (left != null) Hinge.Angle(left.Rotation, joint.Axis);
-        if (right != null) Hinge.Angle(right.Rotation, joint.Axis);
-        var name = scene.Bound(joint.Limit.Track).PmxName;
-        var local = clip.Value.Tracks.Single(t => t.BoneName == name);
-        var pose = CharacterAnimator.EvaluateTrack(local, f, clip.Value.CurveOwnership, null);
-        return Hinge.SampleAngle(pose.Rotation, joint.Axis, joint.Limit);
+        if (joint.Group is { IsMulti: true } g)
+            return GroupNeighbor(scene, g, f, clip, allowMultiAxisNeighbors, referenceAngle)[joint.AxisIndex];
+        var group = joint.Group ?? new FkSolve.BoneGroup(joint.Limit.Track, joint.Limit.PmxIndex,
+            [joint.Limit], [joint.Axis], [0], joint.Read, joint.Keys);
+        return GroupNeighbor(scene, group, f, clip, allowMultiAxisNeighbors, referenceAngle)[0];
     }
 
-    internal static double[] Neighbors(Template scene, FkSolve.Joint[] joints, int f, Lazy<MotionClip> clip)
+    internal static double[] Neighbors(Template scene, FkSolve.Joint[] joints, int f, Lazy<MotionClip> clip,
+        bool allowMultiAxisNeighbors = false, double[]? referenceAngles = null)
     {
         var values = new double[joints.Length];
         foreach (var group in FkSolve.Groups(joints))
         {
-            var sample = GroupNeighbor(scene, group, f, clip);
+            double? referenceAngle = !group.IsMulti && referenceAngles != null
+                ? referenceAngles[group.JointIndices[0]]
+                : null;
+            var sample = GroupNeighbor(scene, group, f, clip, allowMultiAxisNeighbors, referenceAngle);
             for (int k = 0; k < group.JointIndices.Length; k++)
                 values[group.JointIndices[k]] = sample[k];
         }
@@ -107,8 +119,14 @@ static class FkAudit
         {
             var track = after.Tracks[group.Track].Cast<PmmBoneKeyframe>();
             var keys = track.Where(k => k.Frame >= r.Start && k.Frame < r.End).ToArray();
-            double[]? prevNeighbor = r.Start > 0 ? GroupNeighbor(after, group, r.Start - 1, clip) : null;
-            double[]? nextNeighbor = r.End <= duration ? GroupNeighbor(after, group, r.End, clip) : null;
+            double? prevRef = !group.IsMulti ? joints[group.JointIndices[0]].Angle(r.Start) : null;
+            double? nextRef = !group.IsMulti ? joints[group.JointIndices[0]].Angle(r.End - 1) : null;
+            double[]? prevNeighbor = r.Start > 0
+                ? GroupNeighbor(after, group, r.Start - 1, clip, r.AllowMultiAxisNeighbors, prevRef)
+                : null;
+            double[]? nextNeighbor = r.End <= duration
+                ? GroupNeighbor(after, group, r.End, clip, r.AllowMultiAxisNeighbors, nextRef)
+                : null;
             if (!group.IsMulti)
             {
                 int idx = group.JointIndices[0];
@@ -141,7 +159,8 @@ static class FkAudit
         var q = request.Vertex == null ? b.Anchor : b.Vertex;
         Require(old != null && current != null && p != null && q != null, "missing protected geometry");
         double drift = (q!.Value-p!.Value).Length();
-        if (drift > request.Tolerance || old!.NearSurface && !current!.NearSurface ||
+        double tolerance = request.Tolerance ?? 0.0;
+        if (drift > tolerance || old!.NearSurface && !current!.NearSurface ||
             current!.Penetrating == true && (old.Penetrating != true || current.Distance > old.Distance) ||
             old.Penetrating != null && current.Penetrating == null)
             throw new SolveFailure("protected point regression", new { a.Frame, request, drift, old, current });
@@ -150,8 +169,9 @@ static class FkAudit
 
     internal static bool MeetsGoal(SolveRequest r, ContactFrame current, double error)
     {
+        double tolerance = r.Goal.Tolerance ?? 0.0;
         bool missedVertex = r.Goal.Vertex != null && (current.VertexHit?.NearSurface != true ||
-            current.Vertex == null || (current.Vertex.Value-current.Target).Length() > r.Goal.Tolerance);
+            current.Vertex == null || (current.Vertex.Value-current.Target).Length() > tolerance);
         return error <= r.MaxError && (r.Mode != "contact" || current.AnchorHit?.NearSurface == true && !missedVertex);
     }
 

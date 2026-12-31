@@ -37,7 +37,8 @@ internal sealed record InitPmmActor(
     InitPmmInitialBonePoses? InitialBonePoses = null,
     InitPmmBoneKey[]? BoneKeys = null,
     InitPmmMorphKey[]? MorphKeys = null,
-    InitPmmStateKey[]? StateKeys = null);
+    InitPmmStateKey[]? StateKeys = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement[]? OutsideParentSubjects = null);
 
 [JsonConverter(typeof(InitPmmTargetRefConverter))]
 internal sealed record InitPmmTargetRef(string? Name, int? Index);
@@ -953,10 +954,85 @@ internal static class InitPmm
                     constraintSlotByBone[b] = constraintIndices.Count;
                     constraintIndices.Add(b);
                 }
-                if ((bone.Flags & PmxBoneFlags.DeformOuterParent) != 0)
+            }
+
+            if (a.Spec.OutsideParentSubjects != null)
+            {
+                for (int j = 0; j < a.Spec.OutsideParentSubjects.Length; j++)
                 {
-                    outsideParentSlotByBone[b] = outsideParentIndices.Count;
-                    outsideParentIndices.Add(b);
+                    string ctx = $"actors[{i}].outsideParentSubjects[{j}]";
+                    var elem = a.Spec.OutsideParentSubjects[j];
+                    int resolved;
+                    if (elem.ValueKind == JsonValueKind.Number)
+                    {
+                        Require(elem.TryGetInt32(out int boneIdx),
+                            $"{ctx} must be an integer bone index or bone name");
+                        Require(boneIdx >= -1 && boneIdx < pmx.Bones.Count,
+                            $"{ctx} bone index out of range");
+                        resolved = boneIdx;
+                    }
+                    else if (elem.ValueKind == JsonValueKind.String)
+                    {
+                        string raw = elem.GetString()!;
+                        Require(!string.IsNullOrWhiteSpace(raw), $"{ctx} must not be empty");
+                        if (raw == "-1" || string.Equals(raw, "model", StringComparison.OrdinalIgnoreCase))
+                        {
+                            resolved = -1;
+                        }
+                        else if (a.BoneIndexByName.TryGetValue(raw, out int namedIdx))
+                        {
+                            Require(!a.DuplicateBoneNames.Contains(raw), $"{ctx} ambiguous bone name");
+                            resolved = namedIdx;
+                        }
+                        else if (int.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int parsedIdx)
+                            && raw == parsedIdx.ToString(CultureInfo.InvariantCulture))
+                        {
+                            Require(parsedIdx >= -1 && parsedIdx < pmx.Bones.Count,
+                                $"{ctx} bone index out of range");
+                            resolved = parsedIdx;
+                        }
+                        else
+                        {
+                            throw new InvalidDataException($"{ctx} unknown bone");
+                        }
+                    }
+                    else
+                    {
+                        throw new InvalidDataException($"{ctx} must be an integer bone index or bone name");
+                    }
+
+                    Require(outsideParentSlotByBone.TryAdd(resolved, outsideParentIndices.Count),
+                        $"actors[{i}].outsideParentSubjects duplicate subject");
+                    outsideParentIndices.Add(resolved);
+                }
+            }
+            else
+            {
+                var ikLinks = new HashSet<int>();
+                for (int b = 0; b < pmx.Bones.Count; b++)
+                {
+                    var bone = pmx.Bones[b];
+                    if ((bone.Flags & PmxBoneFlags.Ik) != 0)
+                    {
+                        foreach (var link in bone.IkLinks)
+                            ikLinks.Add(link.BoneIndex);
+                    }
+                }
+
+                outsideParentSlotByBone[-1] = outsideParentIndices.Count;
+                outsideParentIndices.Add(-1);
+                const PmxBoneFlags mmdOpRequired = PmxBoneFlags.AllowTranslate | PmxBoneFlags.Visible | PmxBoneFlags.AllowControl;
+                for (int b = 0; b < pmx.Bones.Count; b++)
+                {
+                    var bone = pmx.Bones[b];
+                    bool mmdDefault = (bone.Flags & mmdOpRequired) == mmdOpRequired
+                        && (bone.Flags & PmxBoneFlags.FixedAxis) == 0
+                        && !ikLinks.Contains(b);
+                    if (mmdDefault || (bone.Flags & PmxBoneFlags.DeformOuterParent) != 0)
+                    {
+                        outsideParentSlotByBone[b] = outsideParentIndices.Count;
+                        outsideParentIndices.Add(b);
+                    }
                 }
             }
 
@@ -1134,21 +1210,42 @@ internal static class InitPmm
                             var entry = sk.OutsideParents.Entries[k];
                             if (entry is null || entry.SubjectBone is null)
                                 throw new InvalidDataException($"{ctx}.outsideParents[{k}] is null");
-                            int subjectBoneIdx = ResolveTargetIndex(
-                                new InitPmmTargetRef(entry.SubjectBone, null),
-                                pmx.Bones.Count,
-                                a.BoneIndexByName,
-                                a.DuplicateBoneNames,
-                                "bone",
-                                $"{ctx}.outsideParents");
-                            Require(outsideParentSlotByBone.TryGetValue(subjectBoneIdx, out int slot),
-                                $"{ctx}.outsideParents bone is not an outside-parent subject bone");
+                            int slot;
+                            if (entry.SubjectBone.StartsWith("slot:", StringComparison.Ordinal))
+                            {
+                                Require(int.TryParse(entry.SubjectBone.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int parsedSlot)
+                                    && entry.SubjectBone == $"slot:{parsedSlot}"
+                                    && (uint)parsedSlot < (uint)outsideParentIndices.Count,
+                                    $"{ctx}.outsideParents slot out of range");
+                                slot = parsedSlot;
+                            }
+                            else if (entry.SubjectBone == "-1" || string.Equals(entry.SubjectBone, "model", StringComparison.OrdinalIgnoreCase))
+                            {
+                                Require(outsideParentSlotByBone.TryGetValue(-1, out slot),
+                                    $"{ctx}.outsideParents bone is not an outside-parent subject bone");
+                            }
+                            else
+                            {
+                                int subjectBoneIdx = ResolveTargetIndex(
+                                    new InitPmmTargetRef(entry.SubjectBone, null),
+                                    pmx.Bones.Count,
+                                    a.BoneIndexByName,
+                                    a.DuplicateBoneNames,
+                                    "bone",
+                                    $"{ctx}.outsideParents");
+                                Require(outsideParentSlotByBone.TryGetValue(subjectBoneIdx, out slot),
+                                    $"{ctx}.outsideParents bone is not an outside-parent subject bone");
+                            }
                             Require(seenOpSlots.Add(slot), $"{ctx}.outsideParents duplicate subject bone");
 
                             PmmOutsideParent parent;
                             if (entry.Target is null || (entry.Target.Model == -1 && entry.Target.Bone == -1))
                             {
                                 parent = new PmmOutsideParent(0, -1, -1);
+                            }
+                            else if (entry.Target.Model == -2 && entry.Target.Bone == -1)
+                            {
+                                parent = new PmmOutsideParent(0, -2, -1);
                             }
                             else
                             {
@@ -1568,6 +1665,7 @@ internal static class InitPmm
                 boneCount = m.BoneNames.Count,
                 morphCount = m.MorphNames.Count,
                 ikCount = m.ConstraintBoneIndices.Count,
+                outsideParentCount = m.OutsideParentSubjectBoneIndices.Count,
                 placementBone = loadedActors[i].PlacementBone,
                 boneKeyCount = m.BoneKeyframes.Count,
                 morphKeyCount = m.MorphKeyframes.Count,

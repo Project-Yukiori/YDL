@@ -42,7 +42,8 @@ internal sealed class McpDirector : IMcpBridge
         bool? IkEnabled = null,
         MorphWeightEntry[]? InitialMorphs = null,
         float? EdgeWidth = null,
-        bool? SelfShadow = null);
+        bool? SelfShadow = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement[]? OutsideParentSubjects = null);
     record InitPmmMcpArgs(
         string Token,
         InitPmmMcpActor[] Actors,
@@ -165,7 +166,8 @@ internal sealed class McpDirector : IMcpBridge
     }
 
     static void ValidateContact(ContactRequest? c) =>
-        Arg(c != null && c.Source != null && c.Point != null && c.Axis != null && c.TargetPoint != null);
+        Arg(c != null && c.Source != null && c.Point != null && c.Axis != null &&
+            (c.TargetPoint != null || c.TargetWorld != null));
 
     static void ValidatePoseReference(PoseReference? r) =>
         Arg(r != null && r.Frame != null && r.Point != null);
@@ -362,7 +364,8 @@ internal sealed class McpDirector : IMcpBridge
                 IkEnabled: a.IkEnabled,
                 InitialMorphs: morphs,
                 EdgeWidth: a.EdgeWidth,
-                SelfShadow: a.SelfShadow);
+                SelfShadow: a.SelfShadow,
+                OutsideParentSubjects: a.OutsideParentSubjects);
         }
         return new InitPmmRecipe(
             Codepage: req.Codepage,
@@ -877,6 +880,17 @@ internal sealed class McpDirector : IMcpBridge
                 string s when s.EndsWith(" PMX file not found", StringComparison.Ordinal) => "actor PMX not found",
                 string s when s.EndsWith(" unknown initial morph", StringComparison.Ordinal) => "unknown morph",
                 string s when s.EndsWith(" ambiguous initial morph name", StringComparison.Ordinal) => "ambiguous morph",
+                string s when s.EndsWith(" must be an integer bone index or bone name", StringComparison.Ordinal) => "invalid outside-parent subject",
+                string s when s.EndsWith(" bone index out of range", StringComparison.Ordinal) => "bone index out of range",
+                string s when s.Contains(".outsideParentSubjects[", StringComparison.Ordinal) && s.EndsWith(" must not be empty", StringComparison.Ordinal) => "invalid outside-parent subject",
+                string s when s.EndsWith(" unknown bone", StringComparison.Ordinal) => "unknown bone",
+                string s when s.EndsWith(" ambiguous bone name", StringComparison.Ordinal) => "ambiguous bone",
+                string s when s.EndsWith(".outsideParentSubjects duplicate subject", StringComparison.Ordinal) => "duplicate outside-parent subject",
+                string s when s.EndsWith(".outsideParents slot out of range", StringComparison.Ordinal) => "outside-parent slot out of range",
+                string s when s.EndsWith(".outsideParents bone is not an outside-parent subject bone", StringComparison.Ordinal) => "bone is not an outside-parent subject",
+                string s when s.EndsWith(".outsideParents duplicate subject bone", StringComparison.Ordinal) => "duplicate outside-parent subject",
+                string s when s.EndsWith(".outsideParents target model index out of range", StringComparison.Ordinal) => "invalid outside-parent target",
+                string s when s.EndsWith(".outsideParents target bone index out of range", StringComparison.Ordinal) => "invalid outside-parent target",
                 _ => "request rejected"
             } : "request rejected";
         if (ex is JsonException)
@@ -926,6 +940,13 @@ internal sealed class McpDirector : IMcpBridge
             "invalid solve budget" => "invalid solve budget",
             "invalid distal chain" => "invalid distal chain",
             "gaze requires a single pivot at its origin" => "gaze requires a single pivot at its origin",
+            "missing contact tolerance" => "missing contact tolerance",
+            "invalid contact tolerance" => "invalid contact tolerance",
+            "invalid contact vector" => "invalid contact vector",
+            "targetWorld is only supported in gaze mode" => "targetWorld is only supported in gaze mode",
+            "select one contact target" => "select one contact target",
+            "degenerate PMX axis" => "degenerate PMX axis",
+            "requires normalized single-axis FK keys" => "requires normalized single-axis FK keys",
             "contact error exceeds contact band" => "contact error exceeds contact band",
             "requires independent FK rig" => "requires independent FK rig",
             "unsupported outside parents or physics" => "unsupported outside parents or physics",
@@ -946,6 +967,11 @@ internal sealed class McpDirector : IMcpBridge
             "invalid window or margin" => "invalid window or margin",
             "invalid subject or duplicate points" => "invalid subject or duplicate points",
             "invalid landmark" => "invalid landmark",
+            "invalid ignored actor" => "invalid ignored actor",
+            "step and frames are mutually exclusive" => "step and frames are mutually exclusive",
+            "invalid step" => "invalid step",
+            "invalid frames" => "invalid frames",
+            "invalid verification frame" => "invalid verification frame",
             "invalid orbit" => "invalid orbit",
             "subject hidden" => "subject hidden",
             "stale seam revision" => "stale seam revision",
@@ -972,9 +998,14 @@ internal sealed class McpDirector : IMcpBridge
             "declare seam intent" => "declare seam intent",
             "invalid budgets" => "invalid budgets",
             "preview does not simulate physics" => "preview does not simulate physics",
+            "conflicting camera cut fields" => "conflicting camera cut fields",
+            "invalid camera cuts" => "invalid camera cuts",
+            "duplicate camera cut frame" => "duplicate camera cut frame",
+            "adjacent camera cuts" => "adjacent camera cuts",
             string s when s.StartsWith("manual lock ", StringComparison.Ordinal) => "manual lock",
             string s when s.StartsWith("outside selection ", StringComparison.Ordinal) => "outside selection",
             string s when s.StartsWith("ambiguous half turn ", StringComparison.Ordinal) => "ambiguous half turn",
+            string s when s.StartsWith("nonorthogonal PMX axes ", StringComparison.Ordinal) => "nonorthogonal PMX axes",
             _ => "request rejected"
         };
     }
