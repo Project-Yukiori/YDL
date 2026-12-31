@@ -1,6 +1,6 @@
 """End-to-end verification of the Ydl.Pmm Director MCP host (--director / --draft / --approve).
 
-Covers all 3 permission tiers, all 16 tools (incl. render_frames & init_pmm), strict schemas,
+Covers all 3 permission tiers, all 17 tools (incl. render_frames, render_morph_sheet & init_pmm), strict schemas,
 domain-separated single-use tokens, cross-tool & cross-extension isolation, M1 extended channels,
 M2 scoped multi-axis sparse FK solving, retime protection/surface gates, --pmx-map external
 bindings, confined ydl-renders output, mid-session mutation guards, protocol negotiation across
@@ -59,6 +59,7 @@ FORBIDDEN_FRAGMENTS = [
     b"missing_secret.ydlp",
     b"junction_secret",
     b"render.ydlp",
+    b"multi_sheet.ydlp",
     b"mcp_cross.ydlp",
     b"mcp_cross.pmm",
     b"mcp_init.pmm",
@@ -69,12 +70,12 @@ FORBIDDEN_FRAGMENTS = [
 ]
 
 TIER1_TOOLS = {"info", "diagnose", "observe", "camera", "seam", "impact", "snapshot", "pma_classify"}
-TIER2_TOOLS = TIER1_TOOLS | {"patch_preview", "retime_preview", "solve_preview", "render_frames"}
+TIER2_TOOLS = TIER1_TOOLS | {"patch_preview", "retime_preview", "solve_preview", "render_frames", "render_morph_sheet"}
 TIER3_TOOLS = TIER2_TOOLS | {"patch_apply", "retime_apply", "solve_apply", "init_pmm"}
 APPLY_TOOLS = {"patch_apply", "retime_apply", "solve_apply", "init_pmm"}
-WRITE_TOOLS = APPLY_TOOLS | {"render_frames"}
-assert len(TIER1_TOOLS) == 8 and len(TIER2_TOOLS) == 12 and len(TIER3_TOOLS) == 16
-assert len(APPLY_TOOLS) == 4 and len(WRITE_TOOLS) == 5
+WRITE_TOOLS = APPLY_TOOLS | {"render_frames", "render_morph_sheet"}
+assert len(TIER1_TOOLS) == 8 and len(TIER2_TOOLS) == 13 and len(TIER3_TOOLS) == 17
+assert len(APPLY_TOOLS) == 4 and len(WRITE_TOOLS) == 6
 
 
 def check_no_leak(raw: bytes, context):
@@ -578,6 +579,8 @@ full_shot_obj = dict(
 # Compute CLI reference baselines for exact parity checks
 cli_diag = cli("diagnose", core_book)
 cli_obs = cli("observe", core_book, save(core_dir / "obs_req.json", obs_req_obj))
+obs_ms_req_obj = dict(obs_req_obj, morphSafety=dict(activeThreshold=0.05, overstackLimit=1.05))
+cli_obs_ms = cli("observe", core_book, save(core_dir / "obs_ms_req.json", obs_ms_req_obj))
 cli_cam = cli("camera", core_book, save(core_dir / "cam_req.json", cam_req_obj))
 cli_seam = cli("seam", core_book, save(core_dir / "seam_req.json", seam_req_obj))
 cli_patch_path = save(core_dir / "m1_edits.json", m1_edits)
@@ -589,7 +592,7 @@ cli_pma = cli("pma-classify", core_book)
 # --- Tier 1 (--director): 8 read-only tools, strict schemas, CLI parity, protocol recovery ---
 snap_before_ro = snapshot_dir(core_dir)
 with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (mc, tools):
-    for blocked in ("patch_preview", "retime_preview", "solve_preview", "render_frames",
+    for blocked in ("patch_preview", "retime_preview", "solve_preview", "render_frames", "render_morph_sheet",
                     "patch_apply", "retime_apply", "solve_apply", "init_pmm",
                     "summary", "confirm", "export", "read_file"):
         mc.call(blocked, disabled=True)
@@ -626,9 +629,22 @@ with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (m
     assert "dependencies" not in diag["info"] and "files" not in diag["info"]
     assert diag["info"]["sha256"] == cli_diag["info"]["sha256"]
 
-    # 3. observe (poseIntent + contact + rhythm + regions + corrections + verifyFrames)
+    # 3. observe (poseIntent + contact + rhythm + regions + corrections + verifyFrames + morphSafety)
     obs = mc.call("observe", obs_req_obj)
     assert obs == cli_obs
+    assert "morphSafety" in tools["observe"]["inputSchema"]["properties"]
+    obs_ms = mc.call("observe", obs_ms_req_obj)
+    assert obs_ms == cli_obs_ms and "morphSafety" in obs_ms
+    for bad_ms in [
+        dict(activeThreshold=0.0),
+        dict(activeThreshold=1.5),
+        dict(overstackLimit=0.1),
+        dict(overstackLimit=10.0),
+        dict(unknownProp=1),
+    ]:
+        assert mc.call("observe", dict(obs_req_obj, morphSafety=bad_ms), fail=True) == dict(
+            where="arguments", message="invalid arguments"
+        ), bad_ms
 
     # 4. camera
     cam = mc.call("camera", cam_req_obj)
@@ -736,7 +752,7 @@ with director_session(core_book, "--director", "--draft", expected_tools=TIER2_T
         where="arguments", message="invalid arguments"
     )
 assert snapshot_dir(core_dir) == snap_before_draft
-passed("Tier 2 (--director --draft): 12 tools, M1 extended patch_preview, zero disk writes")
+passed("Tier 2 (--director --draft): 13 tools, M1 extended patch_preview, zero disk writes")
 
 # --- Tier 3 (--director --approve): M1 extended patch_apply + byte-exact export/undo + overwrite + case hex ---
 patched_ydlp = core_dir / "patched.ydlp"
@@ -1294,8 +1310,76 @@ with director_session(rmcp_book, "--director", "--draft", expected_tools=TIER2_T
     ), fail=True) == dict(where="arguments", message="invalid arguments")
     assert not (rmcp_dir / "ydl-renders" / "mcp_extra_fail").exists()
 
+    # --- 5A2. render_morph_sheet under Tier 2 (--director --draft) with YDL_RENDERER=cpu ---
+    ms_res = mc.call("render_morph_sheet", dict(
+        outputName="mcp_morph_sheet",
+        actor=7,
+        tileSize=128,
+        maxCols=4,
+        maxTilesPerPage=16,
+    ))
+    assert ms_res["revision"] == rmcp_rev, ms_res
+    assert ms_res["outputName"] == "mcp_morph_sheet", ms_res
+    assert ms_res["outputDir"] == "ydl-renders/mcp_morph_sheet", ms_res
+    ms = ms_res["render"]
+    assert ms["backend"] == "cpu" and ms["modernV2"] is False, ms
+    assert ms["physicsBackend"] == "off", ms
+    assert ms["tileSize"] == 128 and ms["pageCount"] == 1 and ms["tileCount"] >= 2, ms
+    ms_out_dir = rmcp_dir / "ydl-renders" / "mcp_morph_sheet"
+    assert ms_out_dir.is_dir(), ms_out_dir
+    for page in ms["pages"]:
+        pp = ms_out_dir / page["file"]
+        assert pp.is_file(), pp
+        raw_png = pp.read_bytes()
+        assert raw_png[:8] == b"\x89PNG\r\n\x1a\n", pp
+        assert hashlib.sha256(raw_png).hexdigest().upper() == page["sha256"], page
+    mf_path = ms_out_dir / ms["manifest"]["file"]
+    assert mf_path.is_file(), mf_path
+    assert hashlib.sha256(mf_path.read_bytes()).hexdigest().upper() == ms["manifest"]["sha256"], ms["manifest"]
+
+    ms_snap = snapshot_dir(ms_out_dir)
+
+    # Negative: overwrite same outputName refused
+    assert mc.call("render_morph_sheet", dict(
+        outputName="mcp_morph_sheet", actor=7, tileSize=128
+    ), fail=True) == dict(where="destination", message="destination already exists")
+    assert snapshot_dir(ms_out_dir) == ms_snap
+
+    # Negative: path traversal / separator / trailing-dot / empty / oversized slug refused
+    for bad_slug in ("../escape", "sub/dir", "sub\\dir", ".", "", "sheet1.", "a" * 49):
+        assert mc.call("render_morph_sheet", dict(
+            outputName=bad_slug, actor=7, tileSize=128
+        ), fail=True) == dict(where="arguments", message="invalid arguments"), bad_slug
+
+    # Negative: invalid tileSize, maxCols, maxTilesPerPage, actor bounds, out-of-range morphIndices, unknown prop
+    for bad_args, exp_err in [
+        (dict(outputName="ms_bad_tile_odd", actor=7, tileSize=63), dict(where="render", message="invalid arguments")),
+        (dict(outputName="ms_bad_tile_big", actor=7, tileSize=600), dict(where="render", message="invalid arguments")),
+        (dict(outputName="ms_bad_cols", actor=7, maxCols=0), dict(where="render", message="invalid arguments")),
+        (dict(outputName="ms_bad_page", actor=7, maxTilesPerPage=129), dict(where="render", message="invalid arguments")),
+        (dict(outputName="ms_bad_actor_neg", actor=-1, tileSize=128), dict(where="render", message="invalid actor index")),
+        (dict(outputName="ms_bad_actor_256", actor=256, tileSize=128), dict(where="render", message="invalid actor index")),
+        (dict(outputName="ms_bad_actor_unknown", actor=99, tileSize=128), dict(where="render", message="unknown actor")),
+        (dict(outputName="ms_bad_idx", actor=7, morphIndices=[999]), dict(where="render", message="morph index out of range")),
+        (dict(outputName="ms_bad_extra", actor=7, unknownProp=1), dict(where="arguments", message="invalid arguments")),
+    ]:
+        assert mc.call("render_morph_sheet", bad_args, fail=True) == exp_err, (bad_args, exp_err)
+        assert not (rmcp_dir / "ydl-renders" / bad_args["outputName"]).exists()
+
 assert rmcp_book.read_bytes() == rmcp_orig
-passed("Tier 2 (--director --draft): render_frames CPU preview, contact sheet, overwrite/traversal/bepu/schema guards")
+
+# Negative: multi-actor scope requires explicit actor on render_morph_sheet
+multi_sheet_scope = save(core_dir / "multi_sheet_scope.json", dict(
+    actor=7, actors=[7, 19], start=0, end=76, tracks=["m7/b1", "m19/b1"], locks=[],
+))
+multi_sheet_book = core_dir / "multi_sheet.ydlp"
+cli("import", core_pmm, 932, multi_sheet_scope, multi_sheet_book)
+with director_session(multi_sheet_book, "--director", "--draft", expected_tools=TIER2_TOOLS, env=cpu_env) as (mc, _):
+    assert mc.call("render_morph_sheet", dict(
+        outputName="ms_multi_missing_actor", tileSize=128
+    ), fail=True) == dict(where="render", message="actor is required when project scope has multiple actors")
+    assert not (core_dir / "ydl-renders" / "ms_multi_missing_actor").exists()
+passed("Tier 2 (--director --draft): render_frames & render_morph_sheet CPU preview, confinement, actor/multi-actor/overwrite/traversal/bepu/schema guards")
 
 # --- 5B. init_pmm under Tier 3 (--director --approve <token> <new.pmm>) + cross-tool isolation ---
 init_token = "A1B2C3D4" * 8

@@ -155,6 +155,7 @@ static class BlendCommand
                 combinedCrosses,permittedCrosses,uncertainPairs,combinationOnlyCrosses,substitutedSavedLight });
             return;
         }
+        var morphSafety=MorphSafety.AuditCombination(model,weights.Select(w=>(w.Track,w.PmxIndex,w.Weight)).ToArray());
         Print(new { revision,request=r,profile,vertices,
             topology=faces.Select(f=>new { face=f,model.Faces[f].A,model.Faces[f].B,model.Faces[f].C }),
             coverage=new { vertexWork,faceWork,evaluations,totalPerFrame=total,visitedPerFrame=take,
@@ -163,6 +164,7 @@ static class BlendCommand
             units="published PMX world coordinates, integer frames; singles follow request order",
             unknown=new[]{"unvisited and adjacent pairs","edge, coplanar or ill-conditioned contact",
                 "between samples","physics, visibility in final image and artistic intent"},
+            morphSafety,
             frames=results });
     }
 }

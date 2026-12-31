@@ -72,7 +72,7 @@ internal static class YukioriRender
         "endfield",
     };
 
-    private static D3D12ViewStyleCatalog CreateStyleCatalog() => new([
+    internal static D3D12ViewStyleCatalog CreateStyleCatalog() => new([
         StarRailStyleDefinition.Instance,
         new WutheringWavesStyleDefinition(),
         new EndfieldStyleDefinition(),
@@ -187,7 +187,7 @@ internal static class YukioriRender
         throw new ArgumentException("expected .pma, .ydlp or .pmm input");
     }
 
-    private static T LoadRequestJson<T>(string path, int argIndex, string emptyMessage, CliReport? cli)
+    internal static T LoadRequestJson<T>(string path, int argIndex, string emptyMessage, CliReport? cli)
     {
         cli?.At("arguments", argIndex);
         Require(AssetPathSafety.TryValidatePath(path, allowParentTraversal: true, out _), "invalid request path");
@@ -1167,7 +1167,7 @@ internal static class YukioriRender
         return new SceneAnimationModelAsset(model, rest);
     }
 
-    private static SceneTexture? LoadTextureSafe(string modelDir, string rel, bool allowMissingDependencies)
+    internal static SceneTexture? LoadTextureSafe(string modelDir, string rel, bool allowMissingDependencies)
     {
         string? resolved = ModelTexturePath.Resolve(modelDir, rel);
         if (resolved is null)
@@ -1294,7 +1294,7 @@ internal static class YukioriRender
         return indices;
     }
 
-    private static IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? BuildBoneIndicesByObject(SceneProjectSession session)
+    internal static IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? BuildBoneIndicesByObject(SceneProjectSession session)
     {
         ArgumentNullException.ThrowIfNull(session);
         var motions = session.CaptureAuthoredContent().Motions;
@@ -1319,7 +1319,7 @@ internal static class YukioriRender
         return result.Count == 0 ? null : result;
     }
 
-    private static bool HasPaletteReceiver(SceneProjectSession session)
+    internal static bool HasPaletteReceiver(SceneProjectSession session)
     {
         ArgumentNullException.ThrowIfNull(session);
         foreach (var item in session.Objects)
@@ -1339,7 +1339,7 @@ internal static class YukioriRender
         return false;
     }
 
-    private static ViewQualityOptions BuildQuality(string antialiasing, int shadowResolution, bool hasPaletteReceiver)
+    internal static ViewQualityOptions BuildQuality(string antialiasing, int shadowResolution, bool hasPaletteReceiver)
     {
         FrameAntialiasing aa = antialiasing switch
         {
@@ -1364,13 +1364,13 @@ internal static class YukioriRender
         return quality;
     }
 
-    private sealed class HardwareRendererHolder(D3D12ViewRenderer renderer) : IDisposable
+    internal sealed class HardwareRendererHolder(D3D12ViewRenderer renderer) : IDisposable
     {
         public D3D12ViewRenderer Renderer { get; } = renderer;
         public void Dispose() => Renderer.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
-    private static HardwareRendererHolder CreateHardwareRenderer(
+    internal static HardwareRendererHolder CreateHardwareRenderer(
         ViewRenderRequest renderReq,
         IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, int>>? boneIndicesByObject)
     {
@@ -1402,7 +1402,7 @@ internal static class YukioriRender
         }
     }
 
-    private static void PreflightRenderer(
+    internal static void PreflightRenderer(
         D3D12ViewRenderer renderer,
         SceneProjectSession session,
         int width,
@@ -1442,7 +1442,7 @@ internal static class YukioriRender
         }
     }
 
-    private static async ValueTask<FrameBufferLease> CaptureCheckedAsync(
+    internal static async ValueTask<FrameBufferLease> CaptureCheckedAsync(
         D3D12ViewRenderer renderer,
         OfflineFrame frame,
         CancellationToken token)
@@ -1457,7 +1457,7 @@ internal static class YukioriRender
         }
     }
 
-    private static OfflineFrame BuildOfflineFrame(
+    internal static OfflineFrame BuildOfflineFrame(
         SceneProjectRenderSnapshot snapshot,
         long sampleIndex,
         int sourceFrame,
@@ -1488,7 +1488,7 @@ internal static class YukioriRender
         };
     }
 
-    private static SceneCamera ResolveFallbackCamera(SceneProjectRenderSnapshot snapshot)
+    internal static SceneCamera ResolveFallbackCamera(SceneProjectRenderSnapshot snapshot)
     {
         if (snapshot.ResolvedCamera is { } resolved)
             return resolved;
@@ -1497,7 +1497,7 @@ internal static class YukioriRender
         return new PmmCameraPose(new Vector3(0f, 10f, 0f), Vector3.Zero, -45f, 30f, true).CreateCamera();
     }
 
-    private static byte[] CopyTightRgba(FrameBufferLease lease, int width, int height)
+    internal static byte[] CopyTightRgba(FrameBufferLease lease, int width, int height)
     {
         Require(lease.Width == width && lease.Height == height, "unexpected D3D12 frame dimensions");
         int rowBytes = checked(width * 4);
@@ -1536,7 +1536,7 @@ internal static class YukioriRender
         };
     }
 
-    private static void PublishDirectoryAtomic(string stageDir, string parentDir, string fullOut)
+    internal static void PublishDirectoryAtomic(string stageDir, string parentDir, string fullOut)
     {
         RejectReparsePointsSafe(parentDir);
         RejectReparsePointsSafe(fullOut);
@@ -1555,7 +1555,7 @@ internal static class YukioriRender
         }
     }
 
-    private static void ValidateBuiltInStyle(string style)
+    internal static void ValidateBuiltInStyle(string style)
     {
         Require(!string.IsNullOrEmpty(style) && BuiltInStyles.Contains(style), "unknown rendering style");
     }
@@ -1642,13 +1642,13 @@ internal static class YukioriRender
         return full;
     }
 
-    private static (string Sha256, long SizeBytes) HashAndSize(string path)
+    internal static (string Sha256, long SizeBytes) HashAndSize(string path)
     {
         using var stream = File.OpenRead(path);
         return (Convert.ToHexString(SHA256.HashData(stream)), stream.Length);
     }
 
-    private static string GetFullPathSafe(string path, string message)
+    internal static string GetFullPathSafe(string path, string message)
     {
         try
         {
@@ -1672,7 +1672,7 @@ internal static class YukioriRender
         }
     }
 
-    private static void RejectReparsePointsSafe(string path)
+    internal static void RejectReparsePointsSafe(string path)
     {
         try
         {
@@ -1702,7 +1702,7 @@ internal static class YukioriRender
         catch { }
     }
 
-    private static void TryDeleteDirectory(string path)
+    internal static void TryDeleteDirectory(string path)
     {
         try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
         catch { }

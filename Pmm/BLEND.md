@@ -36,3 +36,5 @@ dotnet $cli @bind blend scene/take.ydlp scene/request.json
 `profile` 是静止模型单位权重画像。实际测量使用发布网格的世界坐标。`topology` 给出面和顶点编号，`baseline.points` 与 `vertices` 顺序对应。加上 `moved` 的逐顶点增量即可复算位置，未列的顶点增量为零。`peak` 为最大位移长度。法线夹角超过直角只标记 `flipSuspect`。零面积和极薄面单列，后者按两倍面积不超过最长边平方乘以 8 个单精度单位间距判定。
 
 仅当非邻接两面内部有正长度公共线段时报告 `cross`。在发布的单精度坐标上精确判定异侧和区间次序，端点按双精度近似输出。边界、共面及病态三角形保留为未证实。全部状态均分离的面对省略。按 `origin` 区分原有、单项也出现、仅组合出现、已解除、仅单项出现或来源未定。对照各状态的交线可判断原有交线是否移动。帧间运动、物理、最终遮挡和艺术意图均未判定。
+
+普通模式的完整 JSON 报告现会在顶层附加增量字段 `morphSafety`，基于纯几何分析（零硬编码表情名黑名单）对本次请求 `weights` 中的静态组合给出聚类归属（`mouth_primary`、`mouth_modifier`、空间重叠切分的 `eyelid_*`/`eyebrow_*`、`decal_or_sparse_overlay`）、风险标记（`PUPIL_SCALE_RISK`、`EYE_OVERLAY_OR_SWAP`、`SPARSE_HEAD_OVERLAY`）以及静态组合发现（`MUTUAL_EXCLUSION_CONFLICT`、`MORPH_OVERSTACK`、`PUPIL_SCALE_CAUTION`、`EYE_OVERLAY_CAUTION`），详见[表情安全分析与目录图谱](MORPH_SAFETY.md)。在 `--report-v1` 结构化报告模式下，`blend` 严格维持原有的 17 键摘要字段不变（见[结构化命令结果](../CLI_REPORT.md)），不破坏既有自动化解析脚本。

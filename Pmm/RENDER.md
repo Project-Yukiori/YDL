@@ -1,12 +1,13 @@
 # 场景创建与 Modern V2 离线渲染
 
-`Ydl.Pmm` 集成 Yukiori Modern V2 渲染管线、内置风格插件、纯托管 `BepuMmd` 物理运行时与离线视频编码链路，提供三条面向脚本与智能体的原生命令：
+`Ydl.Pmm` 集成 Yukiori Modern V2 渲染管线、内置风格插件、纯托管 `BepuMmd` 物理运行时与离线视频编码链路，提供四条面向脚本与智能体的原生命令：
 
 - **`init-pmm`**：从 JSON 配方原子生成可逐字节往返的原生 **PMM 0002** 工程，并可选同步输出 `--emit-pmx-map` 外部模型绑定清单；
 - **`render-frames`**：从 `.pma`、`.ydlp` 或原生 `.pmm` 渲染静帧 PNG 与可选接触表（`contact_sheet.png`），支持硬件 D3D12 Modern V2 + `BepuMmd` 物理模拟或显式 CPU 运动学回退；
-- **`render-video`**：在硬件 D3D12 Modern V2 上以单遍管线连续模拟物理、渲染帧、通过显式指定的 `ffmpeg` / `ffprobe` 编码与解码验片，并可同步写出多帧接触表。
+- **`render-video`**：在硬件 D3D12 Modern V2 上以单遍管线连续模拟物理、渲染帧、通过显式指定的 `ffmpeg` / `ffprobe` 编码与解码验片，并可同步写出多帧接触表；
+- **`render-morph-sheet`**：从独立 `.pmx`、`.ydlp` 或原生 `.pmm` 在单次渲染会话中以强制关闭物理（`physicsMode: "off"`）与自动正面肖像构图输出全 4 面板头部相关表情图谱（`sheet-01.png`、`sheet-02.png`…）及 `morph-sheet.json`（详见[表情安全分析与目录图谱](MORPH_SAFETY.md)）。
 
-三条命令均支持顶层 `--report-v1` 结构化报告（见[结构化命令结果](../CLI_REPORT.md)），并严格遵守原子发布、不覆盖既有目标、拒绝重解析点与零路径/零金丝雀泄露约束。
+四条命令均支持顶层 `--report-v1` 结构化报告（见[结构化命令结果](../CLI_REPORT.md)），并严格遵守原子发布、不覆盖既有目标、拒绝重解析点与零路径/零金丝雀泄露约束。
 
 ---
 
@@ -16,7 +17,7 @@
 
 | 环境变量 | 取值 / 说明 |
 | --- | --- |
-| `YDL_RENDERER` | 控制 `render-frames` 与 `render-video` 的渲染后端（失败封闭，绝不静默降级）：<br>• `auto`（默认）与 `modern-v2`：二者对 `render-frames` 和 `render-video` 均严格要求硬件 D3D12 Modern V2；遇到无硬件 GPU、WARP 适配器、缺失 DXC 或管线回退时直接返回非零退出码且不发布产物，**不会静默回退至 CPU**。<br>• `cpu`：显式选择 CPU 运动学光栅，不初始化显卡。仅支持 `render-frames` 且必须同时设置 `physicsMode: "off"`（`physicsMode: "bepu"` 会被明确拒绝）；`render-video` 在 `cpu` 模式下始终拒绝执行。 |
+| `YDL_RENDERER` | 控制 `render-frames`、`render-video` 与 `render-morph-sheet` 的渲染后端（失败封闭，绝不静默降级）：<br>• `auto`（默认）与 `modern-v2`：三者均严格要求硬件 D3D12 Modern V2；遇到无硬件 GPU、WARP 适配器、缺失 DXC 或管线回退时直接返回非零退出码且不发布产物，**不会静默回退至 CPU**。<br>• `cpu`：显式选择 CPU 运动学光栅，不初始化显卡。支持 `render-frames`（必须同时设置 `physicsMode: "off"`，`physicsMode: "bepu"` 会被明确拒绝）以及 `render-morph-sheet`（内部强制 `physicsMode: "off"`）；`render-video` 在 `cpu` 模式下始终拒绝执行。 |
 | `YDL_FFMPEG` | `render-video` 使用的 `ffmpeg` 可执行文件绝对路径（当请求 JSON 省略 `ffmpegPath` 时回退读取此变量）。未设置且未在请求中提供时直接拒绝。 |
 | `YDL_FFPROBE` | `render-video` 使用的 `ffprobe` 可执行文件绝对路径（当请求 JSON 省略 `ffprobePath` 时回退读取此变量），用于成片解码校验。未设置且未在请求中提供时直接拒绝。 |
 
@@ -52,7 +53,7 @@
 
 ### 4. Modern V2 渲染管线对齐与安全校验
 
-硬件 D3D12 路径下的 `render-frames` 与 `render-video` 与 Yukiori Modern V2 渲染器保持完整对齐：
+硬件 D3D12 路径下的 `render-frames`、`render-video` 与 `render-morph-sheet` 与 Yukiori Modern V2 渲染器保持完整对齐：
 
 - **风格插件与骨骼索引映射**：初始化 `D3D12ViewRenderer` 时始终启用 `enableStylizedPolish: true`，注册内置风格目录并传入逐模型 `boneIndicesByObject`（将各角色对象 `Guid` 映射到精确骨名索引表），使 `star-rail`、`wuthering-waves`、`endfield` 等风格插件正确定位头部、面部与角色骨骼；
 - **Modern V2 质量配置与 GI Toon 调色板保护**：质量配置固定使用 `RenderPipelineMode.ModernV2` 与 `ViewModernV2Options.Default`。当场景中存在启用 `RayGiToonResponse.PreservePaletteBands` 的有效材质且 GI 为启用的 `Additive` 混合时，自动将 GI 切换为 `RayGiComposition.ToonPalette`（且 `PreviewAcceleration = false`），避免破坏卡通色阶调色板；
@@ -348,15 +349,81 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
 
 ---
 
-## 四、原子发布、安全边界与导演 MCP 集成
+## 四、表情目录图谱渲染（`render-morph-sheet`）
 
-- **绝不覆盖与原子暂存**：`init-pmm`、`render-frames` 与 `render-video` 均在加载资产前校验目标不存在、父目录存在且全路径无重解析点；写出至临时路径/暂存目录并通过校验后再原子发布，任意错误自动清理临时产物且保证原输入文件逐字节不变。
-- **零路径与金丝雀防泄露**：所有 stdout JSON、`--report-v1` 报告及错误输出均不回显本机绝对路径、外部模型库目录或清单文件名。
-- **导演 MCP 集成**：本地 stdio 导演主机（`ydl-director`，详见[本地 stdio MCP](MCP.md#导演模式--director)）在 Tier 2（`--draft`）及 Tier 3（`--approve`）暴露 `render_frames`（输出严格限定在 `<工程目录>/ydl-renders/<outputName>`），并在 Tier 3（`--approve <token> <new.pmm>`）暴露 `init_pmm`（角色 `file` 限定在工程目录内相对 `.pmx`，与 `.ydlp` 授权目标严格跨工具隔离）。
+`render-morph-sheet` 在单次渲染会话中为指定角色生成全部头部相关面部表情的正面特写目录图谱与机器可读清单 `morph-sheet.json`（完整纯几何聚类、双模式 `Group`/`Flip` 展开与 `[!PUPIL]`/`[EYE]` 风险检测机制见[表情安全分析与目录图谱](MORPH_SAFETY.md)）。
+
+### 支持的输入形态与 `--pmx` / `--pmx-map` 规则
+
+| 输入形态 | CLI 语法 | 外部 PMX 前缀规则 |
+| --- | --- | --- |
+| 独立 `.pmx` 模型 | `render-morph-sheet <model.pmx> <request.json> <new-out-dir>` | **拒绝**前置 `--pmx` / `--pmx-map`（直接读取该 `.pmx` 及其同目录内合法贴图） |
+| 编辑工程 `.ydlp` | `[--pmx ... \| --pmx-map <map.json>] render-morph-sheet <project.ydlp> <request.json> <new-out-dir>` | 支持 `--pmx` / `--pmx-map`；启用外部绑定时，`<new-out-dir>` 须直接位于源 `.ydlp` 所在模板目录内 |
+| 原生 `.pmm` + 编码页 | `[--pmx ... \| --pmx-map <map.json>] render-morph-sheet <input.pmm> <932\|936> <request.json> <new-out-dir>` | 支持 `--pmx` / `--pmx-map`；启用外部绑定时，`<new-out-dir>` 须直接位于源 `.pmm` 所在模板目录内 |
+
+```powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+
+# 1. 从独立 .pmx 渲染表情目录图谱
+dotnet $dll render-morph-sheet models/hero.pmx scene/morph_sheet_req.json scene/morph-sheet-out
+
+# 2. 从 .ydlp + 外部 PMX 清单渲染指定角色表情图谱
+dotnet $dll --pmx-map scene/pmx-map.json render-morph-sheet scene/take.ydlp scene/morph_sheet_req.json scene/morph-sheet-out
+
+# 3. 从原生 .pmm + 外部 PMX 清单渲染（带 --report-v1 隐私安全摘要）
+dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-morph-sheet scene/take.pmm 932 scene/morph_sheet_req.json scene/morph-sheet-out
+
+# 4. 在无 GPU 环境下显式使用 CPU 后端渲染（physicsMode 始终强制为 "off"）
+$env:YDL_RENDERER = 'cpu'
+dotnet $dll render-morph-sheet models/hero.pmx scene/morph_sheet_req.json scene/morph-sheet-cpu
+```
+
+### 后端与物理约束
+
+- **单会话与 `YDL_RENDERER`**：默认（`auto`）与 `modern-v2` 严格使用单会话硬件 D3D12 Modern V2 渲染，失败即拒绝且不静默回退；显式设置 `YDL_RENDERER=cpu` 时使用 CPU 运动学光栅。
+- **强制 `physicsMode: "off"`**：`render-morph-sheet` 内部始终关闭刚体物理，防止发丝与配饰在各表情格子间漂移，保证全部缩略图具有严格一致的静止基准姿态。
+- **自动正面肖像构图与全 4 面板筛选**：自动依据角色头骨与头部顶点包围盒定位正面特写机位，扫描全部 4 个 PMX 面板（眉/眼/口/其他）并按纯几何头部相关性过滤（剔除与头部无关的体型或服装开关）。
+
+### 请求 JSON 字段（严格 camelCase，禁止未知字段，体积上限 4 MiB）
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `actor` | `int` | 见右侧规则 | 范围 `0..255`：`.pmm` 输入**必填**；`.ydlp` 单角色选区可省略（多角色选区**必填**）；独立 `.pmx` 输入仅允许省略（`null`）或 `0` |
+| `tileSize` | `int` | `256` | `64..512` 范围内的**偶数**像素边长（正方形正面肖像） |
+| `maxCols` | `int` | `8` | 单页网格最大列数（`1..16`） |
+| `maxTilesPerPage` | `int` | `64` | 单页最大格数（`1..128`）；总格数超过此上限时自动分页递增输出 `sheet-01.png`、`sheet-02.png`… |
+| `includeOtherPanel` | `bool` | `true` | 是否纳入经头部相关性筛选的 PMX Panel 4（其他/その他）表情 |
+| `morphIndices` | `int[]` | 无（自动全选） | 可选显式指定非空、不重复、非负的 0 基 PMX 表情索引子集，长度 **`1..512`**（不可越界） |
+| `style` | `string` | `"mmd"` | 内置风格 `"mmd"`、`"star-rail"`、`"wuthering-waves"` 或 `"endfield"`（省略时默认 `"mmd"`） |
+| `antialiasing` | `string` | `"smaa"` | `"smaa"`、`"msaa4x"`、`"taa"`、`"fxaa"` 或 `"off"` |
+| `shadowResolution` | `int` | `1024` | `0`、`1024`、`2048` 或 `4096`（默认 `1024`） |
+| `allowMissingDependencies` | `bool` | `false` | 允许缺失或越界贴图留空（适用于 `.pmx`、`.pmm` 与 `.ydlp`） |
+
+### 分页命名与输出目录布局
+
+输出目录 `<new-out-dir>` 必须为**尚不存在的新目录**（拒绝覆盖、父目录跳转与重解析点），所有文件先在暂存目录生成并通过校验后原子发布：
+
+```text
+<new-out-dir>/
+├── sheet-01.png        # 第 1 页（最多 64 格，默认 tileSize=256、maxCols=8）
+├── sheet-02.png        # 超过 64 格时自动分页递增：sheet-02.png、sheet-03.png ...
+└── morph-sheet.json    # 机器可读表情图谱清单（页表、f<idx> 映射、聚类、头区与风险标记）
+```
+
+- **WPF DirectWrite Unicode 标签与风险角标**：每格标签通过 WPF DirectWrite 渲染完整 Unicode **CJK（日文/中文）+ 拉丁**字符，醒目高亮 **`f<idx>`**（表情序号），并在命中风险标记的格子右上角自动绘制胶囊角标：**`[!PUPIL]`**（`#C62828`，`PUPIL_SCALE_RISK`）、**`[EYE]`**（`#00838F`，`EYE_OVERLAY_OR_SWAP`）与 **`[DECAL]`**（`#6D4C41`，`SPARSE_HEAD_OVERLAY`）。
+- **普通 stdout 与 `--report-v1`**：`morph-sheet.json` 在输出目录中保存完整图谱元数据；在顶层启用 `--report-v1` 时，stdout 仅返回**隐私安全的摘要负载**（不含本地路径与原始表情名，详见[结构化命令结果](../CLI_REPORT.md)）。
 
 ---
 
-## 五、端到端自测套件
+## 五、原子发布、安全边界与导演 MCP 集成
+
+- **绝不覆盖与原子暂存**：`init-pmm`、`render-frames`、`render-video` 与 `render-morph-sheet` 均在加载资产前校验目标不存在、父目录存在且全路径无重解析点；写出至临时路径/暂存目录并通过校验后再原子发布，任意错误自动清理临时产物且保证原输入文件逐字节不变。
+- **零路径与金丝雀防泄露**：所有 stdout JSON、`--report-v1` 报告及错误输出均不回显本机绝对路径、外部模型库目录或清单文件名；`render-morph-sheet` 在 `--report-v1` 下亦省略原始表情名。
+- **导演 MCP 集成**：本地 stdio 导演主机（`ydl-director`，详见[本地 stdio MCP](MCP.md#导演模式--director)）在 Tier 2（`--draft`）及 Tier 3（`--approve`）暴露 `render_frames` 与 `render_morph_sheet`（输出均严格限定在 `<工程目录>/ydl-renders/<outputName>`），并在 Tier 3（`--approve <token> <new.pmm>`）暴露 `init_pmm`（角色 `file` 限定在工程目录内相对 `.pmx`，与 `.ydlp` 授权目标严格跨工具隔离）。
+
+---
+
+## 六、端到端自测套件
 
 使用完全自制的合成 PMX / TGA（含 24 位无压缩、32 位 RLE 与 32 位零 Alpha 保护样例）/ PNG 固件复验全部 5 组测试（`init-pmm`、`export-pma --verify --physics BepuMmd --indoor-lights`、`render-frames`、`render-video` 与 `--report-v1` 零泄露检查）：
 

@@ -11,7 +11,9 @@ record ObservationRequest(int Actor, string[] Tracks, int Start, int End, bool D
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     ContactRequest? Contact = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    PoseIntentRequest? PoseIntent = null);
+    PoseIntentRequest? PoseIntent = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MorphSafetyRequest? MorphSafety = null);
 
 static class Observation
 {
@@ -116,6 +118,8 @@ static class Observation
         if (request.RelativeTo is string target)
             Require(scene.Tracks.TryGetValue(target, out var track) && track[0] is PmmBoneKeyframe,
                 "invalid reference bone");
+        if (request.MorphSafety != null)
+            MorphSafety.ValidateRequest(request.MorphSafety);
 
         var profile = ModelProfile.Measure(scene, actor, request);
         var doc = ForPlayback(scene.Doc);
@@ -161,6 +165,9 @@ static class Observation
                 traces[i].Add(f, poses[i], origin?.World?.Translation, ids[i] == "camera" && cuts.Contains(f - 1));
         }
         bool substitutedSavedLight = doc != scene.Doc;
+        object? morphSafety = request.MorphSafety == null
+            ? null
+            : MorphSafety.AuditTimeline(scene, actor, request.Start, request.End, request.MorphSafety);
         var report = new
         {
             revision, request, profile, verified, locks = scope.Locks, states = States(actor, request),
@@ -175,19 +182,37 @@ static class Observation
             unknown = new[] { contact == null ? "contact" : "unprobed contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" },
             traces = traces.Select(t => t.Report()).ToArray()
         };
-        object full = intent != null
-            ? new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report() }
-            : contact != null
-                ? new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() }
-                : rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() };
-        var summary = new
-        {
-            revision, actor = request.Actor, start = request.Start, end = request.End,
-            frameCount = request.End - request.Start, trackCount = ids.Length,
-            verifiedCount = verified.Count, verifiedAllEqual,
-            substitutedSavedLight, physicsSimulationMode = doc.Settings.PhysicsSimulationMode,
-            hasRhythm = rhythm != null, hasContact = contact != null, hasPoseIntent = intent != null
-        };
+        object full = morphSafety == null
+            ? intent != null
+                ? new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report() }
+                : contact != null
+                    ? new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() }
+                    : rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() }
+            : intent != null
+                ? new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report(), morphSafety }
+                : contact != null
+                    ? new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report(), morphSafety }
+                    : rhythm != null
+                        ? new { observation = report, rhythm = rhythm.Report(), morphSafety }
+                        : new { observation = report, morphSafety };
+        object summary = morphSafety == null
+            ? new
+            {
+                revision, actor = request.Actor, start = request.Start, end = request.End,
+                frameCount = request.End - request.Start, trackCount = ids.Length,
+                verifiedCount = verified.Count, verifiedAllEqual,
+                substitutedSavedLight, physicsSimulationMode = doc.Settings.PhysicsSimulationMode,
+                hasRhythm = rhythm != null, hasContact = contact != null, hasPoseIntent = intent != null
+            }
+            : new
+            {
+                revision, actor = request.Actor, start = request.Start, end = request.End,
+                frameCount = request.End - request.Start, trackCount = ids.Length,
+                verifiedCount = verified.Count, verifiedAllEqual,
+                substitutedSavedLight, physicsSimulationMode = doc.Settings.PhysicsSimulationMode,
+                hasRhythm = rhythm != null, hasContact = contact != null, hasPoseIntent = intent != null,
+                hasMorphSafety = true
+            };
         return new(full, summary);
     }
 }

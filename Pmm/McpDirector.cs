@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Formats;
@@ -31,6 +32,18 @@ internal sealed class McpDirector : IMcpBridge
         bool? IndoorLights = null,
         bool? AllowMissingDependencies = null,
         bool? ContactSheet = null);
+    sealed record RenderMorphSheetMcpArgs(
+        string OutputName,
+        int? Actor = null,
+        int? TileSize = null,
+        int? MaxCols = null,
+        int? MaxTilesPerPage = null,
+        string? Style = null,
+        string? Antialiasing = null,
+        int? ShadowResolution = null,
+        bool? IncludeOtherPanel = null,
+        bool? AllowMissingDependencies = null,
+        int[]? MorphIndices = null);
     record InitPmmMcpActor(
         string File,
         string? Name = null,
@@ -122,7 +135,7 @@ internal sealed class McpDirector : IMcpBridge
 
         Add<EmptyArgs>("info", "Read path-free project overview, scope, actors, accessories, clips and revision.");
         Add<EmptyArgs>("diagnose", "Inspect path-free timeline diagnostics, track slopes and key inventory.");
-        Add<ObservationRequest>("observe", "Observe evaluated world/local bone poses, morphs, rhythm, contact and pose intent.");
+        Add<ObservationRequest>("observe", "Observe evaluated world/local bone poses, morphs, morph safety, rhythm, contact and pose intent.");
         Add<CameraQuery>("camera", "Evaluate stage geometry, keypoint framing, ray visibility and camera orbit safety.");
         Add<SeamRequest>("seam", "Review bone X and independent camera distance curve seams and optional proposals.");
         Add<ImpactArgs>("impact", "Preview spatial local and world impact of edits in memory without emitting an approval token.");
@@ -134,6 +147,7 @@ internal sealed class McpDirector : IMcpBridge
         Add<RetimePreviewArgs>("retime_preview", "Evaluate timeline retiming and optional contact/surface protection in memory. No file is created.");
         Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving in memory and emit a domain-separated director approval token. No file is created.");
         Add<RenderFramesMcpArgs>("render_frames", "Render PNG frames (and optional contact sheet) into a confined new subdirectory under ydl-renders/ in the project directory.", false);
+        Add<RenderMorphSheetMcpArgs>("render_morph_sheet", "Render a single-actor facial morph contact sheet with physicsMode off, auto front-portrait framing, Unicode f<idx> labels, and auto-pagination into a confined new subdirectory under ydl-renders/ in the project directory.", false);
         if (args.Length == 3) return;
 
         approved = McpBridge.ApprovalToken(args[3]);
@@ -191,6 +205,11 @@ internal sealed class McpDirector : IMcpBridge
                 Arg(c != null && c.Track != null && c.ModelSha256 != null && c.Label != null);
         if (req.Contact != null) ValidateContact(req.Contact);
         if (req.PoseIntent != null) ValidatePoseIntent(req.PoseIntent);
+        if (req.MorphSafety != null)
+        {
+            try { MorphSafety.ValidateRequest(req.MorphSafety); }
+            catch (InvalidDataException) { Arg(false); }
+        }
         if (req.Rhythm != null)
         {
             if (req.Rhythm.Gait is { } g)
@@ -333,6 +352,135 @@ internal sealed class McpDirector : IMcpBridge
             IndoorLights: req.IndoorLights,
             AllowMissingDependencies: req.AllowMissingDependencies,
             ContactSheet: req.ContactSheet);
+    }
+
+    static RenderMorphSheetRequest ValidateAndMapRenderMorphSheet(RenderMorphSheetMcpArgs? req)
+    {
+        Arg(req != null && IsSafeRenderSlug(req.OutputName));
+        return new RenderMorphSheetRequest(
+            Actor: req!.Actor,
+            TileSize: req.TileSize,
+            MaxCols: req.MaxCols,
+            MaxTilesPerPage: req.MaxTilesPerPage,
+            Style: req.Style,
+            Antialiasing: req.Antialiasing,
+            ShadowResolution: req.ShadowResolution,
+            IncludeOtherPanel: req.IncludeOtherPanel,
+            AllowMissingDependencies: req.AllowMissingDependencies,
+            MorphIndices: req.MorphIndices);
+    }
+
+    (string ProjectDir, string RendersRoot, string TargetDir, bool ExistedRoot) PrepareConfinedRenderDir(
+        string outputName, Action<string> locate)
+    {
+        string projectDir = Path.GetDirectoryName(project)!;
+        string rendersRoot = Path.Combine(projectDir, "ydl-renders");
+        string targetDir = Path.Combine(rendersRoot, outputName);
+        locate("destination");
+        AssetPathSafety.RejectReparsePoints(projectDir);
+        bool existedRoot = Path.Exists(rendersRoot);
+        if (existedRoot)
+        {
+            Require(Directory.Exists(rendersRoot), "invalid destination");
+            AssetPathSafety.RejectReparsePoints(rendersRoot);
+        }
+        Require(AssetPathSafety.IsPathWithinDirectory(targetDir, rendersRoot), "invalid destination");
+        AssetPathSafety.RejectReparsePoints(targetDir);
+        Require(!Path.Exists(targetDir), "destination exists");
+        return (projectDir, rendersRoot, targetDir, existedRoot);
+    }
+
+    static void CleanupEmptyCreatedRoot(bool createdRoot, string rendersRoot)
+    {
+        if (createdRoot && Directory.Exists(rendersRoot))
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(rendersRoot).Any())
+                    Directory.Delete(rendersRoot);
+            }
+            catch { }
+        }
+    }
+
+    static JsonNode? SanitizeMorphSheetRender(object render, string outputName, string targetDir, string projectDir)
+    {
+        var node = JsonSerializer.SerializeToNode(render, McpServer.Wire);
+        if (node is null) return null;
+
+        string relDir = $"ydl-renders/{outputName}";
+        string fullTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDir));
+        string fullProject = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDir));
+        string targetSlash = fullTarget.Replace('\\', '/').TrimEnd('/');
+        string projectSlash = fullProject.Replace('\\', '/');
+        string targetPrefix = targetSlash + "/";
+
+        string ScrubString(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            string norm = s.Replace('\\', '/').TrimEnd('/');
+            if (string.Equals(norm, targetSlash, StringComparison.OrdinalIgnoreCase))
+                return relDir;
+            if (norm.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase))
+                return norm[targetPrefix.Length..];
+            if (norm.Contains(projectSlash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("request rejected");
+            return s;
+        }
+
+        void Scrub(JsonNode? current)
+        {
+            if (current is JsonObject obj)
+            {
+                var keys = obj.Select(kv => kv.Key).ToArray();
+                foreach (string key in keys)
+                {
+                    if (key is "projectPath" or "inputPath" or "pmxPath" or "templatePath" or "sourcePath")
+                    {
+                        obj.Remove(key);
+                        continue;
+                    }
+                    if (key is "outputDir" or "outDir")
+                    {
+                        obj[key] = relDir;
+                        continue;
+                    }
+                    var child = obj[key];
+                    if (child is JsonValue val && val.TryGetValue<string>(out var s))
+                    {
+                        string cleaned = ScrubString(s);
+                        if (!ReferenceEquals(cleaned, s))
+                            obj[key] = cleaned;
+                    }
+                    else
+                    {
+                        Scrub(child);
+                    }
+                }
+            }
+            else if (current is JsonArray arr)
+            {
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    var child = arr[i];
+                    if (child is JsonValue val && val.TryGetValue<string>(out var s))
+                    {
+                        string cleaned = ScrubString(s);
+                        if (!ReferenceEquals(cleaned, s))
+                            arr[i] = cleaned;
+                    }
+                    else
+                    {
+                        Scrub(child);
+                    }
+                }
+            }
+        }
+
+        if (node is JsonValue topVal && topVal.TryGetValue<string>(out var topStr))
+            return JsonValue.Create(ScrubString(topStr));
+        Scrub(node);
+        return node;
     }
 
     static InitPmmRecipe ValidateAndMapInitPmm(InitPmmMcpArgs? req)
@@ -649,20 +797,7 @@ internal sealed class McpDirector : IMcpBridge
                 var mapped = ValidateAndMapRenderFrames(req);
                 locate("render");
                 YukioriRender.ValidateFramesRequestOnly(mapped);
-                string projectDir = Path.GetDirectoryName(project)!;
-                string rendersRoot = Path.Combine(projectDir, "ydl-renders");
-                string targetDir = Path.Combine(rendersRoot, req.OutputName);
-                locate("destination");
-                AssetPathSafety.RejectReparsePoints(projectDir);
-                bool existedRoot = Path.Exists(rendersRoot);
-                if (existedRoot)
-                {
-                    Require(Directory.Exists(rendersRoot), "invalid destination");
-                    AssetPathSafety.RejectReparsePoints(rendersRoot);
-                }
-                Require(AssetPathSafety.IsPathWithinDirectory(targetDir, rendersRoot), "invalid destination");
-                AssetPathSafety.RejectReparsePoints(targetDir);
-                Require(!Path.Exists(targetDir), "destination exists");
+                var (_, rendersRoot, targetDir, existedRoot) = PrepareConfinedRenderDir(req.OutputName, locate);
 
                 locate("render");
                 bool createdRoot = false;
@@ -690,15 +825,45 @@ internal sealed class McpDirector : IMcpBridge
                 }
                 catch
                 {
-                    if (createdRoot && Directory.Exists(rendersRoot))
+                    CleanupEmptyCreatedRoot(createdRoot, rendersRoot);
+                    throw;
+                }
+            }
+
+            case "render_morph_sheet":
+            {
+                var req = Decode<RenderMorphSheetMcpArgs>(args);
+                var mapped = ValidateAndMapRenderMorphSheet(req);
+                locate("render");
+                MorphSheetRenderer.ValidateRequestOnly(mapped);
+                var (projectDir, rendersRoot, targetDir, existedRoot) = PrepareConfinedRenderDir(req.OutputName, locate);
+
+                locate("render");
+                bool createdRoot = false;
+                try
+                {
+                    if (!existedRoot)
                     {
-                        try
-                        {
-                            if (!Directory.EnumerateFileSystemEntries(rendersRoot).Any())
-                                Directory.Delete(rendersRoot);
-                        }
-                        catch { }
+                        Directory.CreateDirectory(rendersRoot);
+                        createdRoot = true;
                     }
+                    var render = MorphSheetRenderer.RenderFromProject(
+                        project,
+                        mapped,
+                        targetDir,
+                        selection,
+                        skipSameFolderCheck: true);
+                    return new
+                    {
+                        revision,
+                        outputName = req.OutputName,
+                        outputDir = $"ydl-renders/{req.OutputName}",
+                        render = SanitizeMorphSheetRender(render, req.OutputName, targetDir, projectDir)
+                    };
+                }
+                catch
+                {
+                    CleanupEmptyCreatedRoot(createdRoot, rendersRoot);
                     throw;
                 }
             }
@@ -849,9 +1014,24 @@ internal sealed class McpDirector : IMcpBridge
                 "invalid antialiasing mode" => "invalid arguments",
                 "invalid shadowResolution" => "invalid arguments",
                 "invalid model role specification" => "invalid arguments",
+                "invalid actor index" => "invalid actor index",
+                "actor is required when project scope has multiple actors" => "actor is required when project scope has multiple actors",
+                "tileSize must be an even integer in 64..512" => "invalid arguments",
+                "maxCols must be in 1..16" => "invalid arguments",
+                "maxTilesPerPage must be in 1..128" => "invalid arguments",
+                "morphIndices must contain between 1 and 512 indices" => "invalid arguments",
+                "morphIndices must be non-negative" => "invalid arguments",
+                "morphIndices must be distinct" => "invalid arguments",
+                "missing model texture" => "missing model texture",
+                "nonlocal texture" => "nonlocal texture",
+                "invalid or unreadable texture" => "invalid scene asset",
+                "PMX model geometry or material layout is invalid" => "invalid scene asset",
+                "PMX skeleton or morph animation binding is invalid" => "invalid scene asset",
                 "unknown actor" => "unknown actor",
                 string s when s.StartsWith("modern-v2 required:", StringComparison.Ordinal) => "modern-v2 backend unavailable",
                 string s when s.StartsWith("unknown actor ", StringComparison.Ordinal) => "unknown actor",
+                string s when s.StartsWith("morph index ", StringComparison.Ordinal) && s.EndsWith(" out of range", StringComparison.Ordinal) => "morph index out of range",
+                string s when s.StartsWith("morph index ", StringComparison.Ordinal) && s.EndsWith(" not found in catalog", StringComparison.Ordinal) => "invalid morph index",
                 _ => "request rejected"
             } : "request rejected";
         if (where == "init_pmm")

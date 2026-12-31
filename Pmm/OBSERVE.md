@@ -4,6 +4,8 @@
 
 [角色与道具的空间关系](CONTACT.md) 从骨骼局部点和实际顶点测量到动态三角面的距离，核对接触、穿入与视线偏差。
 
+[表情安全分析与目录图谱](MORPH_SAFETY.md) 用纯几何聚类与风险标记检查时间线互斥冲突、叠权与眼部异常，并渲染正面表情图谱。
+
 先按 [PMM 入口](README.md) 构建命令。可从仓库根目录生成一套自制样本。
 
 ```powershell
@@ -92,3 +94,29 @@ anchorFraming 与 view.points 的 margins 依次为距左、上、右、下边�
 
 - 挥手对照第 16 至 20 帧。腕心不动，第 17、18 帧绕 Y 轴分别转正负 90 度。side 用同一帧改为作者声明的侧手方向。reverse 改为反向机位，occluded 增加前景挡板。mirror 和 other-axis 更换接收方向或局部标定轴。
 - 递物对照第 31 至 33 帧。道具随另一角色移动，接手腕心跟随目标，第 32 帧刻意改变方向。支撑对照第 4、5 帧，同时请求 contact 判断桌面距离。两帧作用点相同，局部作用轴朝向相反。uncalibrated 省略轴时距离证据仍在，正反未知。
+
+## 表情安全时间线审计（morphSafety）
+
+可在 `ObservationRequest` 中加入可选对象 `morphSafety`，对同一窗口 `[start, end)` 运行纯几何、模型无关的面部表情安全审计（无任何硬编码表情名黑名单）。**省略 `morphSafety` 时，`observe` 的普通 JSON 输出与 `--report-v1` 摘要均保持零变更。**
+
+```json
+{
+  "actor": 7,
+  "tracks": ["m7/f0", "m7/f1"],
+  "start": 17,
+  "end": 65,
+  "morphSafety": {
+    "activeThreshold": 0.05,
+    "overstackLimit": 1.05,
+    "detail": false,
+    "includeOtherPanel": true
+  }
+}
+```
+
+- **请求参数**：
+  - `activeThreshold`（默认 `0.05`）：表情有效权重激活阈值；
+  - `overstackLimit`（默认 `1.05`）：同聚类或重叠区域有效权重叠加触发 `MORPH_OVERSTACK` 的上限；
+  - `detail`（默认 `false`）：默认以**摘要优先**方式将连续发现帧归并为左闭右开区间 `[start, end)`，仅汇报各区间的 `peakFrame` 与 `peakWeights`；设为 `true` 时额外输出逐帧详细记录；
+  - `includeOtherPanel`（默认 `true`）：是否将通过头部相关性筛选的 PMX Panel 4（其他）表情纳入审计（设为 `false` 时仅审计眉/眼/口 Panel 1–3）。
+- **求值与输出结构**：静态编目对 `Group` 与 PMX 2.1 `Flip` 槽位取递归并集，时间线逐帧审计对 `Flip` 表情按 `SelectFlipSlot` 精确选槽求值；检测 `MUTUAL_EXCLUSION_CONFLICT`、`MORPH_OVERSTACK`、`PUPIL_SCALE_CAUTION` 与 `EYE_OVERLAY_CAUTION`。传入 `morphSafety` 时，普通模式以 `{ observation, ..., morphSafety }` 顶层封装返回（可与 `poseIntent`、`contact`、`rhythm` 并存），`--report-v1` 摘要附加 `hasMorphSafety: true`。完整聚类规则（`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`）与风险标记定义见[表情安全分析与目录图谱](MORPH_SAFETY.md)。
