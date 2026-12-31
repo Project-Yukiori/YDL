@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $YukioriRoot).Path
-$expected = 'a0fc0e6110e031f05ff7597dfcbb5fe5d16521c7'
+$expected = '6ee0d3386dd5936c003b9f16935d4f6a56c99358'
 $head = git -C $root rev-parse HEAD
 if ($LASTEXITCODE -or $head -ne $expected) { throw "Expected Yukiori $expected" }
 $changes = git -C $root status --porcelain --ignored --untracked-files=all -- src third_party native tools/dxc
