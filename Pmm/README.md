@@ -1,6 +1,6 @@
 # 用已有 PMM 调整一段表演
 
-[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖导入导出、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查等全部诊断与编辑入口。
+[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖导入导出、PMA 分类与导出、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查等全部诊断与编辑入口。
 
 [扩展骨骼与镜头通道](CHANNELS.md) 说明骨骼位移 `y`/`z`、曲线 `curveY`/`curveZ`/`curveRotation` 以及镜头旋转 `rotX`/`rotY`/`rotZ`、`fov`、`perspective`、`easeRotation`、`easeFov` 的原生字节编辑规则。
 
@@ -16,9 +16,11 @@
 
 [原生稀疏键编辑](KEYS.md) 支持插入骨骼或表情键、删除末键、按误差预算重采样。
 
-[本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，13 个工具、三级权限、域隔离令牌与严格去路径防泄露）。
+[本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，14 个工具、三级权限、域隔离令牌与严格去路径防泄露）。
 
-Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、观测、相机、求解、分层、连续性、VMD 复制、解绑、换手、交接、动作库、返修反馈与本地 MCP 等完整工作流。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
+[Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类与导出预检）、零额外物理运行时依赖的 `export-pma`（支持 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
+
+Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、PMA 分类与导出、观测、相机、求解、分层、连续性、VMD 复制、解绑、换手、交接、动作库、返修反馈与本地 MCP 等完整工作流。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
 [从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 可预览并采用选定内部键的局部值。
 

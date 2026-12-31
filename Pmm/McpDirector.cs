@@ -77,6 +77,7 @@ internal sealed class McpDirector : IMcpBridge
         Add<SeamRequest>("seam", "Review bone X and independent camera distance curve seams and optional proposals.");
         Add<ImpactArgs>("impact", "Preview spatial local and world impact of edits in memory without emitting an approval token.");
         Add<SnapshotArgs>("snapshot", "Capture a shot continuity snapshot with head/tail world poses, holds and replay checks.");
+        Add<EmptyArgs>("pma_classify", "Classify scene models into Character, Environment, Prop, or Unspecified with explainable signals and PMA export preflight.");
         if (args.Length == 2) return;
 
         Add<PatchPreviewArgs>("patch_preview", "Evaluate native PMM edits in memory and emit a domain-separated director approval token. No file is created.");
@@ -413,6 +414,11 @@ internal sealed class McpDirector : IMcpBridge
                     req.Audit);
                 return ShotSnapshot.Capture(scene, scope, revision, shot).Summary();
             }
+
+            case "pma_classify":
+                _ = Decode<EmptyArgs>(args);
+                locate("classify");
+                return PmaExport.ClassifyTemplate(scene, revision);
 
             case "patch_preview":
             {

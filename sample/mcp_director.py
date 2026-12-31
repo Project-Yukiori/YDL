@@ -1,6 +1,6 @@
 """End-to-end verification of the Ydl.Pmm Director MCP host (--director / --draft / --approve).
 
-Covers all 3 permission tiers, all 13 tools, strict schemas, domain-separated single-use
+Covers all 3 permission tiers, all 14 tools, strict schemas, domain-separated single-use
 tokens, cross-tool confusion, M1 extended channels, M2 scoped multi-axis sparse FK solving,
 retime protection/surface gates, --pmx-map external bindings, mid-session mutation guards,
 protocol negotiation across all 4 MCP versions, and strict zero-leak canary enforcement."""
@@ -62,10 +62,11 @@ FORBIDDEN_FRAGMENTS = [
     str(out).encode().replace(b"\\", b"\\\\"),
 ]
 
-TIER1_TOOLS = {"info", "diagnose", "observe", "camera", "seam", "impact", "snapshot"}
+TIER1_TOOLS = {"info", "diagnose", "observe", "camera", "seam", "impact", "snapshot", "pma_classify"}
 TIER2_TOOLS = TIER1_TOOLS | {"patch_preview", "retime_preview", "solve_preview"}
 TIER3_TOOLS = TIER2_TOOLS | {"patch_apply", "retime_apply", "solve_apply"}
 APPLY_TOOLS = {"patch_apply", "retime_apply", "solve_apply"}
+assert len(TIER1_TOOLS) == 8 and len(TIER2_TOOLS) == 11 and len(TIER3_TOOLS) == 14
 
 
 def check_no_leak(raw: bytes, context):
@@ -575,10 +576,11 @@ cli_patch_path = save(core_dir / "m1_edits.json", m1_edits)
 cli_impact = cli("impact", core_book, cli_patch_path, save(core_dir / "imp_req.json", impact_req_obj))
 cli_prev = cli("preview", core_book, cli_patch_path)
 cli_snap = cli("snapshot", core_book, save(core_dir / "shot_req.json", full_shot_obj))
+cli_pma = cli("pma-classify", core_book)
 
-# --- Tier 1 (--director): 7 read-only tools, strict schemas, CLI parity, protocol recovery ---
+# --- Tier 1 (--director): 8 read-only tools, strict schemas, CLI parity, protocol recovery ---
 snap_before_ro = snapshot_dir(core_dir)
-with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (mc, _):
+with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (mc, tools):
     for blocked in ("patch_preview", "retime_preview", "solve_preview",
                     "patch_apply", "retime_apply", "solve_apply",
                     "summary", "confirm", "export", "read_file"):
@@ -652,6 +654,25 @@ with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (m
     snap_full = mc.call("snapshot", full_shot_obj)
     assert snap_full == cli_snap
 
+    # 8. pma_classify (strict empty schema, actors/canExport/roles/signals, CLI parity, zero canary leak)
+    pma_schema = tools["pma_classify"]["inputSchema"]
+    assert pma_schema["type"] == "object" and pma_schema["additionalProperties"] is False, pma_schema
+    assert pma_schema.get("properties", {}) == {}, pma_schema
+    pma_cls = mc.call("pma_classify", {})
+    assert pma_cls == cli_pma
+    assert pma_cls["inputKind"] == "ydlp" and pma_cls["codePage"] == 932 and pma_cls["revision"] == core_rev
+    assert isinstance(pma_cls["canExport"], bool) and pma_cls["canExport"] is False
+    assert pma_cls["ordinaryAccessoryCount"] == 1 and pma_cls["issues"]
+    assert [a["index"] for a in pma_cls["actors"]] == [7, 19]
+    for a in pma_cls["actors"]:
+        assert a["status"] == "present" and len(a["record"]) == 64
+        assert a["role"] in ("Character", "Environment", "Prop", "Unspecified")
+        assert a["confidence"] in ("high", "medium", "low")
+        assert set(a["scores"].keys()) == {"character", "environment", "prop"}
+        assert isinstance(a["signals"], list)
+        assert isinstance(a["vmdHeaderFits20Bytes"], bool) and isinstance(a["selfShadowEnabled"], bool)
+        assert isinstance(a["physicalStage"], bool)
+
     # Unknown property / path injection & null array element guards on read-only tools
     for tool_name, bad_args in [
         ("info", dict(path="secret")),
@@ -671,12 +692,14 @@ with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (m
         ("snapshot", dict(pending=[None])),
         ("snapshot", dict(plants=[None])),
         ("snapshot", dict(output="secret")),
+        ("pma_classify", dict(extra=1)),
+        ("pma_classify", dict(path="secret")),
     ]:
         err = mc.call(tool_name, bad_args, fail=True)
         assert err == dict(where="arguments", message="invalid arguments"), (tool_name, bad_args, err)
 
 assert snapshot_dir(core_dir) == snap_before_ro
-passed("Tier 1 (--director): 7 read-only tools, strict schemas, CLI parity, leak guard & protocol recovery")
+passed("Tier 1 (--director): 8 read-only tools (incl. pma_classify), strict schemas, CLI parity, leak guard & protocol recovery")
 
 # Protocol version negotiation across all 4 versions + unknown fallback
 for ver in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "unknown"):
@@ -705,7 +728,7 @@ with director_session(core_book, "--director", "--draft", expected_tools=TIER2_T
         where="arguments", message="invalid arguments"
     )
 assert snapshot_dir(core_dir) == snap_before_draft
-passed("Tier 2 (--director --draft): 10 tools, M1 extended patch_preview, zero disk writes")
+passed("Tier 2 (--director --draft): 11 tools, M1 extended patch_preview, zero disk writes")
 
 # --- Tier 3 (--director --approve): M1 extended patch_apply + byte-exact export/undo + overwrite + case hex ---
 patched_ydlp = core_dir / "patched.ydlp"
@@ -1033,6 +1056,15 @@ def run_m2_solve_case(mode: str):
     with director_session(sbook, "--director", "--draft", prefix=prefix, expected_tools=TIER2_TOOLS) as (mc, _):
         info = mc.call("info", {})
         assert info["external"] is (mode == "external") and info["revision"] == srev
+
+        pma_s = mc.call("pma_classify", {})
+        assert pma_s == cli(*prefix, "pma-classify", sbook)
+        assert pma_s["inputKind"] == "ydlp" and pma_s["revision"] == srev
+        assert [a["index"] for a in pma_s["actors"]] == [7]
+        assert pma_s["actors"][0]["status"] == "present" and pma_s["actors"][0]["signals"]
+        assert mc.call("pma_classify", dict(extra=1), fail=True) == dict(
+            where="arguments", message="invalid arguments"
+        )
 
         p_prev = mc.call("patch_preview", dict(edits=small_edits))
         r_prev = mc.call("retime_preview", dict(request=small_retime))

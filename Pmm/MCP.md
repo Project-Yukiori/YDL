@@ -106,7 +106,7 @@ MCP 的 summary 和 query-range 对应 CLI 的 --scoped 视图，参数放在 --
 
 ## 导演模式（--director）
 
-在原有 `ydl-feedback` 返修桥接之外，`Ydl.Pmm` 提供独立的 `ydl-director` 本地 stdio 主机，覆盖全流程观测、诊断、内存预演与单次确认另存，并保持与返修桥接相同的路径隔离与零泄露边界。
+在原有 `ydl-feedback` 返修桥接（`McpBridge`，2/3/4/5 工具接口保持不变）之外，`Ydl.Pmm` 提供独立的 `ydl-director` 本地 stdio 主机，覆盖全流程观测、诊断、PMA 角色分类预检、内存预演与单次确认另存，并保持与返修桥接相同的路径隔离与零泄露边界。
 
 ~~~powershell
 $p = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
@@ -119,11 +119,11 @@ python -B sample/mcp_director.py $p mcp-director-result
 
 | 启动参数 | 注册工具数 | 新增工具 | 持久化权限 |
 | --- | --- | --- | --- |
-| `$p mcp $b --director` | 7（全部 `readOnlyHint=true`） | `info`、`diagnose`、`observe`、`camera`、`seam`、`impact`、`snapshot` | 无 |
-| `$p mcp $b --director --draft` | 10（全部 `readOnlyHint=true`） | `patch_preview`、`retime_preview`、`solve_preview` | 仅内存，不写文件 |
-| `$p mcp $b --director --approve $token $next` | 13（仅 3 个 `*_apply` 为 `readOnlyHint=false`） | `patch_apply`、`retime_apply`、`solve_apply` | 单次另存指定候选到同目录固定新 `.ydlp` |
+| `$p mcp $b --director` | 8（全部 `readOnlyHint=true`） | `info`、`diagnose`、`observe`、`camera`、`seam`、`impact`、`snapshot`、`pma_classify` | 无 |
+| `$p mcp $b --director --draft` | 11（全部 `readOnlyHint=true`） | `patch_preview`、`retime_preview`、`solve_preview` | 仅内存，不写文件 |
+| `$p mcp $b --director --approve $token $next` | 14（仅 3 个 `*_apply` 为 `readOnlyHint=false`） | `patch_apply`、`retime_apply`、`solve_apply` | 单次另存指定候选到同目录固定新 `.ydlp` |
 
-### 13 个工具说明
+### 14 个工具说明
 
 所有工具模式均严格禁用附加字段（`additionalProperties: false`），不接受路径、输出文件或权限参数。
 
@@ -136,6 +136,7 @@ python -B sample/mcp_director.py $p mcp-director-result
 | `seam` | 只读 | `SeamRequest`，检查骨骼 X 位移或独立镜头距离接缝及可选控制点提案 |
 | `impact` | 只读 | `{ edits, request, revision? }`。在内存计算补丁的局部/世界空间影响，返回 `nextRevision` 与 `impact`，**不签发确认令牌** |
 | `snapshot` | 只读 | 可选字段 `{ revision?, scene?, name?, summary?, start?, end?, prerollStart?, cast?, pending?, plants? }`；省略项按工程选区与全角色自动补全，完整传入时与 CLI `snapshot` 一致 |
+| `pma_classify` | 只读 | 空对象 `{}`。对当前工程模型运行四信号可解释角色分类（`Character`/`Environment`/`Prop`/`Unspecified` 及互斥的 `physicalStage`/`environmentIndoor` 提示）与 `.pma` 导出前预检，返回去路径的 `PmaClassifyResult`（`inputKind`、`codePage`、`revision`、`canExport`、`ordinaryAccessoryCount`、`hasBackgroundTransform`、`mediaCount`、`issues`、`actors`），详见 [Modern .pma 导出与角色分类](PMA.md) |
 | `patch_preview` | 草稿 | `{ edits, revision? }`。支持全部原生骨骼与镜头通道，返回 `confirmed = false` 及域隔离令牌 |
 | `retime_preview` | 草稿 | `{ request }`。在内存检查时间映射与可选 `protection`/`surface`；任一保护未通过时返回 `allowed = false`、`token = null` |
 | `solve_preview` | 草稿 | `{ request }`。支持依赖作用域 FK、同骨多轴联合求解、`poseIntent` 与 `bakeSparse`，返回域隔离令牌 |

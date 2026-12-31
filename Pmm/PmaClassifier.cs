@@ -1,0 +1,1994 @@
+using System.Numerics;
+using System.Text;
+using System.Text.Json.Serialization;
+using Yukiori.Application;
+using Yukiori.Formats;
+using static Template;
+
+sealed record PmaRoleScores(double Character, double Environment, double Prop);
+
+sealed record PmaClassifySignal(string Source, string Kind, string Target, double Weight, string Detail);
+
+sealed record PmaActorClassification(
+    int Index,
+    string Record,
+    string Status,
+    string Role,
+    bool? EnvironmentIndoor,
+    bool PhysicalStage,
+    string Confidence,
+    PmaRoleScores Scores,
+    PmaClassifySignal[] Signals,
+    bool VmdHeaderFits20Bytes,
+    bool SelfShadowEnabled,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
+
+sealed record PmaClassifyResult(
+    string InputKind,
+    int CodePage,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Revision,
+    bool CanExport,
+    int OrdinaryAccessoryCount,
+    bool HasBackgroundTransform,
+    int MediaCount,
+    string[] Issues,
+    PmaActorClassification[] Actors);
+
+static class PmaClassifier
+{
+    private enum HumanoidGroup
+    {
+        Center,
+        UpperBody,
+        LowerBody,
+        Neck,
+        Head,
+        LeftArm,
+        RightArm,
+        LeftElbow,
+        RightElbow,
+        LeftWrist,
+        RightWrist,
+        LeftLeg,
+        RightLeg,
+        LeftKnee,
+        RightKnee,
+        LeftAnkle,
+        RightAnkle,
+        LeftLegIk,
+        RightLegIk,
+    }
+
+    private const int HumanoidGroupCount = 19;
+
+    // Match PmmProjectImportPlan.IsMmeHelper exact established helper package/file pairs.
+    private static readonly string[] MmeHelperSuffixes =
+    [
+        "ExcellentShadow2/ExcellentShadow.x",
+        "SvSSAO/SvSSAO.x",
+        "Diffusion7/Diffusion.x",
+        "LightBloom/LightBloom.x",
+        "AutoLuminous4/AutoLuminous.x",
+    ];
+
+    private static readonly Dictionary<string, HumanoidGroup> BoneGroupLookup = new(StringComparer.Ordinal)
+    {
+        // Center
+        ["センター"] = HumanoidGroup.Center,
+        ["グルーブ"] = HumanoidGroup.Center,
+        ["center"] = HumanoidGroup.Center,
+        ["groove"] = HumanoidGroup.Center,
+        ["重心"] = HumanoidGroup.Center,
+        ["中心"] = HumanoidGroup.Center,
+
+        // UpperBody
+        ["上半身"] = HumanoidGroup.UpperBody,
+        ["上半身2"] = HumanoidGroup.UpperBody,
+        ["upper body"] = HumanoidGroup.UpperBody,
+        ["upper body2"] = HumanoidGroup.UpperBody,
+        ["upper body 2"] = HumanoidGroup.UpperBody,
+        ["upper_body"] = HumanoidGroup.UpperBody,
+        ["upper_body2"] = HumanoidGroup.UpperBody,
+        ["upper_body_2"] = HumanoidGroup.UpperBody,
+        ["upperbody"] = HumanoidGroup.UpperBody,
+        ["upperbody2"] = HumanoidGroup.UpperBody,
+        ["chest"] = HumanoidGroup.UpperBody,
+        ["spine"] = HumanoidGroup.UpperBody,
+        ["腰"] = HumanoidGroup.UpperBody,
+        ["waist"] = HumanoidGroup.UpperBody,
+        ["胸"] = HumanoidGroup.UpperBody,
+
+        // LowerBody
+        ["下半身"] = HumanoidGroup.LowerBody,
+        ["lower body"] = HumanoidGroup.LowerBody,
+        ["lower_body"] = HumanoidGroup.LowerBody,
+        ["lowerbody"] = HumanoidGroup.LowerBody,
+        ["hips"] = HumanoidGroup.LowerBody,
+        ["pelvis"] = HumanoidGroup.LowerBody,
+
+        // Neck
+        ["首"] = HumanoidGroup.Neck,
+        ["neck"] = HumanoidGroup.Neck,
+        ["脖子"] = HumanoidGroup.Neck,
+
+        // Head
+        ["頭"] = HumanoidGroup.Head,
+        ["head"] = HumanoidGroup.Head,
+        ["头"] = HumanoidGroup.Head,
+        ["頭部"] = HumanoidGroup.Head,
+
+        // LeftArm
+        ["左腕"] = HumanoidGroup.LeftArm,
+        ["左肩"] = HumanoidGroup.LeftArm,
+        ["left arm"] = HumanoidGroup.LeftArm,
+        ["left_arm"] = HumanoidGroup.LeftArm,
+        ["arm_l"] = HumanoidGroup.LeftArm,
+        ["l_arm"] = HumanoidGroup.LeftArm,
+        ["left shoulder"] = HumanoidGroup.LeftArm,
+        ["left_shoulder"] = HumanoidGroup.LeftArm,
+        ["左臂"] = HumanoidGroup.LeftArm,
+
+        // RightArm
+        ["右腕"] = HumanoidGroup.RightArm,
+        ["右肩"] = HumanoidGroup.RightArm,
+        ["right arm"] = HumanoidGroup.RightArm,
+        ["right_arm"] = HumanoidGroup.RightArm,
+        ["arm_r"] = HumanoidGroup.RightArm,
+        ["r_arm"] = HumanoidGroup.RightArm,
+        ["right shoulder"] = HumanoidGroup.RightArm,
+        ["right_shoulder"] = HumanoidGroup.RightArm,
+        ["右臂"] = HumanoidGroup.RightArm,
+
+        // LeftElbow
+        ["左ひじ"] = HumanoidGroup.LeftElbow,
+        ["左肘"] = HumanoidGroup.LeftElbow,
+        ["left elbow"] = HumanoidGroup.LeftElbow,
+        ["left_elbow"] = HumanoidGroup.LeftElbow,
+        ["elbow_l"] = HumanoidGroup.LeftElbow,
+        ["l_elbow"] = HumanoidGroup.LeftElbow,
+
+        // RightElbow
+        ["右ひじ"] = HumanoidGroup.RightElbow,
+        ["右肘"] = HumanoidGroup.RightElbow,
+        ["right elbow"] = HumanoidGroup.RightElbow,
+        ["right_elbow"] = HumanoidGroup.RightElbow,
+        ["elbow_r"] = HumanoidGroup.RightElbow,
+        ["r_elbow"] = HumanoidGroup.RightElbow,
+
+        // LeftWrist
+        ["左手首"] = HumanoidGroup.LeftWrist,
+        ["left wrist"] = HumanoidGroup.LeftWrist,
+        ["left_wrist"] = HumanoidGroup.LeftWrist,
+        ["wrist_l"] = HumanoidGroup.LeftWrist,
+        ["l_wrist"] = HumanoidGroup.LeftWrist,
+        ["左手腕"] = HumanoidGroup.LeftWrist,
+
+        // RightWrist
+        ["右手首"] = HumanoidGroup.RightWrist,
+        ["right wrist"] = HumanoidGroup.RightWrist,
+        ["right_wrist"] = HumanoidGroup.RightWrist,
+        ["wrist_r"] = HumanoidGroup.RightWrist,
+        ["r_wrist"] = HumanoidGroup.RightWrist,
+        ["右手腕"] = HumanoidGroup.RightWrist,
+
+        // LeftLeg
+        ["左足"] = HumanoidGroup.LeftLeg,
+        ["left leg"] = HumanoidGroup.LeftLeg,
+        ["left_leg"] = HumanoidGroup.LeftLeg,
+        ["leg_l"] = HumanoidGroup.LeftLeg,
+        ["l_leg"] = HumanoidGroup.LeftLeg,
+        ["左大腿"] = HumanoidGroup.LeftLeg,
+
+        // RightLeg
+        ["右足"] = HumanoidGroup.RightLeg,
+        ["right leg"] = HumanoidGroup.RightLeg,
+        ["right_leg"] = HumanoidGroup.RightLeg,
+        ["leg_r"] = HumanoidGroup.RightLeg,
+        ["r_leg"] = HumanoidGroup.RightLeg,
+        ["右大腿"] = HumanoidGroup.RightLeg,
+
+        // LeftKnee
+        ["左ひざ"] = HumanoidGroup.LeftKnee,
+        ["左膝"] = HumanoidGroup.LeftKnee,
+        ["left knee"] = HumanoidGroup.LeftKnee,
+        ["left_knee"] = HumanoidGroup.LeftKnee,
+        ["knee_l"] = HumanoidGroup.LeftKnee,
+        ["l_knee"] = HumanoidGroup.LeftKnee,
+
+        // RightKnee
+        ["右ひざ"] = HumanoidGroup.RightKnee,
+        ["右膝"] = HumanoidGroup.RightKnee,
+        ["right knee"] = HumanoidGroup.RightKnee,
+        ["right_knee"] = HumanoidGroup.RightKnee,
+        ["knee_r"] = HumanoidGroup.RightKnee,
+        ["r_knee"] = HumanoidGroup.RightKnee,
+
+        // LeftAnkle
+        ["左足首"] = HumanoidGroup.LeftAnkle,
+        ["left ankle"] = HumanoidGroup.LeftAnkle,
+        ["left_ankle"] = HumanoidGroup.LeftAnkle,
+        ["ankle_l"] = HumanoidGroup.LeftAnkle,
+        ["l_ankle"] = HumanoidGroup.LeftAnkle,
+        ["左脚踝"] = HumanoidGroup.LeftAnkle,
+        ["左足踝"] = HumanoidGroup.LeftAnkle,
+
+        // RightAnkle
+        ["右足首"] = HumanoidGroup.RightAnkle,
+        ["right ankle"] = HumanoidGroup.RightAnkle,
+        ["right_ankle"] = HumanoidGroup.RightAnkle,
+        ["ankle_r"] = HumanoidGroup.RightAnkle,
+        ["r_ankle"] = HumanoidGroup.RightAnkle,
+        ["右脚踝"] = HumanoidGroup.RightAnkle,
+        ["右足踝"] = HumanoidGroup.RightAnkle,
+
+        // LeftLegIk
+        ["左足ik"] = HumanoidGroup.LeftLegIk,
+        ["left leg ik"] = HumanoidGroup.LeftLegIk,
+        ["left_leg_ik"] = HumanoidGroup.LeftLegIk,
+        ["leg_ik_l"] = HumanoidGroup.LeftLegIk,
+
+        // RightLegIk
+        ["右足ik"] = HumanoidGroup.RightLegIk,
+        ["right leg ik"] = HumanoidGroup.RightLegIk,
+        ["right_leg_ik"] = HumanoidGroup.RightLegIk,
+        ["leg_ik_r"] = HumanoidGroup.RightLegIk,
+    };
+
+    private static readonly HashSet<string> EnvAsciiKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "stage", "stages", "scene", "scenes", "room", "world", "env", "environment",
+        "background", "bg", "skydome", "sky", "map", "venue", "hall", "street",
+    };
+
+    private static readonly string[] EnvCjkKeywords =
+    [
+        "舞台", "场景", "背景", "部屋", "ステージ",
+    ];
+
+    private static readonly HashSet<string> PropAsciiKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "prop", "props", "item", "items", "weapon", "weapons", "tool", "object",
+        "acc", "accessory", "accessories", "furniture",
+    };
+
+    private static readonly string[] PropCjkKeywords =
+    [
+        "小道具", "道具", "武器", "物件", "アクセサリ",
+    ];
+
+    private static readonly HashSet<string> CharAsciiKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "char", "chars", "character", "characters", "actor", "actors",
+        "avatar", "avatars", "girl", "boy", "hero",
+    };
+
+    private static readonly string[] CharCjkKeywords =
+    [
+        "角色", "人物", "キャラ",
+    ];
+
+    private static readonly HashSet<string> HostBodyAsciiTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "hand", "wrist", "arm", "elbow", "shoulder", "finger", "thumb", "grip",
+        "palm", "head", "neck", "chest", "spine", "torso", "waist", "hips", "pelvis", "body",
+    };
+
+    private static readonly string[] HostBodyCjkSubstrings =
+    [
+        "手", "腕", "肩", "ひじ", "肘", "指", "頭", "头", "首",
+        "上半身", "下半身", "胸", "腰", "右ダミー", "左ダミー",
+    ];
+
+    private static readonly char[] PathSeparators = ['/', '\\'];
+
+    private static readonly char[] TokenDelimiters =
+    [
+        '/', '\\', '.', '_', '-', ' ', '\t', '\r', '\n', '\u3000',
+        '(', ')', '[', ']', '{', '}', '【', '】', '（', '）',
+    ];
+
+    public static bool VmdHeaderFits20Bytes(string name, int codePage)
+    {
+        if (name is null || name.Contains('\0') || codePage is not (932 or 936))
+            return false;
+        try
+        {
+            Encoding encoding = LegacyAnsiEncoding.Create(codePage);
+            if (encoding.GetByteCount(name) > 20)
+                return false;
+            Span<byte> buffer = stackalloc byte[20];
+            _ = encoding.GetBytes(name.AsSpan(), buffer);
+            return true;
+        }
+        catch (EncoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    public static int CountOrdinaryAccessories(PmmDocument doc)
+    {
+        ArgumentNullException.ThrowIfNull(doc);
+        int count = 0;
+        foreach (var accessory in doc.Accessories)
+        {
+            if (!IsMmeHelper(accessory))
+                count++;
+        }
+        return count;
+    }
+
+    public static bool HasBackgroundTransform(PmmDocument doc)
+    {
+        ArgumentNullException.ThrowIfNull(doc);
+        var s = doc.Settings;
+        return s.VideoOffsetX != 0
+            || s.VideoOffsetY != 0
+            || s.VideoScale is not (0 or 1)
+            || s.ImageOffsetX != 0
+            || s.ImageOffsetY != 0
+            || s.ImageScale is not (0 or 1);
+    }
+
+    public static int CountMediaReferences(PmmDocument doc)
+    {
+        ArgumentNullException.ThrowIfNull(doc);
+        int count = 0;
+        if (!string.IsNullOrWhiteSpace(doc.Settings.AudioPath.Value)) count++;
+        if (!string.IsNullOrWhiteSpace(doc.Settings.VideoPath.Value)) count++;
+        if (!string.IsNullOrWhiteSpace(doc.Settings.ImagePath.Value)) count++;
+        return count;
+    }
+
+    public static (ModelPurpose Purpose, PmaActorClassification Classification) ClassifyActor(
+        PmmDocument doc, PmmModel model, PmxModel? pmx, string? resolvedSourcePath, string status)
+    {
+        ArgumentNullException.ThrowIfNull(doc);
+        ArgumentNullException.ThrowIfNull(model);
+
+        string record = ExternalPmx.Record(model);
+        string headerName = pmx?.Name ?? model.Name.Value;
+        bool vmdHeaderFits = VmdHeaderFits20Bytes(headerName, doc.AnsiCodePage);
+
+        if (status != "present" || pmx is null)
+        {
+            var unavailablePurpose = new ModelPurpose(ModelRole.Unspecified);
+            SceneLightingEditor.ValidatePurpose("classify", unavailablePurpose.Role, unavailablePurpose.EnvironmentIndoor, unavailablePurpose.PhysicalStage);
+            var unavailableClassification = new PmaActorClassification(
+                Index: model.Index,
+                Record: record,
+                Status: status,
+                Role: ModelRole.Unspecified.ToString(),
+                EnvironmentIndoor: null,
+                PhysicalStage: false,
+                Confidence: "low",
+                Scores: new PmaRoleScores(0, 0, 0),
+                Signals: [new PmaClassifySignal("anatomy", "pmx-unavailable", "none", 0, "PMX model could not be loaded for classification")],
+                VmdHeaderFits20Bytes: vmdHeaderFits,
+                SelfShadowEnabled: model.SelfShadowEnabled,
+                Note: "PMX unavailable; provide --pmx or --pmx-map");
+            return (unavailablePurpose, unavailableClassification);
+        }
+
+        double charScore = 0;
+        double envScore = 0;
+        double propScore = 0;
+        var signals = new List<PmaClassifySignal>();
+
+        // ------------------------------------------------------------------
+        // Signal 1: PMX Anatomy, Skeleton, Morphs & Physics Topology
+        // ------------------------------------------------------------------
+        var skeleton = AnalyzeSkeleton(pmx.Bones);
+        bool skeletallyPlausibleHumanoid = skeleton.HasStrongHumanoidSkeleton
+            || skeleton.VerifiedChainLinks >= 2
+            || (skeleton.HasTorsoHead && pmx.Bones.Count >= 5);
+
+        if (skeleton.HasStrongHumanoidSkeleton)
+        {
+            double weight = skeleton.HasSymmetricArms && skeleton.HasSymmetricLegs && skeleton.HasLegIkOrAnkles ? 7.5 : 6.5;
+            charScore += weight;
+            signals.Add(new PmaClassifySignal(
+                "anatomy",
+                "humanoid-skeleton",
+                "character",
+                weight,
+                FormattableString.Invariant($"verified {skeleton.VerifiedChainLinks} humanoid bone chain links (depth {skeleton.MaxHierarchyDepth}, bones {pmx.Bones.Count})")));
+        }
+        else if (skeleton.VerifiedChainLinks >= 2 && (skeleton.HasTorsoHead || skeleton.HasSymmetricArms || skeleton.HasSymmetricLegs))
+        {
+            charScore += 3.5;
+            signals.Add(new PmaClassifySignal(
+                "anatomy",
+                "partial-humanoid-skeleton",
+                "character",
+                3.5,
+                FormattableString.Invariant($"verified {skeleton.VerifiedChainLinks} partial humanoid bone chain links (depth {skeleton.MaxHierarchyDepth}, bones {pmx.Bones.Count})")));
+        }
+
+        if (skeletallyPlausibleHumanoid)
+        {
+            int facialMorphCount = CountFacialVertexMorphs(pmx.Morphs);
+            if (facialMorphCount >= 4)
+            {
+                charScore += 2.0;
+                signals.Add(new PmaClassifySignal(
+                    "anatomy",
+                    "facial-morphs",
+                    "character",
+                    2.0,
+                    FormattableString.Invariant($"{facialMorphCount} facial vertex morphs on brow/eye/lip panels")));
+            }
+            else if (facialMorphCount >= 1)
+            {
+                charScore += 0.8;
+                signals.Add(new PmaClassifySignal(
+                    "anatomy",
+                    "facial-morphs",
+                    "character",
+                    0.8,
+                    FormattableString.Invariant($"{facialMorphCount} facial vertex morph(s) on brow/eye/lip panels")));
+            }
+        }
+
+        int dynamicBodies = 0;
+        int staticBodies = 0;
+        bool hasLargeStaticCollider = false;
+        foreach (var rb in pmx.RigidBodies)
+        {
+            if (rb.Operation is PmxRigidBodyOperation.Dynamic or PmxRigidBodyOperation.DynamicAndBoneMerge)
+            {
+                dynamicBodies++;
+            }
+            else if (rb.Operation == PmxRigidBodyOperation.Static)
+            {
+                staticBodies++;
+                if (IsFinite(rb.ShapeSize) && MathF.Max(rb.ShapeSize.X, MathF.Max(rb.ShapeSize.Y, rb.ShapeSize.Z)) >= 8f)
+                    hasLargeStaticCollider = true;
+            }
+        }
+        int joints = pmx.Joints.Count;
+        if (dynamicBodies >= 6 && joints >= 4 && (pmx.Bones.Count >= 15 || skeleton.HasStrongHumanoidSkeleton || skeleton.VerifiedChainLinks >= 2))
+        {
+            charScore += 1.5;
+            signals.Add(new PmaClassifySignal(
+                "anatomy",
+                "dynamic-physics",
+                "character",
+                1.5,
+                FormattableString.Invariant($"{dynamicBodies} dynamic rigid bodies and {joints} joints")));
+        }
+
+        // ------------------------------------------------------------------
+        // Signal 2: Rest-Pose 3D Geometry & AABB Structure
+        // ------------------------------------------------------------------
+        var geometry = ComputeGeometryBounds(pmx.Vertices);
+        if (geometry.HasFiniteVertices && !skeleton.HasStrongHumanoidSkeleton)
+        {
+            bool envGeometryMatched = false;
+            if (geometry.HorizontalSpan >= 60f || geometry.MaxExtent >= 70f)
+            {
+                envScore += 5.0;
+                envGeometryMatched = true;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "large-stage-aabb",
+                    "environment",
+                    5.0,
+                    FormattableString.Invariant($"rest-pose span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1}")));
+            }
+            else if (geometry.HorizontalSpan >= 35f || geometry.MaxExtent >= 40f || (geometry.HorizontalSpan >= 28f && geometry.EnclosesOrigin))
+            {
+                envScore += 4.0;
+                envGeometryMatched = true;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "large-stage-aabb",
+                    "environment",
+                    4.0,
+                    FormattableString.Invariant($"rest-pose span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1}")));
+            }
+            else if (geometry.HorizontalSpan >= 24f && geometry.EnclosesOrigin && pmx.Bones.Count <= 25)
+            {
+                envScore += 2.5;
+                envGeometryMatched = true;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "enclosing-stage-aabb",
+                    "environment",
+                    2.5,
+                    FormattableString.Invariant($"origin-enclosing rest-pose span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1}")));
+            }
+
+            if (envGeometryMatched)
+            {
+                if (pmx.Bones.Count <= 12)
+                {
+                    envScore += 1.0;
+                    signals.Add(new PmaClassifySignal(
+                        "geometry",
+                        "minimal-stage-rig",
+                        "environment",
+                        1.0,
+                        FormattableString.Invariant($"stage geometry with minimal rig ({pmx.Bones.Count} bones)")));
+                }
+                if (staticBodies >= 1)
+                {
+                    envScore += 1.0;
+                    signals.Add(new PmaClassifySignal(
+                        "geometry",
+                        "static-collision-bodies",
+                        "environment",
+                        1.0,
+                        FormattableString.Invariant($"stage geometry with {staticBodies} static rigid body(ies)")));
+                }
+            }
+            else if (!skeletallyPlausibleHumanoid && geometry.MaxExtent > 0.001f && geometry.MaxExtent < 10.0f && pmx.Bones.Count <= 15)
+            {
+                propScore += 3.5;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "compact-prop-aabb",
+                    "prop",
+                    3.5,
+                    FormattableString.Invariant($"compact rest-pose extent {geometry.MaxExtent:F2} ({pmx.Bones.Count} bones)")));
+            }
+            else if (!skeletallyPlausibleHumanoid && geometry.MaxExtent >= 10.0f && geometry.MaxExtent < 35.0f && !geometry.EnclosesOrigin && pmx.Bones.Count <= 15)
+            {
+                propScore += 1.0;
+                envScore += 0.6;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "midsize-aabb",
+                    "prop",
+                    1.0,
+                    FormattableString.Invariant($"mid-size rest-pose extent {geometry.MaxExtent:F1}")));
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "midsize-aabb",
+                    "environment",
+                    0.6,
+                    FormattableString.Invariant($"mid-size rest-pose extent {geometry.MaxExtent:F1}")));
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Signal 3: PMM Scene Context & Kinematics
+        // ------------------------------------------------------------------
+        var opInfo = AnalyzeOutsideParentContext(doc, model, pmx);
+        if (opInfo.IsChild)
+        {
+            double weight = !skeleton.HasStrongHumanoidSkeleton ? 3.0 : 0.4;
+            propScore += weight;
+            signals.Add(new PmaClassifySignal(
+                "context",
+                "op-child-mount",
+                "prop",
+                weight,
+                "model is outside-parent mounted onto another actor"));
+        }
+        if (opInfo.IsHost)
+        {
+            double weight = opInfo.HostsOnRecognizedBodyBone ? 2.0 : 1.5;
+            charScore += weight;
+            signals.Add(new PmaClassifySignal(
+                "context",
+                "op-parent-host",
+                "character",
+                weight,
+                opInfo.HostsOnRecognizedBodyBone
+                    ? "actor hosts an outside-parent mounted model on a body/hand bone"
+                    : "actor hosts an outside-parent mounted model"));
+        }
+
+        int distinctAnimatedBones = CountAnimatedBoneTracks(model);
+        if (distinctAnimatedBones >= 4 && model.BoneKeyframes.Count >= 8)
+        {
+            charScore += 1.8;
+            signals.Add(new PmaClassifySignal(
+                "context",
+                "rich-bone-animation",
+                "character",
+                1.8,
+                FormattableString.Invariant($"{model.BoneKeyframes.Count} bone keyframes across {distinctAnimatedBones} tracks")));
+        }
+        if (skeletallyPlausibleHumanoid && model.MorphKeyframes.Count >= 4)
+        {
+            charScore += 1.2;
+            signals.Add(new PmaClassifySignal(
+                "context",
+                "morph-animation",
+                "character",
+                1.2,
+                FormattableString.Invariant($"{model.MorphKeyframes.Count} morph keyframes")));
+        }
+        if (!skeleton.HasStrongHumanoidSkeleton && model.BoneKeyframes.Count == 0 && model.MorphKeyframes.Count == 0
+            && geometry.HasFiniteVertices && (geometry.HorizontalSpan >= 35f || geometry.MaxExtent >= 40f))
+        {
+            envScore += 1.0;
+            signals.Add(new PmaClassifySignal(
+                "context",
+                "static-unanimated",
+                "environment",
+                1.0,
+                "unanimated large geometry"));
+        }
+
+        // ------------------------------------------------------------------
+        // Signal 4: Generic Directory & Path Token Heuristics (leak-free)
+        // ------------------------------------------------------------------
+        var (matchedEnvPath, matchedPropPath, matchedCharPath) = AnalyzePathTokens(model, resolvedSourcePath);
+        if (matchedEnvPath)
+        {
+            envScore += 1.0;
+            signals.Add(new PmaClassifySignal("path", "path-token:stage", "environment", 1.0, "matched generic environment path token"));
+        }
+        if (matchedPropPath)
+        {
+            propScore += 1.0;
+            signals.Add(new PmaClassifySignal("path", "path-token:prop", "prop", 1.0, "matched generic prop path token"));
+        }
+        if (matchedCharPath)
+        {
+            charScore += 1.0;
+            signals.Add(new PmaClassifySignal("path", "path-token:character", "character", 1.0, "matched generic character path token"));
+        }
+
+        // ------------------------------------------------------------------
+        // Final Decision & Confidence
+        // ------------------------------------------------------------------
+        double roundedChar = Math.Round(charScore, 2);
+        double roundedEnv = Math.Round(envScore, 2);
+        double roundedProp = Math.Round(propScore, 2);
+
+        (ModelRole topRole, double topScore, double secondScore) = SelectTopTwoRoles(roundedChar, roundedEnv, roundedProp);
+        double margin = Math.Round(topScore - secondScore, 2);
+
+        ModelRole finalRole;
+        string confidence;
+        string? note = null;
+
+        if (topScore < 2.2 || margin < 0.8)
+        {
+            finalRole = ModelRole.Unspecified;
+            confidence = "low";
+            note = "ambiguous signals; review or override with --role";
+        }
+        else
+        {
+            finalRole = topRole;
+            if (topScore >= 4.5 && margin >= 2.0)
+            {
+                confidence = "high";
+            }
+            else if (topScore >= 2.8 && margin >= 1.2)
+            {
+                confidence = "medium";
+            }
+            else
+            {
+                confidence = "low";
+                note = "low confidence; review or override with --role";
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Environment Sub-Hints (mutually exclusive PhysicalStage vs Indoor/Outdoor)
+        // ------------------------------------------------------------------
+        bool physicalStage = false;
+        bool? environmentIndoor = null;
+
+        if (finalRole == ModelRole.Environment)
+        {
+            if (staticBodies >= 3 || (staticBodies >= 1 && hasLargeStaticCollider))
+            {
+                physicalStage = true;
+                environmentIndoor = null;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "physical-stage-colliders",
+                    "physical-stage",
+                    0,
+                    FormattableString.Invariant($"{staticBodies} static collision body(ies) on stage")));
+            }
+            else if (geometry.HasFiniteVertices)
+            {
+                environmentIndoor = ClassifyEnvironmentIndoor(pmx, geometry, signals);
+            }
+        }
+
+        SceneLightingEditor.ValidatePurpose("classify", finalRole, environmentIndoor, physicalStage);
+
+        var purpose = new ModelPurpose(finalRole, environmentIndoor, physicalStage);
+        var classification = new PmaActorClassification(
+            Index: model.Index,
+            Record: record,
+            Status: status,
+            Role: finalRole.ToString(),
+            EnvironmentIndoor: environmentIndoor,
+            PhysicalStage: physicalStage,
+            Confidence: confidence,
+            Scores: new PmaRoleScores(roundedChar, roundedEnv, roundedProp),
+            Signals: signals.ToArray(),
+            VmdHeaderFits20Bytes: vmdHeaderFits,
+            SelfShadowEnabled: model.SelfShadowEnabled,
+            Note: note);
+
+        return (purpose, classification);
+    }
+
+    public static PmaClassifyResult Classify(
+        string inputKind, PmmDocument doc, string templateFolder, string? revision,
+        IReadOnlyDictionary<byte, (string Status, PmxModel? Model, string? Path)> models,
+        IReadOnlySet<byte>? externalActors = null)
+    {
+        ArgumentNullException.ThrowIfNull(inputKind);
+        ArgumentNullException.ThrowIfNull(doc);
+        ArgumentNullException.ThrowIfNull(models);
+
+        int ordinaryAccessoryCount = CountOrdinaryAccessories(doc);
+        bool hasBackgroundTransform = HasBackgroundTransform(doc);
+        int mediaCount = CountMediaReferences(doc);
+
+        var issues = new List<string>();
+        if (doc.Version != 2)
+            issues.Add("PMM version 0002 is required");
+        if (doc.Models.Count == 0)
+            issues.Add("PMM contains no models");
+        if (ordinaryAccessoryCount > 0)
+            issues.Add(FormattableString.Invariant($"PMM contains {ordinaryAccessoryCount} unsupported ordinary .x accessory(ies)"));
+        if (hasBackgroundTransform)
+            issues.Add("PMM contains unsupported background video or image transform");
+        if (doc.CurrentFrame < 0)
+            issues.Add("PMM current frame must be non-negative");
+        if (doc.OutputWidth <= 0 || doc.OutputHeight <= 0)
+            issues.Add("PMM output dimensions must be positive");
+        if (!IsSupportedFrameRate(doc.Settings.PreferredFps))
+            issues.Add("PMM output frame rate is out of supported rational range");
+
+        try
+        {
+            _ = new PmmSceneTracks(doc).SavedCamera.CreateCamera().ViewProjection(1, 1);
+        }
+        catch
+        {
+            issues.Add("PMM camera configuration is invalid");
+        }
+
+        var actors = new List<PmaActorClassification>(doc.Models.Count);
+        foreach (var m in doc.Models)
+        {
+            (string status, PmxModel? pmx, string? resolvedPath) = models.TryGetValue(m.Index, out var entry)
+                ? entry
+                : ("missing", null, null);
+
+            var (_, classification) = ClassifyActor(doc, m, pmx, resolvedPath, status);
+            actors.Add(classification);
+
+            if (status != "present" || pmx is null)
+            {
+                issues.Add(FormattableString.Invariant($"actor {m.Index} PMX is {(status != "present" ? status : "unavailable")}"));
+            }
+            else
+            {
+                if (pmx.Vertices.Count == 0 || pmx.Faces.Count == 0 || pmx.Materials.Count == 0)
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} PMX has no renderable geometry"));
+                if (HasBlankBoneName(pmx))
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} PMX contains invalid blank bone name"));
+                if (HasDuplicateBoneNames(pmx))
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} PMX contains duplicate bone names"));
+                if (HasInvalidOrCyclicBoneHierarchy(pmx))
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} PMX has invalid or cyclic bone hierarchy"));
+                if (HasInvalidBoneAppend(pmx))
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} PMX has invalid bone append reference or weight"));
+                if (HasAmbiguousOrDuplicateMorphBinding(m, pmx))
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} PMX contains duplicate morph names"));
+                if (HasInvalidIkSwitchBoneName(m, pmx, doc.AnsiCodePage))
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} IK bone name exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}"));
+                if (externalActors is not null && externalActors.Contains(m.Index) && resolvedPath is not null
+                    && HasUnsafeExternalTextureReference(pmx, resolvedPath))
+                {
+                    issues.Add(FormattableString.Invariant($"actor {m.Index} external PMX references unsafe non-texture file"));
+                }
+            }
+
+            if (!classification.VmdHeaderFits20Bytes)
+                issues.Add(FormattableString.Invariant($"actor {m.Index} model name exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}; pass --model-header {m.Index}=<shortName>"));
+        }
+
+        CheckMediaReference(templateFolder, doc.Settings.AudioPath.Value, SceneMediaKind.Audio, "audio", issues);
+        CheckMediaReference(templateFolder, doc.Settings.VideoPath.Value, SceneMediaKind.Video, "video", issues);
+        CheckMediaReference(templateFolder, doc.Settings.ImagePath.Value, SceneMediaKind.BackgroundImage, "image", issues);
+
+        return new PmaClassifyResult(
+            InputKind: inputKind,
+            CodePage: doc.AnsiCodePage,
+            Revision: revision,
+            CanExport: issues.Count == 0,
+            OrdinaryAccessoryCount: ordinaryAccessoryCount,
+            HasBackgroundTransform: hasBackgroundTransform,
+            MediaCount: mediaCount,
+            Issues: issues.ToArray(),
+            Actors: actors.ToArray());
+    }
+
+    public static object ProjectSummary(PmaClassifyResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return new
+        {
+            inputKind = result.InputKind,
+            codePage = result.CodePage,
+            actorCount = result.Actors.Length,
+            canExport = result.CanExport,
+            ordinaryAccessoryCount = result.OrdinaryAccessoryCount,
+            hasBackgroundTransform = result.HasBackgroundTransform,
+            mediaCount = result.MediaCount,
+            issueCount = result.Issues.Length,
+            roles = result.Actors.Select(a => new
+            {
+                index = a.Index,
+                record = a.Record,
+                status = a.Status,
+                role = a.Role,
+                environmentIndoor = a.EnvironmentIndoor,
+                physicalStage = a.PhysicalStage,
+                confidence = a.Confidence,
+                vmdHeaderFits20Bytes = a.VmdHeaderFits20Bytes,
+            }).ToArray(),
+        };
+    }
+
+    // ----------------------------------------------------------------------
+    // Preflight Helpers
+    // ----------------------------------------------------------------------
+
+    private static bool IsMmeHelper(PmmAccessory accessory)
+    {
+        string reference = accessory.Path.Value.Replace('\\', '/').TrimEnd('/');
+        foreach (string pair in MmeHelperSuffixes)
+        {
+            if (reference.Equals(pair, StringComparison.OrdinalIgnoreCase)
+                || reference.EndsWith("/" + pair, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasBlankBoneName(PmxModel pmx)
+    {
+        foreach (var bone in pmx.Bones)
+        {
+            if (string.IsNullOrWhiteSpace(bone.Name))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasDuplicateBoneNames(PmxModel pmx)
+    {
+        var seen = new HashSet<string>(pmx.Bones.Count, StringComparer.Ordinal);
+        foreach (var bone in pmx.Bones)
+        {
+            if (!seen.Add(bone.Name))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasInvalidOrCyclicBoneHierarchy(PmxModel pmx)
+    {
+        var bones = pmx.Bones;
+        int count = bones.Count;
+        if (count == 0)
+            return false;
+
+        // 0 = unvisited, 1 = visiting in current chain, 2 = verified acyclic
+        byte[] state = new byte[count];
+        var path = new List<int>();
+        for (int i = 0; i < count; i++)
+        {
+            if (state[i] == 2)
+                continue;
+
+            path.Clear();
+            int cur = i;
+            while (true)
+            {
+                if (state[cur] == 2)
+                    break;
+                if (state[cur] == 1)
+                    return true;
+
+                state[cur] = 1;
+                path.Add(cur);
+
+                int parent = bones[cur].ParentIndex;
+                if (parent == -1)
+                    break;
+                if (parent < -1 || parent >= count || parent == cur)
+                    return true;
+
+                cur = parent;
+            }
+
+            foreach (int node in path)
+                state[node] = 2;
+        }
+
+        return false;
+    }
+
+    private static bool HasInvalidBoneAppend(PmxModel pmx)
+    {
+        var bones = pmx.Bones;
+        int count = bones.Count;
+        if (count == 0)
+            return false;
+
+        const PmxBoneFlags appendMask = PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate;
+        for (int i = 0; i < count; i++)
+        {
+            var b = bones[i];
+            if ((b.Flags & appendMask) == 0)
+                continue;
+            if (b.AppendBoneIndex < 0 || b.AppendBoneIndex >= count || b.AppendBoneIndex == i
+                || !float.IsFinite(b.AppendWeight) || MathF.Abs(b.AppendWeight) > 1000f)
+            {
+                return true;
+            }
+        }
+
+        // Mirror CharacterRig.ValidateAppendCycles (0 = unvisited, 1 = visiting, 2 = verified acyclic).
+        byte[] state = new byte[count];
+        for (int i = 0; i < count; i++)
+        {
+            int cur = i;
+            while (cur >= 0 && state[cur] == 0)
+            {
+                state[cur] = 1;
+                var b = bones[cur];
+                cur = (b.Flags & appendMask) != 0 ? b.AppendBoneIndex : -1;
+            }
+            if (cur >= 0 && state[cur] == 1)
+                return true;
+            cur = i;
+            while (cur >= 0 && state[cur] == 1)
+            {
+                state[cur] = 2;
+                var b = bones[cur];
+                cur = (b.Flags & appendMask) != 0 ? b.AppendBoneIndex : -1;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasAmbiguousOrDuplicateMorphBinding(PmmModel model, PmxModel pmx)
+    {
+        if (model.MorphNames.Count == 0)
+            return false;
+        try
+        {
+            _ = PmmNameResolver.ResolveTable(model.MorphNames, pmx.Morphs.Select(f => f.Name), "morph");
+            return false;
+        }
+        catch (InvalidDataException)
+        {
+            return true;
+        }
+    }
+
+    private static bool HasInvalidIkSwitchBoneName(PmmModel model, PmxModel pmx, int codePage)
+    {
+        if (model.ConstraintBoneIndices.Count == 0)
+            return false;
+
+        var boneCounts = new Dictionary<string, int>(pmx.Bones.Count, StringComparer.Ordinal);
+        foreach (var bone in pmx.Bones)
+        {
+            boneCounts.TryGetValue(bone.Name, out int c);
+            boneCounts[bone.Name] = c + 1;
+        }
+
+        foreach (int idx in model.ConstraintBoneIndices)
+        {
+            if ((uint)idx >= (uint)model.BoneNames.Count)
+                continue;
+
+            var pmmBone = model.BoneNames[idx];
+            var candidates = PmmNameResolver.DecodeCandidates(pmmBone);
+            string? uniqueMatch = null;
+            bool multiple = false;
+            foreach (var cand in candidates)
+            {
+                if (!boneCounts.ContainsKey(cand.Value))
+                    continue;
+                if (uniqueMatch is null)
+                {
+                    uniqueMatch = cand.Value;
+                }
+                else if (!string.Equals(uniqueMatch, cand.Value, StringComparison.Ordinal))
+                {
+                    multiple = true;
+                    break;
+                }
+            }
+
+            if (multiple || uniqueMatch is null || boneCounts[uniqueMatch] != 1)
+                continue;
+
+            if (HasPreservableOriginalName20(pmmBone, uniqueMatch))
+                continue;
+
+            if (!VmdHeaderFits20Bytes(uniqueMatch, codePage))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasPreservableOriginalName20(PmmString source, string boundName)
+    {
+        if (source.RawBytes.Count == 0)
+            return false;
+        int len = 0;
+        while (len < source.RawBytes.Count && source.RawBytes[len] != 0)
+            len++;
+        if (len == 0 || len > 20)
+            return false;
+        byte[] bytes = new byte[len];
+        for (int i = 0; i < len; i++)
+            bytes[i] = source.RawBytes[i];
+        foreach (int page in new[] { 932, 936 })
+        {
+            try
+            {
+                if (LegacyAnsiEncoding.Create(page).GetString(bytes) == boundName)
+                    return true;
+            }
+            catch (DecoderFallbackException) { }
+        }
+        return false;
+    }
+
+    private static bool HasUnsafeExternalTextureReference(PmxModel pmx, string resolvedPath)
+    {
+        string? modelDir;
+        try
+        {
+            modelDir = Path.GetDirectoryName(Path.GetFullPath(resolvedPath));
+        }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(modelDir))
+            return false;
+
+        foreach (string token in PmxOriginalStyleAdapter.RequestedTextures(pmx))
+        {
+            if (ModelTexturePath.Resolve(modelDir, token) is null)
+                continue;
+            try
+            {
+                _ = ExternalPmx.Texture(modelDir, token);
+            }
+            catch (InvalidDataException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSupportedFrameRate(float fps)
+    {
+        if (!float.IsFinite(fps) || fps <= 0f || fps > int.MaxValue)
+            return false;
+        try
+        {
+            decimal rate = (decimal)fps;
+            if (rate <= 0m)
+                return false;
+            int denominator = 1;
+            while (rate != decimal.Truncate(rate) && denominator <= 100_000_000)
+            {
+                rate *= 10;
+                denominator *= 10;
+            }
+            return rate <= int.MaxValue && rate == decimal.Truncate(rate);
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+    }
+
+    private static void CheckMediaReference(string templateFolder, string rawPath, SceneMediaKind kind, string label, List<string> issues)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return;
+
+        string? resolved = string.IsNullOrWhiteSpace(templateFolder)
+            ? null
+            : ModelTexturePath.Resolve(templateFolder, rawPath);
+
+        if (resolved is null
+            || AssetPathSafety.CheckReparsePoints(resolved).Status != ReparsePointCheckStatus.Safe
+            || !File.Exists(resolved))
+        {
+            issues.Add($"referenced {label} media is missing or outside project");
+            return;
+        }
+
+        try
+        {
+            var asset = PmmMediaImport.LoadIfSupported(kind, resolved, CancellationToken.None);
+            if (asset is null)
+            {
+                issues.Add(kind == SceneMediaKind.Audio
+                    ? "referenced audio media is unsupported or invalid PCM WAV"
+                    : $"referenced {label} media is unsupported or invalid");
+                return;
+            }
+
+            if (kind == SceneMediaKind.Audio)
+                _ = PcmWaveInfo.Read(asset);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            issues.Add(kind == SceneMediaKind.Audio
+                ? "referenced audio media is unsupported or invalid PCM WAV"
+                : $"referenced {label} media is unsupported or invalid");
+        }
+    }
+
+    // ----------------------------------------------------------------------
+    // Signal 1 Helpers: Skeleton, Facial Morphs
+    // ----------------------------------------------------------------------
+
+    private readonly record struct SkeletonAnalysis(
+        int VerifiedChainLinks,
+        bool HasTorsoHead,
+        bool HasSymmetricArms,
+        bool HasSymmetricLegs,
+        bool HasLegIkOrAnkles,
+        int MaxHierarchyDepth,
+        bool HasStrongHumanoidSkeleton);
+
+    private static SkeletonAnalysis AnalyzeSkeleton(IReadOnlyList<PmxBone> bones)
+    {
+        if (bones.Count == 0)
+            return default;
+
+        var groups = new List<int>[HumanoidGroupCount];
+        for (int g = 0; g < HumanoidGroupCount; g++)
+            groups[g] = [];
+
+        for (int i = 0; i < bones.Count; i++)
+        {
+            var bone = bones[i];
+            string n1 = NormalizeBoneName(bone.Name);
+            string n2 = NormalizeBoneName(bone.EnglishName);
+
+            bool matched = false;
+            if (n1.Length > 0 && BoneGroupLookup.TryGetValue(n1, out var g1))
+            {
+                groups[(int)g1].Add(i);
+                matched = true;
+            }
+            if (n2.Length > 0 && BoneGroupLookup.TryGetValue(n2, out var g2))
+            {
+                if (!groups[(int)g2].Contains(i))
+                    groups[(int)g2].Add(i);
+                matched = true;
+            }
+
+            if (!matched && (bone.Flags & PmxBoneFlags.Ik) != 0)
+            {
+                if (IsLeftLegIkName(n1) || IsLeftLegIkName(n2))
+                    groups[(int)HumanoidGroup.LeftLegIk].Add(i);
+                else if (IsRightLegIkName(n1) || IsRightLegIkName(n2))
+                    groups[(int)HumanoidGroup.RightLegIk].Add(i);
+            }
+        }
+
+        // Also detect leg IK bones topologically via IK target/link indices.
+        var leftLegSet = new HashSet<int>(groups[(int)HumanoidGroup.LeftLeg]);
+        leftLegSet.UnionWith(groups[(int)HumanoidGroup.LeftKnee]);
+        leftLegSet.UnionWith(groups[(int)HumanoidGroup.LeftAnkle]);
+
+        var rightLegSet = new HashSet<int>(groups[(int)HumanoidGroup.RightLeg]);
+        rightLegSet.UnionWith(groups[(int)HumanoidGroup.RightKnee]);
+        rightLegSet.UnionWith(groups[(int)HumanoidGroup.RightAnkle]);
+
+        for (int i = 0; i < bones.Count; i++)
+        {
+            var bone = bones[i];
+            if ((bone.Flags & PmxBoneFlags.Ik) == 0)
+                continue;
+            if (ReferencesAnyBone(bone, leftLegSet) && !groups[(int)HumanoidGroup.LeftLegIk].Contains(i))
+                groups[(int)HumanoidGroup.LeftLegIk].Add(i);
+            if (ReferencesAnyBone(bone, rightLegSet) && !groups[(int)HumanoidGroup.RightLegIk].Contains(i))
+                groups[(int)HumanoidGroup.RightLegIk].Add(i);
+        }
+
+        bool HasAncestor(int childIdx, int ancestorIdx)
+        {
+            if (childIdx == ancestorIdx || childIdx < 0 || childIdx >= bones.Count || ancestorIdx < 0 || ancestorIdx >= bones.Count)
+                return false;
+            int current = bones[childIdx].ParentIndex;
+            int steps = 0;
+            while (current >= 0 && current < bones.Count && steps < bones.Count)
+            {
+                if (current == ancestorIdx)
+                    return true;
+                current = bones[current].ParentIndex;
+                steps++;
+            }
+            return false;
+        }
+
+        bool AnyDescendsFrom(HumanoidGroup childGroup, HumanoidGroup ancestorGroup)
+        {
+            var children = groups[(int)childGroup];
+            var ancestors = groups[(int)ancestorGroup];
+            if (children.Count == 0 || ancestors.Count == 0)
+                return false;
+            foreach (int c in children)
+            {
+                foreach (int a in ancestors)
+                {
+                    if (HasAncestor(c, a))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        bool headLink = AnyDescendsFrom(HumanoidGroup.Head, HumanoidGroup.Neck)
+            || AnyDescendsFrom(HumanoidGroup.Head, HumanoidGroup.UpperBody)
+            || AnyDescendsFrom(HumanoidGroup.Head, HumanoidGroup.Center);
+        bool neckLink = AnyDescendsFrom(HumanoidGroup.Neck, HumanoidGroup.UpperBody);
+        bool upperBodyLink = AnyDescendsFrom(HumanoidGroup.UpperBody, HumanoidGroup.Center)
+            || AnyDescendsFrom(HumanoidGroup.UpperBody, HumanoidGroup.LowerBody);
+
+        bool leftElbowLink = AnyDescendsFrom(HumanoidGroup.LeftElbow, HumanoidGroup.LeftArm);
+        bool leftWristLink = AnyDescendsFrom(HumanoidGroup.LeftWrist, HumanoidGroup.LeftElbow)
+            || AnyDescendsFrom(HumanoidGroup.LeftWrist, HumanoidGroup.LeftArm);
+        bool rightElbowLink = AnyDescendsFrom(HumanoidGroup.RightElbow, HumanoidGroup.RightArm);
+        bool rightWristLink = AnyDescendsFrom(HumanoidGroup.RightWrist, HumanoidGroup.RightElbow)
+            || AnyDescendsFrom(HumanoidGroup.RightWrist, HumanoidGroup.RightArm);
+
+        bool leftKneeLink = AnyDescendsFrom(HumanoidGroup.LeftKnee, HumanoidGroup.LeftLeg);
+        bool leftAnkleLink = AnyDescendsFrom(HumanoidGroup.LeftAnkle, HumanoidGroup.LeftKnee)
+            || AnyDescendsFrom(HumanoidGroup.LeftAnkle, HumanoidGroup.LeftLeg);
+        bool rightKneeLink = AnyDescendsFrom(HumanoidGroup.RightKnee, HumanoidGroup.RightLeg);
+        bool rightAnkleLink = AnyDescendsFrom(HumanoidGroup.RightAnkle, HumanoidGroup.RightKnee)
+            || AnyDescendsFrom(HumanoidGroup.RightAnkle, HumanoidGroup.RightLeg);
+
+        int verifiedChainLinks = 0;
+        if (headLink) verifiedChainLinks++;
+        if (neckLink) verifiedChainLinks++;
+        if (upperBodyLink) verifiedChainLinks++;
+        if (leftElbowLink) verifiedChainLinks++;
+        if (leftWristLink) verifiedChainLinks++;
+        if (rightElbowLink) verifiedChainLinks++;
+        if (rightWristLink) verifiedChainLinks++;
+        if (leftKneeLink) verifiedChainLinks++;
+        if (leftAnkleLink) verifiedChainLinks++;
+        if (rightKneeLink) verifiedChainLinks++;
+        if (rightAnkleLink) verifiedChainLinks++;
+
+        bool hasTorsoHead = headLink && (neckLink || upperBodyLink
+            || AnyDescendsFrom(HumanoidGroup.Head, HumanoidGroup.UpperBody)
+            || AnyDescendsFrom(HumanoidGroup.Head, HumanoidGroup.Neck));
+        bool hasSymmetricArms = (leftElbowLink || leftWristLink) && (rightElbowLink || rightWristLink);
+        bool hasSymmetricLegs = (leftKneeLink || leftAnkleLink) && (rightKneeLink || rightAnkleLink);
+        bool hasLegIkOrAnkles = (groups[(int)HumanoidGroup.LeftLegIk].Count > 0 && groups[(int)HumanoidGroup.RightLegIk].Count > 0)
+            || (leftAnkleLink && rightAnkleLink);
+
+        int maxHierarchyDepth = ComputeMaxHierarchyDepth(bones);
+        bool hasStrongHumanoidSkeleton = hasTorsoHead && (hasSymmetricArms || hasSymmetricLegs) && verifiedChainLinks >= 3;
+
+        return new SkeletonAnalysis(
+            VerifiedChainLinks: verifiedChainLinks,
+            HasTorsoHead: hasTorsoHead,
+            HasSymmetricArms: hasSymmetricArms,
+            HasSymmetricLegs: hasSymmetricLegs,
+            HasLegIkOrAnkles: hasLegIkOrAnkles,
+            MaxHierarchyDepth: maxHierarchyDepth,
+            HasStrongHumanoidSkeleton: hasStrongHumanoidSkeleton);
+    }
+
+    private static bool ReferencesAnyBone(PmxBone bone, HashSet<int> targets)
+    {
+        if (targets.Count == 0) return false;
+        if (targets.Contains(bone.IkTargetBoneIndex)) return true;
+        foreach (var link in bone.IkLinks)
+        {
+            if (targets.Contains(link.BoneIndex))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsLeftLegIkName(string normalized)
+    {
+        if (normalized.Length == 0) return false;
+        bool hasLeg = normalized.Contains("足", StringComparison.Ordinal)
+            || normalized.Contains("脚", StringComparison.Ordinal)
+            || normalized.Contains("leg", StringComparison.Ordinal)
+            || normalized.Contains("foot", StringComparison.Ordinal)
+            || normalized.Contains("ankle", StringComparison.Ordinal);
+        if (!hasLeg) return false;
+        return normalized.Contains("左", StringComparison.Ordinal)
+            || normalized.Contains("left", StringComparison.Ordinal)
+            || normalized.EndsWith("_l", StringComparison.Ordinal)
+            || normalized.StartsWith("l_", StringComparison.Ordinal);
+    }
+
+    private static bool IsRightLegIkName(string normalized)
+    {
+        if (normalized.Length == 0) return false;
+        bool hasLeg = normalized.Contains("足", StringComparison.Ordinal)
+            || normalized.Contains("脚", StringComparison.Ordinal)
+            || normalized.Contains("leg", StringComparison.Ordinal)
+            || normalized.Contains("foot", StringComparison.Ordinal)
+            || normalized.Contains("ankle", StringComparison.Ordinal);
+        if (!hasLeg) return false;
+        return normalized.Contains("右", StringComparison.Ordinal)
+            || normalized.Contains("right", StringComparison.Ordinal)
+            || normalized.EndsWith("_r", StringComparison.Ordinal)
+            || normalized.StartsWith("r_", StringComparison.Ordinal);
+    }
+
+    private static int ComputeMaxHierarchyDepth(IReadOnlyList<PmxBone> bones)
+    {
+        int count = bones.Count;
+        if (count == 0) return 0;
+
+        int[] depthCache = new int[count];
+        byte[] state = new byte[count]; // 0 = unvisited, 1 = visiting, 2 = done
+        var path = new List<int>();
+        int maxDepth = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            if (state[i] == 2) continue;
+            path.Clear();
+            int cur = i;
+            int baseDepth = -1;
+            while (cur >= 0 && cur < count)
+            {
+                if (state[cur] == 2) { baseDepth = depthCache[cur]; break; }
+                if (state[cur] == 1) { baseDepth = 0; break; } // cycle guard
+                state[cur] = 1;
+                path.Add(cur);
+                int parent = bones[cur].ParentIndex;
+                if (parent < 0 || parent >= count || parent == cur) { baseDepth = -1; break; }
+                cur = parent;
+            }
+            for (int k = path.Count - 1; k >= 0; k--)
+            {
+                baseDepth++;
+                int node = path[k];
+                depthCache[node] = baseDepth;
+                state[node] = 2;
+                if (baseDepth > maxDepth) maxDepth = baseDepth;
+            }
+        }
+
+        return maxDepth;
+    }
+
+    private static string NormalizeBoneName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        string normalized = raw.Normalize(NormalizationForm.FormKC);
+        var sb = new StringBuilder(normalized.Length);
+        bool prevSpace = false;
+        foreach (char ch in normalized)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (sb.Length > 0 && !prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                prevSpace = false;
+            }
+        }
+        if (sb.Length > 0 && sb[^1] == ' ')
+            sb.Length--;
+        return sb.ToString();
+    }
+
+    private static int CountFacialVertexMorphs(IReadOnlyList<PmxMorph> morphs)
+    {
+        int n = morphs.Count;
+        if (n == 0)
+            return 0;
+
+        // Exact O(V + E) iterative reverse-BFS reachability from all vertex-offset Position morphs.
+        // Handles arbitrary diamond DAGs, deep chains, and cycles in linear time without recursion.
+        bool[] isVertexBacked = new bool[n];
+        var queue = new Queue<int>();
+        bool hasGroupMorphs = false;
+
+        for (int i = 0; i < n; i++)
+        {
+            var morph = morphs[i];
+            if (morph.Type == PmxMorphType.Position && morph.PositionOffsets.Count > 0)
+            {
+                isVertexBacked[i] = true;
+                queue.Enqueue(i);
+            }
+            else if (morph.Type == PmxMorphType.Group && morph.GroupOffsets.Count > 0)
+            {
+                hasGroupMorphs = true;
+            }
+        }
+
+        if (queue.Count == 0)
+            return 0;
+
+        if (hasGroupMorphs)
+        {
+            var reverseEdges = new List<int>?[n];
+            for (int u = 0; u < n; u++)
+            {
+                var morph = morphs[u];
+                if (morph.Type != PmxMorphType.Group || morph.GroupOffsets.Count == 0)
+                    continue;
+                foreach (var offset in morph.GroupOffsets)
+                {
+                    int v = offset.MorphIndex;
+                    if ((uint)v < (uint)n)
+                    {
+                        var list = reverseEdges[v];
+                        if (list is null)
+                            reverseEdges[v] = list = [];
+                        list.Add(u);
+                    }
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                int target = queue.Dequeue();
+                if (reverseEdges[target] is not { } incoming)
+                    continue;
+                foreach (int parent in incoming)
+                {
+                    if (!isVertexBacked[parent])
+                    {
+                        isVertexBacked[parent] = true;
+                        queue.Enqueue(parent);
+                    }
+                }
+            }
+        }
+
+        int count = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (isVertexBacked[i] && morphs[i].ControlPanel is 1 or 2 or 3)
+                count++;
+        }
+        return count;
+    }
+
+    // ----------------------------------------------------------------------
+    // Signal 2 Helpers: Rest-Pose Geometry & Indoor/Outdoor Stage Heuristics
+    // ----------------------------------------------------------------------
+
+    private readonly record struct GeometryBounds(
+        bool HasFiniteVertices,
+        int FiniteVertexCount,
+        Vector3 Min,
+        Vector3 Max,
+        float Width,
+        float Height,
+        float Depth,
+        float HorizontalSpan,
+        float MaxExtent,
+        bool EnclosesOrigin);
+
+    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+
+    private static GeometryBounds ComputeGeometryBounds(IReadOnlyList<PmxVertex> vertices)
+    {
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        int count = 0;
+        foreach (var v in vertices)
+        {
+            var p = v.Position;
+            if (!IsFinite(p)) continue;
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+            count++;
+        }
+
+        if (count == 0)
+            return default;
+
+        double widthD = (double)max.X - min.X;
+        double heightD = (double)max.Y - min.Y;
+        double depthD = (double)max.Z - min.Z;
+        float width = (float)widthD;
+        float height = (float)heightD;
+        float depth = (float)depthD;
+        if (!float.IsFinite(width) || !float.IsFinite(height) || !float.IsFinite(depth))
+            return default;
+
+        float horizontalSpan = MathF.Max(width, depth);
+        float maxExtent = MathF.Max(horizontalSpan, height);
+        bool enclosesOrigin = min.X < -2f && max.X > 2f && min.Z < -2f && max.Z > 2f;
+
+        return new GeometryBounds(true, count, min, max, width, height, depth, horizontalSpan, maxExtent, enclosesOrigin);
+    }
+
+    private static bool? ClassifyEnvironmentIndoor(PmxModel pmx, GeometryBounds bounds, List<PmaClassifySignal> signals)
+    {
+        // 1. Huge spherical / hemispherical skydome shell check.
+        if (bounds.MaxExtent >= 250f && MathF.Min(bounds.Width, bounds.Depth) >= 0.70f * bounds.HorizontalSpan
+            && bounds.Height >= 0.35f * bounds.HorizontalSpan)
+        {
+            Vector3 center = new(
+                (float)((double)bounds.Min.X + 0.5 * bounds.Width),
+                (float)((double)bounds.Min.Y + 0.5 * bounds.Height),
+                (float)((double)bounds.Min.Z + 0.5 * bounds.Depth));
+            float sphereRadius = 0.5f * bounds.MaxExtent;
+            float sphereMinR = 0.75f * sphereRadius;
+            float sphereMaxR = 1.15f * sphereRadius;
+
+            bool checkHemisphere = bounds.Height <= 0.70f * bounds.HorizontalSpan;
+            Vector3 hemiCenter = new(center.X, bounds.Min.Y, center.Z);
+            float hemiRadius = 0.5f * bounds.HorizontalSpan;
+            float hemiMinR = 0.75f * hemiRadius;
+            float hemiMaxR = 1.15f * hemiRadius;
+
+            int sphereShellCount = 0;
+            int hemiShellCount = 0;
+            foreach (var v in pmx.Vertices)
+            {
+                var p = v.Position;
+                if (!IsFinite(p)) continue;
+
+                float dSphere = Vector3.Distance(p, center);
+                if (float.IsFinite(dSphere) && dSphere >= sphereMinR && dSphere <= sphereMaxR)
+                    sphereShellCount++;
+
+                if (checkHemisphere)
+                {
+                    float dHemi = Vector3.Distance(p, hemiCenter);
+                    if (float.IsFinite(dHemi) && dHemi >= hemiMinR && dHemi <= hemiMaxR)
+                        hemiShellCount++;
+                }
+            }
+
+            double threshold = 0.70 * bounds.FiniteVertexCount;
+            if (sphereShellCount >= threshold || (checkHemisphere && hemiShellCount >= threshold))
+            {
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "outdoor-skydome",
+                    "environment-outdoor",
+                    0,
+                    FormattableString.Invariant($"large spherical skydome shell (extent {bounds.MaxExtent:F1})")));
+                return false;
+            }
+        }
+
+        // 2. Open flat ground check.
+        if (bounds.Height < 5f && bounds.HorizontalSpan >= 40f)
+        {
+            signals.Add(new PmaClassifySignal(
+                "geometry",
+                "outdoor-open-ground",
+                "environment-outdoor",
+                0,
+                FormattableString.Invariant($"open flat stage geometry (height {bounds.Height:F1}, span {bounds.HorizontalSpan:F1})")));
+            return false;
+        }
+
+        // 3. Conservative indoor overhead ceiling + perimeter walls enclosure check.
+        if (bounds.Height >= 18f && bounds.MaxExtent < 250f && bounds.EnclosesOrigin
+            && bounds.Width > 1e-3f && bounds.Depth > 1e-3f && pmx.Faces.Count > 0)
+        {
+            float midX = 0.5f * (bounds.Min.X + bounds.Max.X);
+            float midZ = 0.5f * (bounds.Min.Z + bounds.Max.Z);
+            float playHalfW = 0.30f * bounds.Width;
+            float playHalfD = 0.30f * bounds.Depth;
+            float playMinX = midX - playHalfW;
+            float playMaxX = midX + playHalfW;
+            float playMinZ = midZ - playHalfD;
+            float playMaxZ = midZ + playHalfD;
+            float cellW = (playMaxX - playMinX) * 0.25f;
+            float cellD = (playMaxZ - playMinZ) * 0.25f;
+            float ceilingY = bounds.Min.Y + MathF.Max(15f, 0.60f * bounds.Height);
+            float wallVertMinY = bounds.Min.Y + 0.15f * bounds.Height;
+            float wallVertMaxY = bounds.Max.Y - 0.10f * bounds.Height;
+            float wallFaceMinY = bounds.Min.Y + 0.10f * bounds.Height;
+
+            int coveredMask = 0; // 16 bits for 4x4 grid
+            int wallSidesMask = 0; // bit 0: -X, bit 1: +X, bit 2: -Z, bit 3: +Z
+
+            // Check mid-height perimeter wall vertices.
+            foreach (var v in pmx.Vertices)
+            {
+                var p = v.Position;
+                if (!IsFinite(p)) continue;
+                if (p.Y >= wallVertMinY && p.Y <= wallVertMaxY)
+                {
+                    if (p.X <= playMinX) wallSidesMask |= 1;
+                    if (p.X >= playMaxX) wallSidesMask |= 2;
+                    if (p.Z <= playMinZ) wallSidesMask |= 4;
+                    if (p.Z >= playMaxZ) wallSidesMask |= 8;
+                    if (wallSidesMask == 0xF) break;
+                }
+            }
+
+            var vertices = pmx.Vertices;
+            int vertexCount = vertices.Count;
+            foreach (var face in pmx.Faces)
+            {
+                if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
+                    continue;
+                Vector3 a = vertices[face.A].Position;
+                Vector3 b = vertices[face.B].Position;
+                Vector3 c = vertices[face.C].Position;
+                if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c))
+                    continue;
+
+                Vector3 cross = Vector3.Cross(b - a, c - a);
+                float lenSq = cross.LengthSquared();
+                if (!float.IsFinite(lenSq) || lenSq <= 1e-10f)
+                    continue;
+                float ny = cross.Y / MathF.Sqrt(lenSq);
+
+                float cx = (a.X + b.X + c.X) * (1f / 3f);
+                float cy = (a.Y + b.Y + c.Y) * (1f / 3f);
+                float cz = (a.Z + b.Z + c.Z) * (1f / 3f);
+
+                // Vertical/sloped perimeter wall face evidence (supports simple 8-vertex rooms too).
+                if (wallSidesMask != 0xF && MathF.Abs(ny) < 0.5f && cy >= wallFaceMinY)
+                {
+                    if (cx <= playMinX) wallSidesMask |= 1;
+                    if (cx >= playMaxX) wallSidesMask |= 2;
+                    if (cz <= playMinZ) wallSidesMask |= 4;
+                    if (cz >= playMaxZ) wallSidesMask |= 8;
+                }
+
+                // Overhead downward-facing ceiling coverage over the 4x4 central play grid.
+                if (coveredMask != 0xFFFF && cy >= ceilingY && ny < -0.25f)
+                {
+                    float triMinX = MathF.Min(a.X, MathF.Min(b.X, c.X));
+                    float triMaxX = MathF.Max(a.X, MathF.Max(b.X, c.X));
+                    float triMinZ = MathF.Min(a.Z, MathF.Min(b.Z, c.Z));
+                    float triMaxZ = MathF.Max(a.Z, MathF.Max(b.Z, c.Z));
+                    if (triMaxX < playMinX || triMinX > playMaxX || triMaxZ < playMinZ || triMinZ > playMaxZ)
+                        continue;
+
+                    int gx0 = Math.Clamp((int)MathF.Floor((triMinX - playMinX) / cellW), 0, 3);
+                    int gx1 = Math.Clamp((int)MathF.Floor((triMaxX - playMinX) / cellW), 0, 3);
+                    int gz0 = Math.Clamp((int)MathF.Floor((triMinZ - playMinZ) / cellD), 0, 3);
+                    int gz1 = Math.Clamp((int)MathF.Floor((triMaxZ - playMinZ) / cellD), 0, 3);
+
+                    for (int gz = gz0; gz <= gz1; gz++)
+                    {
+                        float cellMinZ = playMinZ + gz * cellD;
+                        float cellMaxZ = cellMinZ + cellD;
+                        float cellCenterZ = cellMinZ + 0.5f * cellD;
+                        for (int gx = gx0; gx <= gx1; gx++)
+                        {
+                            int bit = 1 << (gz * 4 + gx);
+                            if ((coveredMask & bit) != 0)
+                                continue;
+                            float cellMinX = playMinX + gx * cellW;
+                            float cellMaxX = cellMinX + cellW;
+                            float cellCenterX = cellMinX + 0.5f * cellW;
+                            bool centroidInCell = cx >= cellMinX && cx <= cellMaxX && cz >= cellMinZ && cz <= cellMaxZ;
+                            if (centroidInCell || PointInTriangleXZ(cellCenterX, cellCenterZ, a, b, c))
+                                coveredMask |= bit;
+                        }
+                    }
+                }
+
+                if (coveredMask == 0xFFFF && wallSidesMask == 0xF)
+                    break;
+            }
+
+            int coveredCells = BitOperations.PopCount((uint)coveredMask);
+            int wallSides = BitOperations.PopCount((uint)wallSidesMask);
+            if (coveredCells >= 10 && wallSides >= 3)
+            {
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "indoor-enclosure",
+                    "environment-indoor",
+                    0,
+                    FormattableString.Invariant($"overhead downward ceiling ({coveredCells}/16 cells) with surrounding walls ({wallSides}/4 sides)")));
+                return true;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool PointInTriangleXZ(float px, float pz, Vector3 a, Vector3 b, Vector3 c)
+    {
+        float d1 = (px - b.X) * (a.Z - b.Z) - (a.X - b.X) * (pz - b.Z);
+        float d2 = (px - c.X) * (b.Z - c.Z) - (b.X - c.X) * (pz - c.Z);
+        float d3 = (px - a.X) * (c.Z - a.Z) - (c.X - a.X) * (pz - a.Z);
+        const float eps = 1e-4f;
+        bool hasNeg = d1 < -eps || d2 < -eps || d3 < -eps;
+        bool hasPos = d1 > eps || d2 > eps || d3 > eps;
+        return !(hasNeg && hasPos);
+    }
+
+    // ----------------------------------------------------------------------
+    // Signal 3 Helpers: Outside Parent Graph & Animation Activity
+    // ----------------------------------------------------------------------
+
+    private readonly record struct OutsideParentContext(bool IsChild, bool IsHost, bool HostsOnRecognizedBodyBone);
+
+    private static OutsideParentContext AnalyzeOutsideParentContext(PmmDocument doc, PmmModel target, PmxModel pmx)
+    {
+        var validModelIndices = new HashSet<int>(doc.Models.Count);
+        foreach (var m in doc.Models)
+            validModelIndices.Add(m.Index);
+
+        bool isChild = false;
+        bool isHost = false;
+        bool hostsOnBodyBone = false;
+
+        Dictionary<string, PmxBone>? pmxBonesByName = null;
+
+        void InspectParent(PmmModel childModel, PmmOutsideParent parent)
+        {
+            // Skip detached (-1), ground (-2), negative sentinels, self-mounts, and nonexistent model indices.
+            if (parent.ModelIndex < 0 || parent.ModelIndex == childModel.Index || !validModelIndices.Contains(parent.ModelIndex))
+                return;
+
+            if (childModel.Index == target.Index)
+                isChild = true;
+
+            if (parent.ModelIndex == target.Index)
+            {
+                isHost = true;
+                if (!hostsOnBodyBone && parent.BoneIndex >= 0 && parent.BoneIndex < target.BoneNames.Count)
+                {
+                    pmxBonesByName ??= BuildPmxBoneLookup(pmx);
+                    if (IsRecognizedHostBodyBone(target.BoneNames[parent.BoneIndex], pmxBonesByName))
+                        hostsOnBodyBone = true;
+                }
+            }
+        }
+
+        foreach (var other in doc.Models)
+        {
+            foreach (var state in other.OutsideParentStates)
+                InspectParent(other, state.Parent);
+            foreach (var op in other.InitialModelKeyframe.OutsideParents)
+                InspectParent(other, op);
+            foreach (var kf in other.ModelKeyframes)
+            {
+                foreach (var op in kf.OutsideParents)
+                    InspectParent(other, op);
+            }
+        }
+
+        return new OutsideParentContext(isChild, isHost, hostsOnBodyBone);
+    }
+
+    private static Dictionary<string, PmxBone> BuildPmxBoneLookup(PmxModel pmx)
+    {
+        var map = new Dictionary<string, PmxBone>(pmx.Bones.Count, StringComparer.Ordinal);
+        foreach (var bone in pmx.Bones)
+            map.TryAdd(bone.Name, bone);
+        return map;
+    }
+
+    private static bool IsRecognizedHostBodyBone(PmmString pmmBoneName, Dictionary<string, PmxBone> pmxBonesByName)
+    {
+        var candidates = PmmAssetPathResolver.DecodeCandidates(pmmBoneName);
+        foreach (string raw in candidates)
+        {
+            if (MatchesHostBodyBoneName(raw))
+                return true;
+            if (pmxBonesByName.TryGetValue(raw, out var pmxBone) && MatchesHostBodyBoneName(pmxBone.EnglishName))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool MatchesHostBodyBoneName(string? rawName)
+    {
+        string normalized = NormalizeBoneName(rawName);
+        if (normalized.Length == 0)
+            return false;
+
+        if (BoneGroupLookup.TryGetValue(normalized, out var group) && group is HumanoidGroup.Center
+            or HumanoidGroup.UpperBody or HumanoidGroup.LowerBody or HumanoidGroup.Neck or HumanoidGroup.Head
+            or HumanoidGroup.LeftArm or HumanoidGroup.RightArm or HumanoidGroup.LeftElbow or HumanoidGroup.RightElbow
+            or HumanoidGroup.LeftWrist or HumanoidGroup.RightWrist)
+        {
+            return true;
+        }
+
+        foreach (string cjk in HostBodyCjkSubstrings)
+        {
+            if (normalized.Contains(cjk, StringComparison.Ordinal))
+                return true;
+        }
+
+        foreach (string token in normalized.Split(TokenDelimiters, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (HostBodyAsciiTokens.Contains(token))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static int CountAnimatedBoneTracks(PmmModel model)
+    {
+        if (model.BoneKeyframes.Count == 0)
+            return 0;
+
+        var extraById = new Dictionary<int, PmmBoneKeyframe>(model.BoneKeyframes.Count);
+        foreach (var key in model.BoneKeyframes)
+        {
+            if (key.ObjectIndex > 0)
+                extraById.TryAdd(key.ObjectIndex, key);
+        }
+
+        var animatedTracks = new HashSet<int>();
+        var visited = new HashSet<int>();
+        for (int track = 0; track < model.InitialBoneKeyframes.Count; track++)
+        {
+            int nextId = model.InitialBoneKeyframes[track].NextIndex;
+            if (nextId == 0)
+                continue;
+            bool hasAdditional = false;
+            int steps = 0;
+            while (nextId != 0 && steps <= model.BoneKeyframes.Count)
+            {
+                if (!extraById.TryGetValue(nextId, out var nextKey))
+                    break;
+                if (!visited.Add(nextId))
+                    break;
+                hasAdditional = true;
+                nextId = nextKey.NextIndex;
+                steps++;
+            }
+            if (hasAdditional)
+                animatedTracks.Add(track);
+        }
+
+        if (animatedTracks.Count > 0)
+            return animatedTracks.Count;
+
+        var fallbackRoots = new HashSet<int>();
+        foreach (var key in model.BoneKeyframes)
+        {
+            if (key.PreviousIndex >= 0 && !extraById.ContainsKey(key.PreviousIndex))
+                fallbackRoots.Add(key.PreviousIndex);
+        }
+        return fallbackRoots.Count > 0 ? fallbackRoots.Count : 1;
+    }
+
+    // ----------------------------------------------------------------------
+    // Signal 4 Helpers: Leak-Free Generic Path Token Heuristics
+    // ----------------------------------------------------------------------
+
+    private static (bool Env, bool Prop, bool Character) AnalyzePathTokens(PmmModel model, string? resolvedSourcePath)
+    {
+        bool matchedEnv = false;
+        bool matchedProp = false;
+        bool matchedChar = false;
+
+        void ScanPath(string? rawPath, int maxSegments)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath))
+                return;
+
+            string[] rawSegments = rawPath.Split(PathSeparators, StringSplitOptions.RemoveEmptyEntries);
+            if (rawSegments.Length == 0)
+                return;
+
+            int start = Math.Max(0, rawSegments.Length - maxSegments);
+            for (int s = start; s < rawSegments.Length; s++)
+            {
+                string segment = rawSegments[s];
+                if (segment.Length == 2 && segment[1] == ':')
+                    continue;
+                if (s == rawSegments.Length - 1)
+                {
+                    int dot = segment.LastIndexOf('.');
+                    if (dot > 0)
+                        segment = segment[..dot];
+                }
+
+                string normalizedSegment = segment.Normalize(NormalizationForm.FormKC);
+                foreach (string rawToken in normalizedSegment.Split(TokenDelimiters, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string token = rawToken.ToLowerInvariant();
+                    if (!matchedEnv && MatchesCategory(token, EnvAsciiKeywords, EnvCjkKeywords))
+                        matchedEnv = true;
+                    if (!matchedProp && MatchesCategory(token, PropAsciiKeywords, PropCjkKeywords))
+                        matchedProp = true;
+                    if (!matchedChar && MatchesCategory(token, CharAsciiKeywords, CharCjkKeywords))
+                        matchedChar = true;
+                    if (matchedEnv && matchedProp && matchedChar)
+                        return;
+                }
+            }
+        }
+
+        foreach (string candidate in PmmAssetPathResolver.DecodeCandidates(model.Path))
+        {
+            ScanPath(candidate, maxSegments: 4);
+            if (matchedEnv && matchedProp && matchedChar)
+                break;
+        }
+
+        if (!(matchedEnv && matchedProp && matchedChar))
+            ScanPath(resolvedSourcePath, maxSegments: 3);
+
+        return (matchedEnv, matchedProp, matchedChar);
+    }
+
+    private static bool MatchesCategory(string token, HashSet<string> asciiKeywords, string[] cjkKeywords)
+    {
+        if (asciiKeywords.Contains(token))
+            return true;
+        foreach (string kw in cjkKeywords)
+        {
+            if (token.Contains(kw, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    // ----------------------------------------------------------------------
+    // Role Tie-Break Helper
+    // ----------------------------------------------------------------------
+
+    private static (ModelRole TopRole, double TopScore, double SecondScore) SelectTopTwoRoles(
+        double charScore, double envScore, double propScore)
+    {
+        // Deterministic priority order: Character > Environment > Prop.
+        (ModelRole Role, double Score) first = (ModelRole.Character, charScore);
+        (ModelRole Role, double Score) second = (ModelRole.Environment, envScore);
+        if (second.Score > first.Score)
+            (first, second) = (second, first);
+
+        (ModelRole Role, double Score) third = (ModelRole.Prop, propScore);
+        if (third.Score > first.Score)
+        {
+            second = first;
+            first = third;
+        }
+        else if (third.Score > second.Score)
+        {
+            second = third;
+        }
+
+        return (first.Role, first.Score, second.Score);
+    }
+}
