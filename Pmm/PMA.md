@@ -153,12 +153,12 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json pma-classify scene/take.ydl
    - 具备非空顶点、三角面与材质（可渲染几何）；
    - 不含空白骨名或重名骨（按精确区分大小写 `Ordinal` 比较）；
    - 骨骼父子层级有效无环（父索引须为 `-1` 或有效他骨索引，不允许越界、自父级或环路）；
-   - 骨骼附加变换（`AppendRotate` / `AppendTranslate`）的引用目标合法、无自引用或环路，且权重有限并满足 `|weight| <= 1000`；
-   - PMM 表情表与 PMX 表情间不存在重名或编码歧义绑定。
+   - 骨骼附加变换（`AppendRotate` / `AppendTranslate`）与 MMD 9.32 行为对齐：允许指向自身（`AppendBoneIndex == i`）或未指定目标（`AppendBoneIndex == -1`）作为无副作用空操作放行；其余越界目标索引、非有限或 `|weight| > 1000` 的权重，以及多骨环路（如 `b1 <-> b2`）仍严格拒绝；
+   - PMM 表情表与 PMX 表情间对已使用（存在非零权重关键帧）的轨道不允许重名或编码歧义绑定；全程未激活（所有关键帧权重均为 `0`）的重复表情槽位允许通过预检并导出（重名骨骼仍一律严格拒绝）。
 6. **VMD 20 字节模型名与 IK 开关骨名检查**：
-   - 若模型名在当前代码页（CP932/CP936）下超过 20 字节、包含 NUL 或无法严格编码，`vmdHeaderFits20Bytes` 为 `false` 并记录 issue，导出时须为该角色传入 `--model-header <actor>=<shortName>`；
+   - 若模型名在当前代码页（CP932/CP936）下超过 20 字节、包含 NUL 或无法严格编码，`vmdHeaderFits20Bytes` 为 `false` 并记录 issue；`export-pma` 仍严格要求为该角色显式传入 `--model-header <actor>=<shortName>`（而离线渲染命令 `render-frames` / `render-video` 在省略 `modelHeaders` 时会自动合成安全短 VMD 头名，详见[场景创建与 Modern V2 渲染](RENDER.md)）；
    - 若 PMM IK 开关引用的约束骨名超过 20 字节或无法在当前代码页编码（且无有效 `<= 20` 字节原始字节记录可保留），同样记入 `issues`。
-7. **外部 PMX 贴图扩展名预检**：启用 `--pmx` 或 `--pmx-map` 时，外部绑定角色模型目录内引用的贴图若指向非贴图扩展名文件（违反 `ExternalPmx.Texture` 白名单），即记入 `issues`。
+7. **外部 PMX 贴图扩展名与越界预检**：启用 `--pmx` 或 `--pmx-map` 时，外部绑定角色引用的任意贴图若指向模型目录外（包括 `../outside.png` 等父级跳转或绝对路径）、指向非贴图扩展名文件（即使磁盘上不存在，如 `.txt`/`.json`）、指向磁盘上**真实存在**的无扩展名文件或同扩展名目录（违反 `ExternalPmx.Texture` 安全白名单），均记入 `issues` 并在导出时**无论是否传入 `--allow-missing-dependencies` 一律严格拒绝**；仅模型目录内缺失的合法贴图与不存在的无扩展名残留引用（如 `"lambert2"`）按常规缺失贴图处理（未开启 `--allow-missing-dependencies` 时拒绝，开启后记为 `missing` 留空）。
 8. **媒体容器预检**：PMM 中非空的音频、视频、背景图引用必须位于模板目录内、无重解析点、文件存在且通过 Yukiori `PmmMediaImport` 真实容器字节头检查：
    - 音频：`.wav`（RIFF WAVE，且必须通过 `PcmWaveInfo.Read` 校验为有效 PCM WAV）；
    - 视频：`.avi`、`.mp4`、`.mov`、`.mkv`、`.webm`、`.wmv`、`.mpg`、`.mpeg`；
@@ -237,7 +237,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json export-pma scene/take.pmm 9
 ### 原子发布、输出约束、隐私与不兼容拦截
 
 - **原子发布与永不覆盖**：在加载重资产前即校验输出路径（拒绝 `..`、非 `.pma` 扩展名、不存在的父目录、父目录或目标路径上的重解析点以及已存在目标）。实际写出时先在目标同目录写入临时文件 `.ydl-stage-<guid>.pma`，在独立临时缓存目录完成快照封装、元数据核查与可选 `--verify` 回读；全部通过后再次检查重解析点与目标不存在，最后通过 `File.Move(..., overwrite: false)` 原子发布。任意阶段失败均自动删除暂存文件与临时缓存，不遗留半成品。
-- **外部 PMX 输出目录约束与贴图扩展名白名单**：启用 `--pmx` 或 `--pmx-map` 时，`export-pma` 强制输出 `.pma` 必须直接位于源 `.pmm` 或 `.ydlp` 所在的模板目录内（详见[外部 PMX 说明](RELINK.md)）；在 `--report-v1` 模式下，非法 `.pma` 扩展名或越界输出目录均精确汇报 `command: "export-pma"`、`stage: "save"` 与 1-based `argument`（计入 `--report-v1` 与所有 `--pmx`/`--pmx-map` 前缀词）。同时，原始 `.pmm` 入口在外部 PMX 模式下会对每个位于模型目录内的被引用贴图强制执行 `ExternalPmx.Texture` 扩展名白名单校验（仅允许 `png`/`bmp`/`jpg`/`jpeg`/`tga`/`gif`/`tif`/`tiff`/`sph`/`spa`/`dds`）——指向模型目录内非贴图扩展名文件（如 `.txt`/`.json`）的引用无论是否传入 `--allow-missing-dependencies` 都会在 `validate` 阶段直接拒绝；而指向模型目录外（`outside-model`）或缺失但扩展名合法（`missing`）的贴图仍按 `--allow-missing-dependencies` 开关决定拒绝或留空。未启用外部绑定时可输出到任意已存在的本地目录（仍禁止重解析点与覆盖既有文件）。
+- **外部 PMX 输出目录约束与贴图安全白名单**：启用 `--pmx` 或 `--pmx-map` 时，`export-pma` 强制输出 `.pma` 必须直接位于源 `.pmm` 或 `.ydlp` 所在的模板目录内（详见[外部 PMX 说明](RELINK.md)）；在 `--report-v1` 模式下，非法 `.pma` 扩展名或越界输出目录均精确汇报 `command: "export-pma"`、`stage: "save"` 与 1-based `argument`（计入 `--report-v1` 与所有 `--pmx`/`--pmx-map` 前缀词）。同时，外部 `--pmx` / `--pmx-map` 模式会对外部绑定角色的每一条被引用贴图严格执行 `ExternalPmx.Texture` 安全校验（仅允许位于模型目录内的 `png`/`bmp`/`jpg`/`jpeg`/`tga`/`gif`/`tif`/`tiff`/`sph`/`spa`/`dds` 常规文件）——**所有指向模型目录外的贴图引用（包括 `../outside.png` 等父级跳转或绝对路径）、非贴图扩展名引用（即使不存在，如 `.txt`/`.json`）、磁盘上既有无扩展名文件或同扩展名目录，无论是否传入 `--allow-missing-dependencies` 都会在 `validate` 阶段直接拒绝**；仅模型目录内缺失且扩展名合法或不存在的无扩展名残留引用（如 `"lambert2"`，`missing`）按 `--allow-missing-dependencies` 开关决定拒绝或留空。`skippedTextures` 中的 `outside-model` 跳过路径仅适用于未启用外部 PMX 绑定的本地模式下、良性父级相对且扩展名合法的目录外贴图。未启用外部绑定时可输出到任意已存在的本地目录（仍禁止重解析点与覆盖既有文件）。
 - **零路径泄露**：标准输出 JSON、`--report-v1` 报告、错误消息与跳过贴图清单均不回显外部模型路径、清单路径、本机绝对路径或贴图文件名；当 `.ydlp` 关联的原模板 `.pmm` 或项目依赖文件缺失（或触发重解析点/I/O 异常）时，`pma-classify` 与 `export-pma` 均会将底层错误脱敏为固定静态去路径提示（如 `missing template PMM referenced by project`、`missing project dependency file`），绝不泄露模板文件名或依赖路径。
 - **不兼容拦截汇总**：除上述 `pma-classify` 预检项外，`export-pma` 还会拒绝无法绑定至 PMX 的角色动作、非法 PMM 重力或控制元数据，以及（未传 `--allow-missing-dependencies` 时的）任意缺失或指向模型目录外的贴图。
 

@@ -116,6 +116,9 @@ internal static partial class MorphSafety
             public bool HasUvEffect;
             public bool HasBoneEffect;
             public bool HasAllMaterialsTarget;
+            public bool HasDeformedHeadPos;
+            public Vector3 DeformedHeadCentroid;
+            public float DeformedHeadMeanAbsX;
             public bool IsHeadRelevant;
             public bool HasPupilScaleRisk;
             public bool HasEyeWidenRisk;
@@ -176,6 +179,7 @@ internal static partial class MorphSafety
         private bool hasDistinctEyes;
         private float eyeCenterY, eyeMaxY, eyeSeparationX, eyeRadius;
         private Vector3 headForward = -Vector3.UnitZ;
+        private int irisLeftVertexCount, irisRightVertexCount;
 
         private bool hasEyebrowAnchor;
         private float eyebrowCenterY;
@@ -213,6 +217,7 @@ internal static partial class MorphSafety
             ClassifyMaterials();
             ComputeModelBounds();
             IdentifyHeadAndEyeBones();
+            RefineIrisMaterialsFromEyeBones();
 
             var flipSlots = new Dictionary<int, int[]>();
             var groupChildren = new Dictionary<int, List<(int TargetIndex, float Weight)>>();
@@ -252,6 +257,7 @@ internal static partial class MorphSafety
             }
 
             ComputeHeadEyeAndMouthGeometry(staticBranches);
+            ComputeIrisSideVertexCounts();
             ComputeHeadVertexCount();
 
             var rawList = new MorphRawData[morphCount];
@@ -515,8 +521,8 @@ internal static partial class MorphSafety
                     : MaterialSemanticClassifier.Guess(mat.EnglishName);
                 var effectiveNameRole = nameRole != MaterialSemanticRole.Body ? nameRole : enRole;
 
-                bool isIris = part == CharacterMaterialPart.Eye;
                 bool isSclera = part == CharacterMaterialPart.EyeWhite;
+                bool isIris = part == CharacterMaterialPart.Eye && !isSclera;
 
                 bool isEye = part is CharacterMaterialPart.Eye or CharacterMaterialPart.EyeWhite or CharacterMaterialPart.EyeDetail
                     || hintRole == MaterialSemanticRole.Eye
@@ -701,6 +707,75 @@ internal static partial class MorphSafety
             foreach (int jb in jawBones) headBones.Add(jb);
         }
 
+        private void RefineIrisMaterialsFromEyeBones()
+        {
+            // When PmxCharacterParts could not assign CharacterMaterialPart.Eye (e.g. eyeball bones positioned
+            // deeper inside the skull than the front cornea), promote eyeMaterials majority-skinned to eyeBones
+            // into irisMaterials while keeping head-skinned sclera strictly out of irisMaterials.
+            if (irisMaterials.Count > 0 || eyeMaterials.Count == 0 || eyeBones.Count == 0 || vertexCount == 0)
+                return;
+
+            foreach (int m in eyeMaterials)
+            {
+                if (scleraMaterials.Contains(m)) continue;
+                var verts = materialVertices[m];
+                if (verts.Count == 0) continue;
+
+                double eyeWeightSum = 0.0;
+                int validVerts = 0;
+                foreach (int v in verts)
+                {
+                    var vert = model.Vertices[v];
+                    if (vert.BoneIndices is null || vert.BoneWeights is null) continue;
+                    int maxSlots = vert.WeightType switch
+                    {
+                        PmxVertexWeightType.Bdef1 => 1,
+                        PmxVertexWeightType.Bdef2 or PmxVertexWeightType.Sdef => 2,
+                        _ => 4,
+                    };
+                    int n = Math.Min(maxSlots, Math.Min(vert.BoneIndices.Count, vert.BoneWeights.Count));
+                    float totalW = 0f, eyeW = 0f;
+                    for (int k = 0; k < n; k++)
+                    {
+                        int bi = vert.BoneIndices[k];
+                        float bw = vert.BoneWeights[k];
+                        if ((uint)bi >= (uint)boneCount || !float.IsFinite(bw) || bw <= 0f) continue;
+                        totalW += bw;
+                        if (eyeBones.Contains(bi)) eyeW += bw;
+                    }
+                    if (totalW > 0f)
+                    {
+                        eyeWeightSum += eyeW / totalW;
+                        validVerts++;
+                    }
+                }
+
+                if (validVerts > 0 && eyeWeightSum / validVerts > 0.5)
+                {
+                    irisMaterials.Add(m);
+                    foreach (int v in verts)
+                        isIrisVertex[v] = true;
+                }
+            }
+        }
+
+        private void ComputeIrisSideVertexCounts()
+        {
+            irisLeftVertexCount = 0;
+            irisRightVertexCount = 0;
+            if (irisMaterials.Count == 0 || vertexCount == 0) return;
+
+            float splitX = hasDistinctEyes ? 0.5f * (leftEyeCenter.X + rightEyeCenter.X) : headCenterX;
+            for (int v = 0; v < vertexCount; v++)
+            {
+                if (!isIrisVertex[v]) continue;
+                var p = model.Vertices[v].Position;
+                if (!IsFiniteVec3(p)) continue;
+                if (p.X >= splitX) irisLeftVertexCount++;
+                else irisRightVertexCount++;
+            }
+        }
+
         private bool IsBoneDescendantOf(int boneIndex, int ancestorIndex)
         {
             int current = boneIndex;
@@ -713,6 +788,22 @@ internal static partial class MorphSafety
             }
             return false;
         }
+
+        private bool TryGetStandingHeadFloorY(out float floorY)
+        {
+            floorY = float.NegativeInfinity;
+            if (headBoneIndex < 0 || (uint)headBoneIndex >= (uint)boneCount)
+                return false;
+            var headPos = model.Bones[headBoneIndex].Position;
+            if (!IsFiniteVec3(headPos) || headPos.Y <= 2.0f)
+                return false;
+            float modelHeight = hasModelBounds ? MathF.Max(0f, modelMax.Y - modelMin.Y) : 0f;
+            floorY = headPos.Y - MathF.Max(4.0f, 0.35f * modelHeight);
+            return true;
+        }
+
+        private static bool IsCollapsedOrBelowStandingHeadFloor(Vector3 p, bool hasFloor, float floorY) =>
+            hasFloor && (p.LengthSquared() < 1e-4f || p.Y < floorY);
 
         private void ComputeHeadEyeAndMouthGeometry(List<List<(int LeafIndex, float Weight)>>[] staticBranches)
         {
@@ -744,15 +835,21 @@ internal static partial class MorphSafety
                 }
             }
 
+            // On standing characters whose head bone sits well above world origin, ignore rest-pose overlay vertices
+            // collapsed at world origin (0,0,0) or parked far below the head bone so they never drag headMin.Y to 0.
+            bool hasHeadFloor = TryGetStandingHeadFloorY(out float headFloorY);
+
             // Build initial head vertex bounding box from faceMaterials, headBone non-hair vertices, and panel 1-3 anchors.
             headMin = new Vector3(float.PositiveInfinity);
             headMax = new Vector3(float.NegativeInfinity);
             int headBoxSamples = 0;
 
-            void IncludeInHeadBox(int v)
+            void IncludeInHeadBox(int v, bool filterStandingFloor)
             {
                 var p = model.Vertices[v].Position;
                 if (!IsFiniteVec3(p)) return;
+                if (filterStandingFloor && IsCollapsedOrBelowStandingHeadFloor(p, hasHeadFloor, headFloorY))
+                    return;
                 headMin = Vector3.Min(headMin, p);
                 headMax = Vector3.Max(headMax, p);
                 headBoxSamples++;
@@ -760,12 +857,25 @@ internal static partial class MorphSafety
 
             for (int v = 0; v < vertexCount; v++)
             {
-                if (isFaceVertex[v]) IncludeInHeadBox(v);
+                if (isFaceVertex[v]) IncludeInHeadBox(v, filterStandingFloor: true);
             }
 
             foreach (int v in panelFaceVerts)
             {
-                if (!isNonHeadBodyVertex[v]) IncludeInHeadBox(v);
+                if (!isNonHeadBodyVertex[v]) IncludeInHeadBox(v, filterStandingFloor: true);
+            }
+
+            if (headBoxSamples == 0 && hasHeadFloor)
+            {
+                // Fallback if every face/panel vertex sat below headFloorY (e.g. unusually offset head-only prop).
+                for (int v = 0; v < vertexCount; v++)
+                {
+                    if (isFaceVertex[v]) IncludeInHeadBox(v, filterStandingFloor: false);
+                }
+                foreach (int v in panelFaceVerts)
+                {
+                    if (!isNonHeadBodyVertex[v]) IncludeInHeadBox(v, filterStandingFloor: false);
+                }
             }
 
             if (headBoneIndex >= 0 && vertexCount > 0)
@@ -782,7 +892,7 @@ internal static partial class MorphSafety
                     var p = model.Vertices[v].Position;
                     if (!IsFiniteVec3(p) || p.Y < minAllowedY) continue;
                     if (GetDirectHeadOrEyeBoneWeight(v) >= 0.5f)
-                        IncludeInHeadBox(v);
+                        IncludeInHeadBox(v, filterStandingFloor: true);
                 }
             }
 
@@ -795,7 +905,7 @@ internal static partial class MorphSafety
                 {
                     var p = model.Vertices[v].Position;
                     if (IsFiniteVec3(p) && p.Y >= cutoffY)
-                        IncludeInHeadBox(v);
+                        IncludeInHeadBox(v, filterStandingFloor: false);
                 }
             }
 
@@ -807,7 +917,7 @@ internal static partial class MorphSafety
             }
 
             // Compute eye centers (priority: eyeMaterials -> eyeBones -> panelEyeVerts -> head bbox fallback).
-            ComputeEyeGeometry(panelEyeVerts);
+            ComputeEyeGeometry(panelEyeVerts, hasHeadFloor, headFloorY);
 
             // If head bbox came ONLY from eye materials/bones (tiny Y extent relative to eye separation), expand to full head proportions.
             if (hasHeadBounds && eyeSeparationX > 1e-4f)
@@ -842,7 +952,7 @@ internal static partial class MorphSafety
             ComputeHeadForwardAxis();
 
             // Compute eyebrow Y anchor from eyebrow materials (fallback to panel-1 brow morph vertices).
-            ComputeEyebrowAndEyelidAnchors(panelBrowVerts);
+            ComputeEyebrowAndEyelidAnchors(panelBrowVerts, hasHeadFloor, headFloorY);
 
             // Compute mouth Y anchor if panel-3 mouth morphs exist.
             if (panelMouthVerts.Count > 0)
@@ -852,9 +962,19 @@ internal static partial class MorphSafety
                 foreach (int v in panelMouthVerts)
                 {
                     var p = model.Vertices[v].Position;
-                    if (!IsFiniteVec3(p)) continue;
+                    if (!IsFiniteVec3(p) || IsCollapsedOrBelowStandingHeadFloor(p, hasHeadFloor, headFloorY)) continue;
                     sumY += p.Y;
                     count++;
+                }
+                if (count == 0 && hasHeadFloor)
+                {
+                    foreach (int v in panelMouthVerts)
+                    {
+                        var p = model.Vertices[v].Position;
+                        if (!IsFiniteVec3(p)) continue;
+                        sumY += p.Y;
+                        count++;
+                    }
                 }
                 if (count > 0)
                 {
@@ -864,7 +984,7 @@ internal static partial class MorphSafety
             }
         }
 
-        private void ComputeEyebrowAndEyelidAnchors(HashSet<int> panelBrowVerts)
+        private void ComputeEyebrowAndEyelidAnchors(HashSet<int> panelBrowVerts, bool hasHeadFloor, float headFloorY)
         {
             double browSumY = 0;
             int browCount = 0;
@@ -872,18 +992,39 @@ internal static partial class MorphSafety
             {
                 if (!isEyebrowVertex[v]) continue;
                 var p = model.Vertices[v].Position;
-                if (!IsFiniteVec3(p)) continue;
+                if (!IsFiniteVec3(p) || IsCollapsedOrBelowStandingHeadFloor(p, hasHeadFloor, headFloorY)) continue;
                 browSumY += p.Y;
                 browCount++;
+            }
+            if (browCount == 0 && hasHeadFloor)
+            {
+                for (int v = 0; v < vertexCount; v++)
+                {
+                    if (!isEyebrowVertex[v]) continue;
+                    var p = model.Vertices[v].Position;
+                    if (!IsFiniteVec3(p)) continue;
+                    browSumY += p.Y;
+                    browCount++;
+                }
             }
             if (browCount == 0 && panelBrowVerts.Count > 0)
             {
                 foreach (int v in panelBrowVerts)
                 {
                     var p = model.Vertices[v].Position;
-                    if (!IsFiniteVec3(p)) continue;
+                    if (!IsFiniteVec3(p) || IsCollapsedOrBelowStandingHeadFloor(p, hasHeadFloor, headFloorY)) continue;
                     browSumY += p.Y;
                     browCount++;
+                }
+                if (browCount == 0 && hasHeadFloor)
+                {
+                    foreach (int v in panelBrowVerts)
+                    {
+                        var p = model.Vertices[v].Position;
+                        if (!IsFiniteVec3(p)) continue;
+                        browSumY += p.Y;
+                        browCount++;
+                    }
                 }
             }
             if (browCount > 0)
@@ -905,7 +1046,7 @@ internal static partial class MorphSafety
                 {
                     if (!isEyelidLashVertex[v]) continue;
                     var p = model.Vertices[v].Position;
-                    if (!IsFiniteVec3(p)) continue;
+                    if (!IsFiniteVec3(p) || IsCollapsedOrBelowStandingHeadFloor(p, hasHeadFloor, headFloorY)) continue;
                     if (Vector3.Distance(p, eyeCenter) > maxEyeDist) continue;
                     lidSumY += p.Y;
                     lidCount++;
@@ -918,13 +1059,23 @@ internal static partial class MorphSafety
             }
         }
 
-        private void ComputeEyeGeometry(HashSet<int> panelEyeVerts)
+        private void ComputeEyeGeometry(HashSet<int> panelEyeVerts, bool hasHeadFloor, float headFloorY)
         {
             var eyeVertList = new List<Vector3>();
             for (int v = 0; v < vertexCount; v++)
             {
-                if (isEyeVertex[v] && IsFiniteVec3(model.Vertices[v].Position))
-                    eyeVertList.Add(model.Vertices[v].Position);
+                if (!isEyeVertex[v]) continue;
+                var p = model.Vertices[v].Position;
+                if (IsFiniteVec3(p) && !IsCollapsedOrBelowStandingHeadFloor(p, hasHeadFloor, headFloorY))
+                    eyeVertList.Add(p);
+            }
+            if (eyeVertList.Count == 0 && hasHeadFloor)
+            {
+                for (int v = 0; v < vertexCount; v++)
+                {
+                    if (isEyeVertex[v] && IsFiniteVec3(model.Vertices[v].Position))
+                        eyeVertList.Add(model.Vertices[v].Position);
+                }
             }
 
             if (eyeVertList.Count > 0)
@@ -964,7 +1115,16 @@ internal static partial class MorphSafety
                 foreach (int v in panelEyeVerts)
                 {
                     var p = model.Vertices[v].Position;
-                    if (IsFiniteVec3(p)) panelPts.Add(p);
+                    if (IsFiniteVec3(p) && !IsCollapsedOrBelowStandingHeadFloor(p, hasHeadFloor, headFloorY))
+                        panelPts.Add(p);
+                }
+                if (panelPts.Count == 0 && hasHeadFloor)
+                {
+                    foreach (int v in panelEyeVerts)
+                    {
+                        var p = model.Vertices[v].Position;
+                        if (IsFiniteVec3(p)) panelPts.Add(p);
+                    }
                 }
                 if (panelPts.Count > 0)
                 {
@@ -1159,6 +1319,10 @@ internal static partial class MorphSafety
             bool hasUvEffect = false;
             bool hasBoneEffect = false;
             bool hasAllMaterialsTarget = false;
+            bool hasDeformedHeadPos = false;
+            Vector3 deformedHeadPosWeightedSum = Vector3.Zero;
+            float deformedHeadAbsXWeightedSum = 0f;
+            float deformedHeadWeightSum = 0f;
             bool hasPupilScaleRisk = false;
             bool hasEyeWidenRisk = false;
             bool hasEyeOverlayOrSwapRisk = false;
@@ -1280,10 +1444,26 @@ internal static partial class MorphSafety
                 {
                     float lenSq = d.LengthSquared();
                     if (lenSq <= ZeroLengthSqEps) continue;
+                    float len = MathF.Sqrt(lenSq);
                     prunedPos[v] = d;
                     posVerts.Add(v);
                     dispSum += d;
-                    branchEnergy += MathF.Sqrt(lenSq);
+                    branchEnergy += len;
+                    if (hasHeadBounds)
+                    {
+                        var p = model.Vertices[v].Position;
+                        if (IsFiniteVec3(p))
+                        {
+                            var deformed = p + d;
+                            if (IsFiniteVec3(deformed) && InsideBox(deformed, paddedHeadMin, paddedHeadMax))
+                            {
+                                hasDeformedHeadPos = true;
+                                deformedHeadPosWeightedSum += deformed * len;
+                                deformedHeadAbsXWeightedSum += MathF.Abs(deformed.X - headCenterX) * len;
+                                deformedHeadWeightSum += len;
+                            }
+                        }
+                    }
                 }
 
                 var prunedUv = new Dictionary<int, Vector2>(branchUv.Count);
@@ -1394,6 +1574,9 @@ internal static partial class MorphSafety
                 HasUvEffect = hasUvEffect,
                 HasBoneEffect = hasBoneEffect,
                 HasAllMaterialsTarget = hasAllMaterialsTarget,
+                HasDeformedHeadPos = hasDeformedHeadPos,
+                DeformedHeadCentroid = deformedHeadWeightSum > 0f ? deformedHeadPosWeightedSum / deformedHeadWeightSum : Vector3.Zero,
+                DeformedHeadMeanAbsX = deformedHeadWeightSum > 0f ? deformedHeadAbsXWeightedSum / deformedHeadWeightSum : 0f,
                 HasPupilScaleRisk = hasPupilScaleRisk,
                 HasEyeWidenRisk = hasEyeWidenRisk,
                 HasEyeOverlayOrSwapRisk = hasEyeOverlayOrSwapRisk,
@@ -1452,29 +1635,54 @@ internal static partial class MorphSafety
                     }
                 }
 
-                if (nonEyePos.Count >= 3 && nonEyeTotalLen > 1e-6f && nonEyeAbsY / nonEyeTotalLen >= 0.45f)
+                bool branchNonEyeVerticalEyelid = nonEyePos.Count >= 3 && nonEyeTotalLen > 1e-6f && nonEyeAbsY / nonEyeTotalLen >= 0.45f;
+                if (branchNonEyeVerticalEyelid)
                     hasNonEyeVerticalEyelidMotion = true;
 
-                // Pupil radial scaling: when CharacterMaterialPart.Eye iris materials exist (separating iris
-                // from sclera EyeWhite and highlight EyeDetail), evaluate strictly on irisMaterials so subtle
-                // eyelid-adjacent sclera shifts never false-trigger; fall back to eyeMaterials / eye-region on synthetic rigs.
+                // Pupil radial scaling: when CharacterMaterialPart.Eye (or eye-bone-skinned) iris materials exist
+                // (separating iris from sclera EyeWhite and highlight EyeDetail), evaluate strictly on irisMaterials
+                // so subtle eyelid-adjacent sclera shifts never false-trigger; fall back to eyeMaterials / eye-region
+                // on merged-face or synthetic rigs with spatial eye-socket and vertical eyelid-closure guards.
                 bool branchPupilScale = false;
                 if (irisMaterials.Count > 0)
                 {
-                    if (irisMatPos.Count >= 3 && DetectPositionRadialPupilScale(irisMatPos, allowHorizontalSlit: true))
+                    if (irisMatPos.Count >= 3 && DetectPositionRadialPupilScale(
+                        irisMatPos,
+                        allowHorizontalSlit: true,
+                        requireStrong2DCollapse: false,
+                        enforceEyeBand: false,
+                        enforceEyeSocket: false,
+                        guardIrisEyelidFringe: branchNonEyeVerticalEyelid))
                         branchPupilScale = true;
                 }
                 else if (eyeMatPos.Count >= 3)
                 {
-                    if (DetectPositionRadialPupilScale(eyeMatPos, allowHorizontalSlit: true))
+                    bool verticalBlink = IsDominantVerticalEyelidClosure(posDeltas, eyeMatPos);
+                    if (DetectPositionRadialPupilScale(
+                        eyeMatPos,
+                        allowHorizontalSlit: true,
+                        requireStrong2DCollapse: verticalBlink,
+                        enforceEyeBand: true,
+                        enforceEyeSocket: false,
+                        guardIrisEyelidFringe: false))
                         branchPupilScale = true;
                 }
                 else if (eyeMaterials.Count == 0 && (morphPanel == 2 || AreVerticesNearEyes(posDeltas)))
                 {
                     var allPos = new List<(int Vertex, Vector3 Delta)>(posDeltas.Count);
                     foreach (var (v, d) in posDeltas) allPos.Add((v, d));
-                    if (allPos.Count >= 3 && DetectPositionRadialPupilScale(allPos, allowHorizontalSlit: false))
-                        branchPupilScale = true;
+                    if (allPos.Count >= 3)
+                    {
+                        bool verticalBlink = IsDominantVerticalEyelidClosure(posDeltas, allPos);
+                        if (DetectPositionRadialPupilScale(
+                            allPos,
+                            allowHorizontalSlit: false,
+                            requireStrong2DCollapse: verticalBlink,
+                            enforceEyeBand: true,
+                            enforceEyeSocket: true,
+                            guardIrisEyelidFringe: false))
+                            branchPupilScale = true;
+                    }
                 }
 
                 if (branchPupilScale)
@@ -1563,13 +1771,136 @@ internal static partial class MorphSafety
             }
         }
 
-        private bool DetectPositionRadialPupilScale(List<(int Vertex, Vector3 Delta)> verts, bool allowHorizontalSlit)
+        private bool IsDominantVerticalEyelidClosure(
+            Dictionary<int, Vector3> posDeltas,
+            List<(int Vertex, Vector3 Delta)> candidateVerts)
+        {
+            float totalAbsX = 0f, totalAbsY = 0f;
+            foreach (var (_, d) in posDeltas)
+            {
+                totalAbsX += MathF.Abs(d.X);
+                totalAbsY += MathF.Abs(d.Y);
+            }
+            if (totalAbsY < 2.5f * MathF.Max(totalAbsX, 1e-6f))
+                return false;
+
+            var sides = SplitEyeSides(candidateVerts);
+            for (int s = 0; s < sides.Count; s++)
+            {
+                var side = sides[s];
+                if (side.Count < 3) continue;
+                if (TryComputeDemeanedAxisRatios(side, out float sideRXDem, out float sideRYDem, out float sideMeanDy)
+                    && sideRXDem >= 0.86f && sideRYDem <= 0.88f && MathF.Abs(sideMeanDy) > 1e-3f)
+                    return true;
+
+                if (side.Count >= 4)
+                {
+                    var islands = SplitConnectedIslands(side);
+                    for (int k = 0; k < islands.Count; k++)
+                    {
+                        var island = islands[k];
+                        if (island.Count < 12) continue;
+                        if (TryComputeDemeanedAxisRatios(island, out float islRXDem, out float islRYDem, out _)
+                            && islRXDem >= 0.92f && islRYDem <= 0.68f)
+                            return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private bool TryComputeDemeanedAxisRatios(
+            List<(int Vertex, Vector3 Delta)> group,
+            out float ratioXDem,
+            out float ratioYDem,
+            out float meanDy)
+        {
+            ratioXDem = 1f;
+            ratioYDem = 1f;
+            meanDy = 0f;
+            if (group.Count < 3) return false;
+
+            Vector3 centroid = Vector3.Zero;
+            Vector3 sumDPlane = Vector3.Zero;
+            float sumDy = 0f;
+            int valid = 0;
+            for (int i = 0; i < group.Count; i++)
+            {
+                var p = model.Vertices[group[i].Vertex].Position;
+                if (!IsFiniteVec3(p)) continue;
+                var d = group[i].Delta;
+                if (d.LengthSquared() <= ZeroLengthSqEps) continue;
+                centroid += p;
+                sumDy += d.Y;
+                sumDPlane += d - Vector3.Dot(d, headForward) * headForward;
+                valid++;
+            }
+            if (valid < 3) return false;
+
+            centroid /= valid;
+            var meanDPlane = sumDPlane / valid;
+            meanDy = sumDy / valid;
+
+            double beforeSqX = 0, afterSqXDem = 0;
+            double beforeSqY = 0, afterSqYDem = 0;
+            for (int i = 0; i < group.Count; i++)
+            {
+                var p = model.Vertices[group[i].Vertex].Position;
+                if (!IsFiniteVec3(p)) continue;
+                var d = group[i].Delta;
+                if (d.LengthSquared() <= ZeroLengthSqEps) continue;
+
+                var r3 = p - centroid;
+                var rPlane = r3 - Vector3.Dot(r3, headForward) * headForward;
+                var dPlaneDem = (d - Vector3.Dot(d, headForward) * headForward) - meanDPlane;
+
+                beforeSqX += (double)rPlane.X * rPlane.X;
+                afterSqXDem += (double)(rPlane.X + dPlaneDem.X) * (rPlane.X + dPlaneDem.X);
+                beforeSqY += (double)rPlane.Y * rPlane.Y;
+                afterSqYDem += (double)(rPlane.Y + dPlaneDem.Y) * (rPlane.Y + dPlaneDem.Y);
+            }
+
+            float beforeRmsX = MathF.Sqrt((float)(beforeSqX / valid));
+            float beforeRmsY = MathF.Sqrt((float)(beforeSqY / valid));
+            ratioXDem = beforeRmsX > 1e-6f ? MathF.Sqrt((float)(afterSqXDem / valid)) / beforeRmsX : 1f;
+            ratioYDem = beforeRmsY > 1e-6f ? MathF.Sqrt((float)(afterSqYDem / valid)) / beforeRmsY : 1f;
+            return true;
+        }
+
+        private bool IsTinyIrisEyelidFringe(List<(int Vertex, Vector3 Delta)> group)
+        {
+            if (group.Count == 0) return true;
+            float splitX = hasDistinctEyes ? 0.5f * (leftEyeCenter.X + rightEyeCenter.X) : headCenterX;
+            float sumX = 0f;
+            int valid = 0;
+            for (int i = 0; i < group.Count; i++)
+            {
+                var p = model.Vertices[group[i].Vertex].Position;
+                if (!IsFiniteVec3(p)) continue;
+                sumX += p.X;
+                valid++;
+            }
+            if (valid == 0) return true;
+            int sideIrisTotal = (sumX / valid) >= splitX ? irisLeftVertexCount : irisRightVertexCount;
+            return sideIrisTotal >= 20 && group.Count < Math.Max(6, (int)(sideIrisTotal * 0.25f));
+        }
+
+        private bool DetectPositionRadialPupilScale(
+            List<(int Vertex, Vector3 Delta)> verts,
+            bool allowHorizontalSlit,
+            bool requireStrong2DCollapse,
+            bool enforceEyeBand,
+            bool enforceEyeSocket,
+            bool guardIrisEyelidFringe)
         {
             var groups = SplitEyeSides(verts);
             foreach (var group in groups)
             {
                 if (group.Count < 3) continue;
-                if (EvaluatePositionRadialPupilScaleGroup(group, allowHorizontalSlit))
+                if (guardIrisEyelidFringe && IsTinyIrisEyelidFringe(group))
+                    continue;
+                if (EvaluatePositionRadialPupilScaleGroup(
+                    group, allowHorizontalSlit, requireStrong2DCollapse, enforceEyeBand, enforceEyeSocket))
                     return true;
 
                 // If direct eye-side evaluation did not trigger, split into connected mesh islands (>= 4 verts)
@@ -1581,7 +1912,10 @@ internal static partial class MorphSafety
                     {
                         var island = islands[k];
                         if (island.Count >= group.Count) continue;
-                        if (EvaluatePositionRadialPupilScaleGroup(island, allowHorizontalSlit))
+                        if (guardIrisEyelidFringe && IsTinyIrisEyelidFringe(island))
+                            continue;
+                        if (EvaluatePositionRadialPupilScaleGroup(
+                            island, allowHorizontalSlit, requireStrong2DCollapse, enforceEyeBand, enforceEyeSocket))
                             return true;
                     }
                 }
@@ -1589,7 +1923,12 @@ internal static partial class MorphSafety
             return false;
         }
 
-        private bool EvaluatePositionRadialPupilScaleGroup(List<(int Vertex, Vector3 Delta)> group, bool allowHorizontalSlit)
+        private bool EvaluatePositionRadialPupilScaleGroup(
+            List<(int Vertex, Vector3 Delta)> group,
+            bool allowHorizontalSlit,
+            bool requireStrong2DCollapse,
+            bool enforceEyeBand,
+            bool enforceEyeSocket)
         {
             if (group.Count < 3) return false;
 
@@ -1612,8 +1951,35 @@ internal static partial class MorphSafety
             }
             if (valid < 3) return false;
             centroid /= valid;
+
+            // Spatial eye-band / eye-socket enclosure gate when no explicit iris material isolates the pupil.
+            if (enforceEyeBand && hasHeadBounds)
+            {
+                if (MathF.Abs(centroid.Y - eyeCenterY) > MathF.Max(eyeRadius * 2.5f, headHeight * 0.22f))
+                    return false;
+                if (MathF.Abs(centroid.X - headCenterX) > MathF.Max(eyeSeparationX * 1.8f, headWidth * 0.45f))
+                    return false;
+            }
+            if (enforceEyeSocket && hasDistinctEyes)
+            {
+                var nearestEye = MathF.Abs(centroid.X - leftEyeCenter.X) <= MathF.Abs(centroid.X - rightEyeCenter.X)
+                    ? leftEyeCenter
+                    : rightEyeCenter;
+                float dxEye = MathF.Abs(centroid.X - nearestEye.X);
+                float dyEye = MathF.Abs(centroid.Y - nearestEye.Y);
+                float maxSocketDx = eyeBones.Count > 0
+                    ? MathF.Max(eyeRadius * 1.20f, eyeSeparationX * 0.30f)
+                    : MathF.Max(eyeRadius * 1.60f, eyeSeparationX * 0.40f);
+                float maxSocketDy = eyeBones.Count > 0
+                    ? MathF.Max(eyeRadius * 1.50f, eyeSeparationX * 0.35f)
+                    : MathF.Max(eyeRadius * 1.80f, eyeSeparationX * 0.45f);
+                if (dxEye > maxSocketDx || dyEye > maxSocketDy)
+                    return false;
+            }
+
             var meanDisp3 = sumDisp3 / valid;
             var meanDPlane = sumDPlane / valid;
+            float meanDisp3Len = meanDisp3.Length();
             float meanDPlaneLen = meanDPlane.Length();
 
             float sumRadialProj = 0f;
@@ -1686,11 +2052,11 @@ internal static partial class MorphSafety
             }
 
             if (radialSamples < 3 || sumDispLen <= 1e-6f) return false;
-            // Exclude predominantly Z-axis forward/backward swaps.
-            if (sumAbsFwd / sumDispLen >= 0.65f) return false;
 
             float beforeRmsR = MathF.Sqrt((float)(beforeSqR / valid));
-            if (beforeRmsR <= 1e-6f) return false;
+            // Reject degenerate collapsed-to-point rest specks (pop-in comic icons / tiny decals).
+            float minRestRms = MathF.Max(1e-3f, eyeRadius * (valid <= 64 ? 0.12f : 0.10f));
+            if (beforeRmsR < minRestRms) return false;
 
             float meanDemPlane = sumDispLenDemPlane / valid;
             // Pure or near-pure rigid translation (negligible non-rigid deformation relative to radius or rigid shift)
@@ -1711,53 +2077,88 @@ internal static partial class MorphSafety
             float ratioXDem = beforeRmsX > 1e-6f ? afterRmsXDem / beforeRmsX : 1f;
             float ratioYDem = beforeRmsY > 1e-6f ? afterRmsYDem / beforeRmsY : 1f;
 
-            // 1. Raw radial scaling check (expansion and horizontal slit require demeaned agreement so rigid shifts
-            // inflating raw afterSqR = afterSqRDem + N*|meanDPlane|^2 on asymmetric meshes can never false-trigger).
-            float radialCoherence = MathF.Abs(sumRadialProj) / sumDispLen;
-            float afterRmsR = MathF.Sqrt((float)(afterSqR / valid));
-            float afterRmsX = MathF.Sqrt((float)(afterSqX / valid));
-            float afterRmsY = MathF.Sqrt((float)(afterSqY / valid));
+            // Reject extreme pop-out decal expansion from a hidden speck (genuine pupil expansion is ~1.15..2.5x).
+            if (ratioRDem > 4.0f) return false;
 
-            float ratioR = afterRmsR / beforeRmsR;
-            float ratioX = beforeRmsX > 1e-6f ? afterRmsX / beforeRmsX : 1f;
-            float ratioY = beforeRmsY > 1e-6f ? afterRmsY / beforeRmsY : 1f;
-            float radialDelta = MathF.Abs(ratioR - 1f);
-            float meanRadialMag = MathF.Abs(sumRadialProj) / radialSamples;
+            float maxIsoShrinkX = enforceEyeBand ? 0.85f : 0.94f;
+            bool baseShrinkShapeOk = (ratioXDem <= 0.62f && ratioYDem <= 0.62f)
+                || (ratioXDem <= maxIsoShrinkX && MathF.Abs(1f - ratioYDem) <= 1.85f * MathF.Abs(1f - ratioXDem));
+            bool expandShapeOk = !requireStrong2DCollapse && ratioRDem <= 4.0f && ratioXDem >= 1.06f && ratioYDem >= 1.06f;
 
-            // True 2D radial scaling: both X and Y scale in the same direction (inward or outward),
-            // rejecting 1D vertical eyelid blink pinches and tiny sub-12% eyelid-adjacent shifts.
-            bool twoAxisShrink = radXProj < 0f && radYProj < 0f && radXProjDem < 0f && radYProjDem < 0f
-                && ratioX <= 0.94f && ratioY <= 0.94f;
-            bool twoAxisExpand = radXProj > 0f && radYProj > 0f && radXProjDem > 0f && radYProjDem > 0f
-                && ratioX >= 1.06f && ratioY >= 1.06f
-                && ratioXDem >= 1.06f && ratioYDem >= 1.06f && ratioRDem >= 1.1195f;
-            float maxAxisProj = MathF.Max(MathF.Abs(radXProj), MathF.Abs(radYProj));
-            float minAxisProj = MathF.Min(MathF.Abs(radXProj), MathF.Abs(radYProj));
-            bool twoAxisRadial = (twoAxisShrink || twoAxisExpand) && maxAxisProj > 1e-6f && (minAxisProj / maxAxisProj >= 0.15f);
+            bool rawForwardDominant = sumAbsFwd / sumDispLen >= 0.65f;
 
-            if (twoAxisRadial && radialCoherence >= 0.60f && radialDelta >= 0.1195f && meanRadialMag >= meaningfulMag)
-                return true;
+            // 1. Raw radial scaling check (excluded when raw motion is predominantly Z-axis forward/backward;
+            // expansion and horizontal slit require demeaned agreement so rigid shifts inflating raw afterSqR
+            // on asymmetric meshes can never false-trigger).
+            if (!rawForwardDominant)
+            {
+                float radialCoherence = MathF.Abs(sumRadialProj) / sumDispLen;
+                float afterRmsR = MathF.Sqrt((float)(afterSqR / valid));
+                float afterRmsX = MathF.Sqrt((float)(afterSqX / valid));
+                float afterRmsY = MathF.Sqrt((float)(afterSqY / valid));
 
-            bool bothRadiiShrink = sumRadialProj < 0f && sumRadialProjDem < 0f
-                && ratioX <= 0.88f && ratioY <= 0.88f && ratioR <= 0.82f;
-            bool bothRadiiExpand = sumRadialProj > 0f && sumRadialProjDem > 0f
-                && ratioXDem >= 1.12f && ratioYDem >= 1.12f && ratioRDem >= 1.18f;
-            if ((bothRadiiShrink || bothRadiiExpand) && radialCoherence >= 0.45f && meanRadialMag >= 1e-4f)
-                return true;
+                float ratioR = afterRmsR / beforeRmsR;
+                float ratioX = beforeRmsX > 1e-6f ? afterRmsX / beforeRmsX : 1f;
+                float ratioY = beforeRmsY > 1e-6f ? afterRmsY / beforeRmsY : 1f;
+                float radialDelta = MathF.Abs(ratioR - 1f);
+                float meanRadialMag = MathF.Abs(sumRadialProj) / radialSamples;
+                float maxAxisProj = MathF.Max(MathF.Abs(radXProj), MathF.Abs(radYProj));
+                float minAxisProj = MathF.Min(MathF.Abs(radXProj), MathF.Abs(radYProj));
 
-            // Optional cat-eye / horizontal-slit pupil shrink strictly on iris/eyeMaterials (never vertical blink).
-            if (allowHorizontalSlit
-                && sumAbsDispX / (sumAbsDispY + sumAbsFwd + 1e-6f) >= 2.0f
-                && MathF.Abs(radXProj) / sumDispLen >= 0.65f
-                && MathF.Abs(ratioX - 1f) >= 0.15f
-                && MathF.Abs(ratioXDem - 1f) >= 0.15f
-                && (radXProj * radXProjDem > 0f)
-                && MathF.Abs(radXProj) / radialSamples >= meaningfulMag)
-                return true;
+                // Isotropic shrink / deep 2D collapse guard: rejects curved-eyelid blink arches (where vertical shrink
+                // dominates horizontal shrink by >1.85x), while under dominant vertical eyelid closure still permitting
+                // either deep 2D collapse (<=0.60) OR a strictly isotropic circular radial shrink island (<=0.78).
+                bool rawCircularIsoShrink = ratioXDem <= 0.78f && ratioYDem <= 0.78f
+                    && MathF.Abs(ratioXDem - ratioYDem) <= 0.10f
+                    && maxAxisProj > 1e-6f && minAxisProj >= 0.65f * maxAxisProj
+                    && radialCoherence >= 0.80f;
+                bool shrinkShapeOkRaw = requireStrong2DCollapse
+                    ? ((ratioXDem <= 0.60f && ratioYDem <= 0.60f) || rawCircularIsoShrink)
+                    : baseShrinkShapeOk;
+
+                // True 2D radial scaling: both X and Y scale in the same direction (inward or outward),
+                // rejecting 1D vertical eyelid blink pinches, curved-eyelid arches, and sub-12% shifts.
+                bool twoAxisShrink = shrinkShapeOkRaw
+                    && radXProj < 0f && radYProj < 0f && radXProjDem < 0f && radYProjDem < 0f
+                    && ratioX <= 0.94f && ratioY <= 0.94f;
+                bool twoAxisExpand = expandShapeOk
+                    && radXProj > 0f && radYProj > 0f && radXProjDem > 0f && radYProjDem > 0f
+                    && ratioX >= 1.06f && ratioY >= 1.06f && ratioR <= 4.0f
+                    && ratioXDem >= 1.06f && ratioYDem >= 1.06f && ratioRDem >= 1.1195f;
+                bool twoAxisRadial = (twoAxisShrink || twoAxisExpand) && maxAxisProj > 1e-6f && (minAxisProj / maxAxisProj >= 0.30f);
+
+                if (twoAxisRadial && radialCoherence >= 0.60f && radialDelta >= 0.1195f && meanRadialMag >= meaningfulMag)
+                    return true;
+
+                bool bothRadiiShrink = shrinkShapeOkRaw
+                    && sumRadialProj < 0f && sumRadialProjDem < 0f
+                    && ratioX <= 0.88f && ratioY <= 0.88f && ratioR <= 0.82f;
+                bool bothRadiiExpand = expandShapeOk
+                    && sumRadialProj > 0f && sumRadialProjDem > 0f
+                    && ratioR <= 4.0f && ratioXDem >= 1.12f && ratioYDem >= 1.12f && ratioRDem >= 1.18f;
+                if ((bothRadiiShrink || bothRadiiExpand) && radialCoherence >= 0.45f && meanRadialMag >= 1e-4f)
+                    return true;
+
+                // Optional cat-eye / horizontal-slit pupil shrink strictly on iris/eyeMaterials (never vertical blink).
+                if (allowHorizontalSlit && !requireStrong2DCollapse
+                    && sumAbsDispX / (sumAbsDispY + sumAbsFwd + 1e-6f) >= 2.0f
+                    && MathF.Abs(radXProj) / sumDispLen >= 0.65f
+                    && MathF.Abs(ratioX - 1f) >= 0.15f
+                    && MathF.Abs(ratioXDem - 1f) >= 0.15f
+                    && (radXProj * radXProjDem > 0f)
+                    && MathF.Abs(radXProj) / radialSamples >= meaningfulMag)
+                    return true;
+            }
 
             // 2. Demeaned radial scaling check: catches iris shrink/expand accompanied by rigid tangent-plane translation,
-            // while ensuring pure rigid translation (tiny demeaned energy relative to meanDPlane or beforeRmsR) never triggers.
-            if (meanDPlaneLen > 1e-5f && sumDispLenDemPlane > 1e-6f && sumDispLenDem3 > 1e-6f)
+            // AND when raw motion is Z-axis dominant, ONLY catches deep 2D inward collapse retracting backward into the head
+            // (dot(meanDisp3, headForward) < 0, e.g. shrinking & hiding normal irises behind stylized eyes) while strictly
+            // rejecting forward-popping decals/tears/blushes.
+            if (rawForwardDominant && Vector3.Dot(meanDisp3, headForward) >= 0f)
+                return false;
+
+            bool hasRigidShift = rawForwardDominant ? meanDisp3Len > 1e-5f : meanDPlaneLen > 1e-5f;
+            if (hasRigidShift && sumDispLenDemPlane > 1e-6f && sumDispLenDem3 > 1e-6f)
             {
                 bool nonTrivialDeformation = meanDemPlane >= beforeRmsR * 0.08f
                     && sumAbsFwdDem / sumDispLenDem3 < 0.65f;
@@ -1768,23 +2169,43 @@ internal static partial class MorphSafety
                     float radialDeltaDem = MathF.Abs(ratioRDem - 1f);
                     float meanRadialMagDem = MathF.Abs(sumRadialProjDem) / radialSamples;
 
-                    bool twoAxisShrinkDem = radXProjDem < 0f && radYProjDem < 0f && ratioXDem <= 0.92f && ratioYDem <= 0.92f;
-                    bool twoAxisExpandDem = radXProjDem > 0f && radYProjDem > 0f && ratioXDem >= 1.08f && ratioYDem >= 1.08f;
+                    if (rawForwardDominant)
+                    {
+                        return sumRadialProjDem < 0f
+                            && ratioXDem <= 0.60f && ratioYDem <= 0.60f && ratioRDem <= 0.62f
+                            && radialCoherenceDem >= 0.60f
+                            && meanRadialMagDem >= meaningfulMag;
+                    }
+
                     float maxAxisProjDem = MathF.Max(MathF.Abs(radXProjDem), MathF.Abs(radYProjDem));
                     float minAxisProjDem = MathF.Min(MathF.Abs(radXProjDem), MathF.Abs(radYProjDem));
+                    bool demCircularIsoShrink = ratioXDem <= 0.78f && ratioYDem <= 0.78f
+                        && MathF.Abs(ratioXDem - ratioYDem) <= 0.10f
+                        && maxAxisProjDem > 1e-6f && minAxisProjDem >= 0.65f * maxAxisProjDem
+                        && radialCoherenceDem >= 0.80f;
+                    bool shrinkShapeOkDem = requireStrong2DCollapse
+                        ? ((ratioXDem <= 0.60f && ratioYDem <= 0.60f) || demCircularIsoShrink)
+                        : baseShrinkShapeOk;
+
+                    bool twoAxisShrinkDem = shrinkShapeOkDem
+                        && radXProjDem < 0f && radYProjDem < 0f && ratioXDem <= 0.92f && ratioYDem <= 0.92f;
+                    bool twoAxisExpandDem = expandShapeOk
+                        && radXProjDem > 0f && radYProjDem > 0f && ratioXDem >= 1.08f && ratioYDem >= 1.08f;
                     bool twoAxisRadialDem = (twoAxisShrinkDem || twoAxisExpandDem)
                         && maxAxisProjDem > 1e-6f
-                        && (minAxisProjDem / maxAxisProjDem >= 0.15f);
+                        && (minAxisProjDem / maxAxisProjDem >= 0.30f);
 
                     if (twoAxisRadialDem && radialCoherenceDem >= 0.60f && radialDeltaDem >= 0.1195f && meanRadialMagDem >= meaningfulMag)
                         return true;
 
-                    bool bothRadiiShrinkDem = sumRadialProjDem < 0f && ratioXDem <= 0.88f && ratioYDem <= 0.88f && ratioRDem <= 0.82f;
-                    bool bothRadiiExpandDem = sumRadialProjDem > 0f && ratioXDem >= 1.12f && ratioYDem >= 1.12f && ratioRDem >= 1.18f;
+                    bool bothRadiiShrinkDem = shrinkShapeOkDem
+                        && sumRadialProjDem < 0f && ratioXDem <= 0.88f && ratioYDem <= 0.88f && ratioRDem <= 0.82f;
+                    bool bothRadiiExpandDem = expandShapeOk
+                        && sumRadialProjDem > 0f && ratioXDem >= 1.12f && ratioYDem >= 1.12f && ratioRDem >= 1.18f;
                     if ((bothRadiiShrinkDem || bothRadiiExpandDem) && radialCoherenceDem >= 0.45f && meanRadialMagDem >= 1e-4f)
                         return true;
 
-                    if (allowHorizontalSlit
+                    if (allowHorizontalSlit && !requireStrong2DCollapse
                         && sumAbsDispXDem / (sumAbsDispYDem + sumAbsFwdDem + 1e-6f) >= 2.0f
                         && MathF.Abs(radXProjDem) / sumDispLenDem3 >= 0.65f
                         && MathF.Abs(ratioXDem - 1f) >= 0.15f
@@ -2355,13 +2776,22 @@ internal static partial class MorphSafety
 
         private bool DetermineIsHeadRelevant(MorphRawData raw)
         {
-            // 1. Position vertices in faceMaterials or inside padded head bounding box.
+            // 1. Position vertices in faceMaterials or inside padded head bounding box (rest OR deformed position,
+            // catching head decals collapsed at world origin at rest that translate into the head region).
+            if (raw.HasDeformedHeadPos) return true;
             foreach (int v in raw.PositionVertices)
             {
                 if (isFaceVertex[v]) return true;
                 var p = model.Vertices[v].Position;
-                if (hasHeadBounds && IsFiniteVec3(p) && InsideBox(p, paddedHeadMin, paddedHeadMax))
+                if (!hasHeadBounds || !IsFiniteVec3(p)) continue;
+                if (InsideBox(p, paddedHeadMin, paddedHeadMax))
                     return true;
+                if (raw.PrimaryPosDeltas.TryGetValue(v, out var d) && IsFiniteVec3(d))
+                {
+                    var deformed = p + d;
+                    if (IsFiniteVec3(deformed) && InsideBox(deformed, paddedHeadMin, paddedHeadMax))
+                        return true;
+                }
             }
 
             // 2. UV vertices on facial/eye vertices or inside padded head bounding box.
@@ -2458,10 +2888,26 @@ internal static partial class MorphSafety
             Vector3 centroid;
             float meanAbsX;
             if (!TryComputeRepresentativeCentroid(raw, out centroid, out meanAbsX))
-                return "unknown";
+            {
+                if (!raw.HasDeformedHeadPos)
+                    return "unknown";
+                centroid = raw.DeformedHeadCentroid;
+                meanAbsX = raw.DeformedHeadMeanAbsX;
+            }
 
             if (hasHeadBounds && raw.EyeMaterialVertexFraction < 0.40f && !InsideBox(centroid, paddedHeadMin, paddedHeadMax))
-                return "body";
+            {
+                if (TryComputeDeformedRepresentativeCentroid(raw, out var defCentroid, out float defMeanAbsX)
+                    && InsideBox(defCentroid, paddedHeadMin, paddedHeadMax))
+                {
+                    centroid = defCentroid;
+                    meanAbsX = defMeanAbsX;
+                }
+                else
+                {
+                    return "body";
+                }
+            }
 
             return ClassifyHeadPointRegion(
                 centroid,
@@ -2537,6 +2983,51 @@ internal static partial class MorphSafety
 
             // Between eye band and mouth band.
             return meanAbsX > lateralThreshold ? "cheek" : "nose";
+        }
+
+        private bool TryComputeDeformedRepresentativeCentroid(MorphRawData raw, out Vector3 centroid, out float meanAbsX)
+        {
+            if (raw.PrimaryPosDeltas.Count > 0)
+            {
+                Vector3 weightedPos = Vector3.Zero;
+                float weightSum = 0f;
+                float absXSum = 0f;
+                foreach (var (v, d) in raw.PrimaryPosDeltas)
+                {
+                    var p = model.Vertices[v].Position;
+                    if (!IsFiniteVec3(p) || !IsFiniteVec3(d)) continue;
+                    var def = p + d;
+                    if (!IsFiniteVec3(def)) continue;
+                    float w = d.Length();
+                    if (w <= 0f) continue;
+                    weightedPos += def * w;
+                    absXSum += MathF.Abs(def.X - headCenterX) * w;
+                    weightSum += w;
+                }
+                if (weightSum > 0f)
+                {
+                    var primaryDef = weightedPos / weightSum;
+                    if (!hasHeadBounds || InsideBox(primaryDef, paddedHeadMin, paddedHeadMax))
+                    {
+                        centroid = primaryDef;
+                        meanAbsX = absXSum / weightSum;
+                        return true;
+                    }
+                }
+            }
+
+            // Fallback across all expanded Position branches (e.g. Flip morph where a secondary slot moves
+            // an origin-collapsed decal into head bounds while PrimaryPosDeltas is empty or on the body).
+            if (raw.HasDeformedHeadPos)
+            {
+                centroid = raw.DeformedHeadCentroid;
+                meanAbsX = raw.DeformedHeadMeanAbsX;
+                return true;
+            }
+
+            centroid = Vector3.Zero;
+            meanAbsX = 0f;
+            return false;
         }
 
         private bool TryComputeRepresentativeCentroid(MorphRawData raw, out Vector3 centroid, out float meanAbsX)

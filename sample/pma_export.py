@@ -2280,7 +2280,7 @@ def test_suite_9_round2_regressions():
     ]))
     assert_preflight_parity(pmm_blank_bone, "blank bone name")
 
-    # (e) Bound duplicate PMX morph names
+    # (e) Bound animated duplicate PMX morph names (non-zero weight=0.5 blocks export)
     (r22 / "dup_morph.pmx").write_bytes(build_pmx(
         name="DupMorph", vertices=vp_r2, faces=fp_r2,
         bones=[("root", "root", ZERO_V, -1, 0, 0x1E, b"")],
@@ -2291,7 +2291,11 @@ def test_suite_9_round2_regressions():
     ))
     pmm_dup_morph = r22 / "dup_morph.pmm"
     pmm_dup_morph.write_bytes(build_pmm_v2([
-        dict(index=0, name="DupMorph", pmx_path="dup_morph.pmx", bone_names=["root"], morph_names=["dup_m"]),
+        dict(
+            index=0, name="DupMorph", pmx_path="dup_morph.pmx",
+            bone_names=["root"], morph_names=["dup_m"],
+            morph_tracks={0: [(0, 0.0), (10, 0.5)]},
+        ),
     ]))
     assert_preflight_parity(pmm_dup_morph, "duplicate morph")
 

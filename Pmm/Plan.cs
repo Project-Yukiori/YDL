@@ -155,7 +155,8 @@ sealed class ScopeConverter : JsonConverter<Scope>
 
 record Edit(string Track, int Frame, string Action, double[] Values,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AllowBoundary = null);
-record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Step[] History);
+record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Step[] History,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AllowMissingDependencies = null);
 
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
 [JsonConverter(typeof(StepConverter))]
@@ -222,6 +223,7 @@ static class Plan
                 || (Clock.TryParseActorTrack(id, out int trackActor) && scope.AllowsActor(trackActor)
                     && Clock.TryGetTrack(t, id, out _));
             Require(ok, "outside actor " + id);
+            if (t.IsAmbiguousMorph(id)) _ = t.Bound(id);
         }
         foreach (int slot in scope.OutsideParentSlots ?? [])
             Require((uint)slot<t.Doc.Models.Single(m=>m.Index==scope.Actor).OutsideParentSubjectBoneIndices.Count,
@@ -230,8 +232,11 @@ static class Plan
             Require(t.Doc.Accessories.Any(a=>a.Index==id),"unknown accessory authorization");
         var known = Clock.Tracks(t).Select(pair => pair.Key).ToHashSet();
         foreach (var g in scope.Locks)
+        {
             Require(known.Contains(g.Track) && g.Start >= 0 && g.Start < g.End &&
                 g.Pin is null or "absolute" or "relative", "invalid manual lock " + g.Track);
+            if (t.IsAmbiguousMorph(g.Track)) _ = t.Bound(g.Track);
+        }
         var camera = t.Tracks["camera"].Select(k => k.Frame).ToHashSet();
         var reserved = new HashSet<int>();
         foreach (int a in scope.Cuts ?? [])

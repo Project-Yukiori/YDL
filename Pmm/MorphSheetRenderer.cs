@@ -46,7 +46,7 @@ internal static class MorphSheetRenderer
         string Antialiasing,
         int ShadowResolution,
         bool IncludeOtherPanel,
-        bool AllowMissingDependencies,
+        bool? AllowMissingDependencies,
         int[]? MorphIndices);
 
     private readonly record struct PortraitCameraSpec(
@@ -206,7 +206,7 @@ internal static class MorphSheetRenderer
             Antialiasing: antialiasing,
             ShadowResolution: shadowResolution,
             IncludeOtherPanel: req.IncludeOtherPanel ?? true,
-            AllowMissingDependencies: req.AllowMissingDependencies ?? false,
+            AllowMissingDependencies: req.AllowMissingDependencies,
             MorphIndices: morphIndices);
     }
 
@@ -274,7 +274,7 @@ internal static class MorphSheetRenderer
         bool isCpu = rendererMode == "cpu";
 
         cli?.At("open", 1);
-        var (sourcePmx, fullPmxPath) = LoadSourcePmx(
+        var (sourcePmx, fullPmxPath, bookAllowMissing, isExternal) = LoadSourcePmx(
             inputPath,
             isPmx,
             isYdlp,
@@ -284,15 +284,30 @@ internal static class MorphSheetRenderer
             cli,
             requestArgIndex);
 
+        string modelDir = Path.GetDirectoryName(fullPmxPath)!;
+        if (!isYdlp)
+        {
+            cli?.At("open", 1);
+            foreach (string token in PmxOriginalStyleAdapter.RequestedTextures(sourcePmx))
+            {
+                if (!PmaClassifier.IsBenignLocalOutsideTexture(modelDir, token, isExternal))
+                {
+                    string resolvedTex = ExternalPmx.ValidateModelTexture(modelDir, token, external: isExternal);
+                    YukioriRender.RejectReparsePointsSafe(resolvedTex);
+                    Require(!Directory.Exists(resolvedTex), isExternal ? "unsafe external texture" : "unsafe texture path");
+                }
+            }
+        }
+
         var analysis = MorphSafety.AnalyzeModel(sourcePmx);
 
         cli?.At("request", requestArgIndex);
         var selected = SelectMorphs(sourcePmx, analysis, opts);
 
         cli?.At("render");
-        string modelDir = Path.GetDirectoryName(fullPmxPath)!;
         var syntheticPmx = CloneWithSyntheticMorphNames(sourcePmx);
-        var restScene = BuildRestScene(syntheticPmx, modelDir, opts.AllowMissingDependencies);
+        bool effectiveAllowMissing = opts.AllowMissingDependencies ?? bookAllowMissing;
+        var restScene = BuildRestScene(syntheticPmx, modelDir, effectiveAllowMissing);
         var portraitCamera = ComputePortraitCamera(sourcePmx);
         var actorVmd = BuildActorVmd(syntheticPmx, selected);
         var sceneMotion = BuildSceneMotion(portraitCamera);
@@ -533,7 +548,7 @@ internal static class MorphSheetRenderer
         }
     }
 
-    private static (PmxModel Model, string FullPath) LoadSourcePmx(
+    private static (PmxModel Model, string FullPath, bool BookAllowMissingDependencies, bool IsExternal) LoadSourcePmx(
         string inputPath,
         bool isPmx,
         bool isYdlp,
@@ -548,7 +563,7 @@ internal static class MorphSheetRenderer
             string fullPmx = YukioriRender.GetFullPathSafe(inputPath, "invalid input path");
             YukioriRender.RejectReparsePointsSafe(fullPmx);
             Require(File.Exists(fullPmx), "PMX input file not found");
-            return (ReadPmxSafe(fullPmx), fullPmx);
+            return (ReadPmxSafe(fullPmx), fullPmx, false, false);
         }
 
         if (isYdlp)
@@ -569,7 +584,7 @@ internal static class MorphSheetRenderer
             Require(opened.Current.Models.TryGetValue(actorIndex, out var pair), $"unknown actor {actorIndex}");
             string fullPmx = YukioriRender.GetFullPathSafe(pair.Path, "invalid model path");
             YukioriRender.RejectReparsePointsSafe(fullPmx);
-            return (pair.Model, fullPmx);
+            return (pair.Model, fullPmx, opened.Book.AllowMissingDependencies == true, false);
         }
 
         var (doc, folder) = OpenTemplateSafe(inputPath, pmmCodePage!.Value, selection);
@@ -579,13 +594,15 @@ internal static class MorphSheetRenderer
         Require(pmmModel != null, $"unknown actor {pmmActorIndex}");
 
         cli?.At("open", 1);
-        string? resolved = selection?.FileFor(pmmModel!) ?? ModelTexturePath.Resolve(folder, pmmModel!.Path.Value);
+        string? externalPath = selection?.FileFor(pmmModel!);
+        bool isExternal = externalPath != null;
+        string? resolved = externalPath ?? ModelTexturePath.Resolve(folder, pmmModel!.Path.Value);
         Require(resolved != null, "model path outside project");
         string fullPmmModelPath = YukioriRender.GetFullPathSafe(resolved!, "invalid model path");
         YukioriRender.RejectReparsePointsSafe(fullPmmModelPath);
         Require(File.Exists(fullPmmModelPath), "model PMX file not found");
         Require(Path.GetExtension(fullPmmModelPath).Equals(".pmx", StringComparison.OrdinalIgnoreCase), "requires PMX model");
-        return (ReadPmxSafe(fullPmmModelPath), fullPmmModelPath);
+        return (ReadPmxSafe(fullPmmModelPath), fullPmmModelPath, false, isExternal);
     }
 
     private static PmxModel ReadPmxSafe(string fullPath)
@@ -1088,17 +1105,28 @@ internal static class MorphSheetRenderer
         float totalHeight = hasAllBounds ? MathF.Max(allMax.Y - allMin.Y, 0f) : 0f;
         float totalWidth = hasAllBounds ? MathF.Max(allMax.X - allMin.X, 0f) : 0f;
 
+        Vector3? headBonePos = FindHeadBonePosition(model);
+        bool hasStandingHeadFloor = headBonePos is { } hb && float.IsFinite(hb.Y) && hb.Y > 2.0f;
+        float headFloorY = hasStandingHeadFloor
+            ? headBonePos!.Value.Y - MathF.Max(4.0f, 0.35f * totalHeight)
+            : float.NegativeInfinity;
+
         bool hasFacialBounds = TryComputeFacialMaterialBounds(
             model,
+            hasStandingHeadFloor,
+            headFloorY,
             out var facialMin,
             out var facialMax,
             out bool hasFaceSurface);
 
         bool hasHeadBoneBounds = TryComputeHeadBoneVertexBounds(
             model,
+            hasStandingHeadFloor,
+            headFloorY,
             out var headMin,
             out var headMax,
-            out Vector3? headBonePos);
+            out Vector3? resolvedHeadBonePos);
+        headBonePos ??= resolvedHeadBonePos;
 
         string source;
         Vector3 boxMin;
@@ -1193,8 +1221,24 @@ internal static class MorphSheetRenderer
             BoxMax: boxMax);
     }
 
+    private static bool IsCollapsedOrBelowStandingHeadFloor(Vector3 p, bool hasFloor, float floorY) =>
+        hasFloor && (p.LengthSquared() < 1e-4f || p.Y < floorY);
+
+    private static Vector3? FindHeadBonePosition(PmxModel model)
+    {
+        for (int i = 0; i < model.Bones.Count; i++)
+        {
+            var bone = model.Bones[i];
+            if ((IsHeadBoneName(bone.Name) || IsHeadBoneName(bone.EnglishName)) && IsFiniteBounded(bone.Position))
+                return bone.Position;
+        }
+        return null;
+    }
+
     private static bool TryComputeFacialMaterialBounds(
         PmxModel model,
+        bool hasStandingHeadFloor,
+        float headFloorY,
         out Vector3 min,
         out Vector3 max,
         out bool hasFaceSurface)
@@ -1207,9 +1251,35 @@ internal static class MorphSheetRenderer
             return false;
 
         var hints = PmxMaterialRoleHints.From(model);
-        int faceStart = 0;
-        int vertHits = 0;
+        var filtMin = new Vector3(float.PositiveInfinity);
+        var filtMax = new Vector3(float.NegativeInfinity);
+        int filtHits = 0;
+        bool filtFaceSurface = false;
 
+        var rawMin = new Vector3(float.PositiveInfinity);
+        var rawMax = new Vector3(float.NegativeInfinity);
+        int rawHits = 0;
+        bool rawFaceSurface = false;
+
+        void AccumulateFacialVertex(int index, bool isFaceShell)
+        {
+            if ((uint)index >= (uint)model.Vertices.Count) return;
+            Vector3 p = model.Vertices[index].Position;
+            if (!IsFiniteBounded(p)) return;
+            rawMin = Vector3.Min(rawMin, p);
+            rawMax = Vector3.Max(rawMax, p);
+            rawHits++;
+            if (isFaceShell) rawFaceSurface = true;
+            if (!IsCollapsedOrBelowStandingHeadFloor(p, hasStandingHeadFloor, headFloorY))
+            {
+                filtMin = Vector3.Min(filtMin, p);
+                filtMax = Vector3.Max(filtMax, p);
+                filtHits++;
+                if (isFaceShell) filtFaceSurface = true;
+            }
+        }
+
+        int faceStart = 0;
         for (int m = 0; m < model.Materials.Count; m++)
         {
             var mat = model.Materials[m];
@@ -1224,13 +1294,12 @@ internal static class MorphSheetRenderer
                 var evidence = hints.For(m, mat);
                 if (IsFacialMaterial(mat, evidence, out bool isFaceShell))
                 {
-                    if (isFaceShell) hasFaceSurface = true;
                     for (int f = faceStart; f < faceStart + faceCount; f++)
                     {
                         var tri = model.Faces[f];
-                        if (AccumulateVertex(model, tri.A, ref min, ref max)) vertHits++;
-                        if (AccumulateVertex(model, tri.B, ref min, ref max)) vertHits++;
-                        if (AccumulateVertex(model, tri.C, ref min, ref max)) vertHits++;
+                        AccumulateFacialVertex(tri.A, isFaceShell);
+                        AccumulateFacialVertex(tri.B, isFaceShell);
+                        AccumulateFacialVertex(tri.C, isFaceShell);
                     }
                 }
             }
@@ -1238,8 +1307,14 @@ internal static class MorphSheetRenderer
             faceStart += faceCount;
         }
 
+        bool useFiltered = hasStandingHeadFloor && filtHits > 0;
+        int vertHits = useFiltered ? filtHits : rawHits;
         if (vertHits < 3)
             return false;
+
+        min = useFiltered ? filtMin : rawMin;
+        max = useFiltered ? filtMax : rawMax;
+        hasFaceSurface = useFiltered ? filtFaceSurface : rawFaceSurface;
 
         Vector3 span = max - min;
         return IsFinite(min) && IsFinite(max) && MathF.Max(span.X, span.Y) > 1e-4f;
@@ -1303,6 +1378,8 @@ internal static class MorphSheetRenderer
 
     private static bool TryComputeHeadBoneVertexBounds(
         PmxModel model,
+        bool hasStandingHeadFloor,
+        float headFloorY,
         out Vector3 min,
         out Vector3 max,
         out Vector3? headBonePosition)
@@ -1333,7 +1410,13 @@ internal static class MorphSheetRenderer
         if (headOrEyeBones.Count == 0)
             return false;
 
-        int hits = 0;
+        var filtMin = new Vector3(float.PositiveInfinity);
+        var filtMax = new Vector3(float.NegativeInfinity);
+        int filtHits = 0;
+        var rawMin = new Vector3(float.PositiveInfinity);
+        var rawMax = new Vector3(float.NegativeInfinity);
+        int rawHits = 0;
+
         for (int v = 0; v < model.Vertices.Count; v++)
         {
             var vertex = model.Vertices[v];
@@ -1353,14 +1436,25 @@ internal static class MorphSheetRenderer
             }
             if (totalWeight > 0f && headWeight >= totalWeight * 0.5f)
             {
-                min = Vector3.Min(min, vertex.Position);
-                max = Vector3.Max(max, vertex.Position);
-                hits++;
+                rawMin = Vector3.Min(rawMin, vertex.Position);
+                rawMax = Vector3.Max(rawMax, vertex.Position);
+                rawHits++;
+                if (!IsCollapsedOrBelowStandingHeadFloor(vertex.Position, hasStandingHeadFloor, headFloorY))
+                {
+                    filtMin = Vector3.Min(filtMin, vertex.Position);
+                    filtMax = Vector3.Max(filtMax, vertex.Position);
+                    filtHits++;
+                }
             }
         }
 
+        bool useFiltered = hasStandingHeadFloor && filtHits > 0;
+        int hits = useFiltered ? filtHits : rawHits;
         if (hits < 3)
             return false;
+
+        min = useFiltered ? filtMin : rawMin;
+        max = useFiltered ? filtMax : rawMax;
 
         Vector3 span = max - min;
         return IsFinite(min) && IsFinite(max) && MathF.Max(span.X, span.Y) > 1e-4f;
@@ -1398,16 +1492,6 @@ internal static class MorphSheetRenderer
         if (hits < 3) return false;
         Vector3 span = max - min;
         return IsFinite(min) && IsFinite(max) && MathF.Max(span.X, span.Y) > 1e-4f;
-    }
-
-    private static bool AccumulateVertex(PmxModel model, int index, ref Vector3 min, ref Vector3 max)
-    {
-        if ((uint)index >= (uint)model.Vertices.Count) return false;
-        Vector3 p = model.Vertices[index].Position;
-        if (!IsFiniteBounded(p)) return false;
-        min = Vector3.Min(min, p);
-        max = Vector3.Max(max, p);
-        return true;
     }
 
     private static bool IsHeadBoneName(string? name)

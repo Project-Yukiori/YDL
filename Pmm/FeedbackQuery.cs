@@ -60,7 +60,7 @@ static class FeedbackQuery
             if (scoped) keys = keys.Where(k => k.Frame >= scope.Start && k.Frame < scope.End).ToArray();
             bool noBinding = track == "camera" || Clock.TryParseStateTrack(track, out _);
             return (object)new { track, count = keys.Length, first = keys.FirstOrDefault()?.Frame,
-                last = keys.LastOrDefault()?.Frame, binding = noBinding ? null : t.Bound(track) };
+                last = keys.LastOrDefault()?.Frame, binding = noBinding ? null : (t.TryBound(track, out var binding) ? binding : null) };
         });
         var actorHashes = scope.EffectiveActors()
             .ToDictionary(a => a.ToString(CultureInfo.InvariantCulture), a => ModelProfile.ModelHash(t, a));

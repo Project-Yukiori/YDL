@@ -763,6 +763,18 @@ static class PmaClassifier
             }
         }
 
+        var morphBinding = AnalyzeMorphBindings(model, pmx);
+        if (!morphBinding.HasAmbiguousEncoding && !morphBinding.HasUsedDuplicateMorph
+            && !morphBinding.HasInvalidMorphTrackLinks && morphBinding.UnusedDuplicateSlots.Length > 0)
+        {
+            signals.Add(new PmaClassifySignal(
+                "binding",
+                "unused-duplicate-morphs",
+                "none",
+                0,
+                FormattableString.Invariant($"{morphBinding.UnusedDuplicateSlots.Length} unused duplicate morph slot(s) ignored (all weights 0)")));
+        }
+
         SceneLightingEditor.ValidatePurpose("classify", finalRole, environmentIndoor, physicalStage);
 
         var purpose = new ModelPurpose(finalRole, environmentIndoor, physicalStage);
@@ -851,10 +863,12 @@ static class PmaClassifier
                     issues.Add(FormattableString.Invariant($"actor {m.Index} PMX contains duplicate morph names"));
                 if (HasInvalidIkSwitchBoneName(m, pmx, doc.AnsiCodePage))
                     issues.Add(FormattableString.Invariant($"actor {m.Index} IK bone name exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}"));
-                if (externalActors is not null && externalActors.Contains(m.Index) && resolvedPath is not null
-                    && HasUnsafeExternalTextureReference(pmx, resolvedPath))
+                bool isExternal = externalActors is not null && externalActors.Contains(m.Index);
+                if (resolvedPath is not null && HasUnsafeTextureReference(pmx, resolvedPath, isExternal))
                 {
-                    issues.Add(FormattableString.Invariant($"actor {m.Index} external PMX references unsafe non-texture file"));
+                    issues.Add(isExternal
+                        ? FormattableString.Invariant($"actor {m.Index} external PMX references unsafe non-texture file")
+                        : FormattableString.Invariant($"actor {m.Index} PMX references unsafe non-texture file"));
                 }
             }
 
@@ -1000,11 +1014,23 @@ static class PmaClassifier
             var b = bones[i];
             if ((b.Flags & appendMask) == 0)
                 continue;
-            if (b.AppendBoneIndex < 0 || b.AppendBoneIndex >= count || b.AppendBoneIndex == i
-                || !float.IsFinite(b.AppendWeight) || MathF.Abs(b.AppendWeight) > 1000f)
-            {
+            if (!float.IsFinite(b.AppendWeight) || MathF.Abs(b.AppendWeight) > 1000f)
                 return true;
-            }
+            // Parity with Yukiori PmxCharacterRigAdapter (6ee0d338):
+            // unassigned (-1) or self-referential (i) append source with finite bounded weight is a harmless no-op grant.
+            if (b.AppendBoneIndex == -1 || b.AppendBoneIndex == i)
+                continue;
+            if (b.AppendBoneIndex < -1 || b.AppendBoneIndex >= count)
+                return true;
+        }
+
+        static int NextAppendSource(IReadOnlyList<PmxBone> list, int idx)
+        {
+            var b = list[idx];
+            if ((b.Flags & appendMask) == 0)
+                return -1;
+            int next = b.AppendBoneIndex;
+            return (next == -1 || next == idx) ? -1 : next;
         }
 
         // Mirror CharacterRig.ValidateAppendCycles (0 = unvisited, 1 = visiting, 2 = verified acyclic).
@@ -1015,8 +1041,7 @@ static class PmaClassifier
             while (cur >= 0 && state[cur] == 0)
             {
                 state[cur] = 1;
-                var b = bones[cur];
-                cur = (b.Flags & appendMask) != 0 ? b.AppendBoneIndex : -1;
+                cur = NextAppendSource(bones, cur);
             }
             if (cur >= 0 && state[cur] == 1)
                 return true;
@@ -1024,27 +1049,128 @@ static class PmaClassifier
             while (cur >= 0 && state[cur] == 1)
             {
                 state[cur] = 2;
-                var b = bones[cur];
-                cur = (b.Flags & appendMask) != 0 ? b.AppendBoneIndex : -1;
+                cur = NextAppendSource(bones, cur);
             }
         }
 
         return false;
     }
 
-    private static bool HasAmbiguousOrDuplicateMorphBinding(PmmModel model, PmxModel pmx)
+    internal readonly record struct MorphBindingAnalysis(
+        bool HasAmbiguousEncoding,
+        bool HasUsedDuplicateMorph,
+        bool HasInvalidMorphTrackLinks,
+        int[] UnusedDuplicateSlots);
+
+    internal static MorphBindingAnalysis AnalyzeMorphBindings(PmmModel model, PmxModel pmx)
     {
         if (model.MorphNames.Count == 0)
-            return false;
+            return new MorphBindingAnalysis(false, false, false, []);
+
+        var pmxCounts = new Dictionary<string, int>(pmx.Morphs.Count, StringComparer.Ordinal);
+        foreach (var morph in pmx.Morphs)
+        {
+            pmxCounts.TryGetValue(morph.Name, out int c);
+            pmxCounts[morph.Name] = c + 1;
+        }
+
+        bool hasAmbiguousEncoding = false;
+        var slotsByMatchedName = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+
+        for (int i = 0; i < model.MorphNames.Count; i++)
+        {
+            var candidates = PmmNameResolver.DecodeCandidates(model.MorphNames[i]);
+            string? firstMatch = null;
+            bool multiDistinct = false;
+            foreach (var cand in candidates)
+            {
+                if (!pmxCounts.ContainsKey(cand.Value))
+                    continue;
+                if (firstMatch is null)
+                {
+                    firstMatch = cand.Value;
+                }
+                else if (!string.Equals(firstMatch, cand.Value, StringComparison.Ordinal))
+                {
+                    multiDistinct = true;
+                    break;
+                }
+            }
+
+            if (multiDistinct)
+            {
+                hasAmbiguousEncoding = true;
+                continue;
+            }
+
+            if (firstMatch is not null)
+            {
+                if (!slotsByMatchedName.TryGetValue(firstMatch, out var list))
+                {
+                    list = new List<int>(2);
+                    slotsByMatchedName[firstMatch] = list;
+                }
+                list.Add(i);
+            }
+        }
+
+        var duplicateSlots = new List<int>();
+        foreach (var (name, slots) in slotsByMatchedName)
+        {
+            if (pmxCounts[name] > 1 || slots.Count > 1)
+                duplicateSlots.AddRange(slots);
+        }
+
+        if (duplicateSlots.Count == 0)
+            return new MorphBindingAnalysis(hasAmbiguousEncoding, false, false, []);
+
+        bool[] trackUsed = new bool[model.MorphNames.Count];
         try
         {
-            _ = PmmNameResolver.ResolveTable(model.MorphNames, pmx.Morphs.Select(f => f.Name), "morph");
-            return false;
+            foreach (var (key, track) in PmmMotionAdapter.ResolveTracks(
+                model.InitialMorphKeyframes, model.MorphKeyframes, model.MorphNames.Count, "morph"))
+            {
+                if ((uint)track < (uint)trackUsed.Length
+                    && (!float.IsFinite(key.Weight) || MathF.Abs(key.Weight) > 0f))
+                {
+                    trackUsed[track] = true;
+                }
+            }
         }
         catch (InvalidDataException)
         {
-            return true;
+            return new MorphBindingAnalysis(hasAmbiguousEncoding, false, true, []);
         }
+
+        int stateCount = Math.Min(model.MorphNames.Count, model.MorphStates.Count);
+        for (int slot = 0; slot < stateCount; slot++)
+        {
+            float weight = model.MorphStates[slot].Weight;
+            if (!float.IsFinite(weight) || MathF.Abs(weight) > 0f)
+                trackUsed[slot] = true;
+        }
+
+        bool hasUsedDuplicate = false;
+        var unusedDuplicateSlots = new List<int>(duplicateSlots.Count);
+        foreach (int slot in duplicateSlots)
+        {
+            if (trackUsed[slot])
+                hasUsedDuplicate = true;
+            else
+                unusedDuplicateSlots.Add(slot);
+        }
+
+        return new MorphBindingAnalysis(
+            hasAmbiguousEncoding,
+            hasUsedDuplicate,
+            false,
+            unusedDuplicateSlots.ToArray());
+    }
+
+    private static bool HasAmbiguousOrDuplicateMorphBinding(PmmModel model, PmxModel pmx)
+    {
+        var analysis = AnalyzeMorphBindings(model, pmx);
+        return analysis.HasAmbiguousEncoding || analysis.HasUsedDuplicateMorph || analysis.HasInvalidMorphTrackLinks;
     }
 
     private static bool HasInvalidIkSwitchBoneName(PmmModel model, PmxModel pmx, int codePage)
@@ -1120,7 +1246,44 @@ static class PmaClassifier
         return false;
     }
 
-    private static bool HasUnsafeExternalTextureReference(PmxModel pmx, string resolvedPath)
+    internal static bool IsBenignLocalOutsideTexture(string modelDir, string token, bool external)
+    {
+        if (external || string.IsNullOrEmpty(token))
+            return false;
+        if (token[0] is '/' or '\\' || token[^1] is '/' or '\\')
+            return false;
+        if (!ExternalPmx.IsAllowedTextureExtension(token))
+            return false;
+        if (!AssetPathSafety.TryValidatePath(token, allowParentTraversal: true, out _))
+            return false;
+        if (Path.IsPathRooted(token) || token.Contains(':'))
+            return false;
+
+        bool seenNonParent = false;
+        int segStart = 0;
+        for (int i = 0; i <= token.Length; i++)
+        {
+            if (i < token.Length && token[i] is not ('/' or '\\'))
+                continue;
+            ReadOnlySpan<char> seg = token.AsSpan(segStart, i - segStart);
+            segStart = i + 1;
+            if (seg.IsEmpty)
+                continue;
+            if (seg.SequenceEqual(".."))
+            {
+                if (seenNonParent)
+                    return false;
+                continue;
+            }
+            if (seg.SequenceEqual(".") || seg[^1] is '.' or ' ')
+                return false;
+            seenNonParent = true;
+        }
+
+        return ModelTexturePath.Resolve(modelDir, token) is null;
+    }
+
+    private static bool HasUnsafeTextureReference(PmxModel pmx, string resolvedPath, bool external)
     {
         string? modelDir;
         try
@@ -1137,11 +1300,11 @@ static class PmaClassifier
 
         foreach (string token in PmxOriginalStyleAdapter.RequestedTextures(pmx))
         {
-            if (ModelTexturePath.Resolve(modelDir, token) is null)
+            if (IsBenignLocalOutsideTexture(modelDir, token, external))
                 continue;
             try
             {
-                _ = ExternalPmx.Texture(modelDir, token);
+                _ = ExternalPmx.ValidateModelTexture(modelDir, token, external: external);
             }
             catch (InvalidDataException)
             {

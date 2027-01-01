@@ -33,6 +33,10 @@ try
     {
         var inspection = template.Inspect();
         if (cli == null) Print(inspection);
+        else if (template.MissingTextureCount > 0)
+            cli.Success(new { sha256 = Hash(template.Bytes), actorCount = template.Doc.Models.Count,
+                trackCount = template.Tracks.Count, codePage = template.Doc.AnsiCodePage,
+                missingDependencies = template.MissingTextureCount });
         else cli.Success(new { sha256 = Hash(template.Bytes), actorCount = template.Doc.Models.Count,
             trackCount = template.Tracks.Count, codePage = template.Doc.AnsiCodePage });
     }
@@ -143,19 +147,27 @@ try
             if (cli == null) Print(inventory);
             else cli.Success(inventory);
             break;
-        case ["inspect", var input, var page]:
-            Inspect(new Template(input, Page(page), selection: selection));
+        case ["inspect", _, _]:
+        case ["inspect", _, _, "--allow-missing-dependencies"]:
+            Inspect(new Template(args[1], Page(args[2]), selection: selection,
+                allowMissingDependencies: args.Length == 4));
             break;
-        case ["import", var input, var page, var policy, var output]:
+        case ["import", _, _, _, _]:
+        case ["import", _, _, _, _, "--allow-missing-dependencies"]:
+            string importInput = args[1], importPage = args[2], importPolicy = args[3], importOutput = args[4];
+            bool allowMissing = args.Length == 6;
             cli?.At("arguments", 1);
-            Require(Path.GetExtension(input).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
-            var source = new Template(input, Page(page), selection: selection);
+            Require(Path.GetExtension(importInput).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
+            var source = new Template(importInput, Page(importPage), selection: selection,
+                allowMissingDependencies: allowMissing);
             cli?.At("scope", 3, jsonInput: true);
-            var scope = Load<Scope>(policy);
+            var scope = Load<Scope>(importPolicy);
             cli?.At("scope", 3);
             Plan.Validate(source, scope);
             cli?.At("save", 4);
-            Save(input, output, new(Format, Path.GetFileName(input), source.Doc.AnsiCodePage, Hash(source.Bytes), source.Files, scope, []));
+            Save(importInput, importOutput, new(Format, Path.GetFileName(importInput), source.Doc.AnsiCodePage,
+                Hash(source.Bytes), source.Files, scope, [],
+                AllowMissingDependencies: allowMissing ? true : (bool?)null));
             Inspect(source);
             break;
         case ["advise", var project, var intent, var destination]:
@@ -352,7 +364,8 @@ try
             Publish(output, bytes);
             cli?.At("readback", 2);
             Require(File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes), "saved bytes changed");
-            Inspect(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files));
+            Inspect(new Template(output, saved.Book.Page, selection: selection, expected: saved.Book.Files,
+                allowMissingDependencies: saved.Book.AllowMissingDependencies == true));
             break;
         case ["pma-classify", ..]:
             PmaExport.RunClassify(args, selection, cli);
@@ -381,7 +394,7 @@ try
             if (cli == null) Print(renderMorphSheetResult);
             else cli.Success(renderMorphSheetResult);
             break;
-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] [--pmx-map manifest.json ...] assets pmm page | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | vmd-copy project request.json token --accept-loss new.vmd [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page | import pmm page scope.json new.ydlp | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm | pma-classify project | pma-classify pmm page | export-pma project new.pma [--physics Bullet|BepuMmd|Bepu] [--style id] [--model-style actor=id] [--role actor=spec] [--model-header actor=name] [--indoor-lights] [--allow-missing-dependencies] [--verify] | export-pma pmm page new.pma [options...] | init-pmm recipe.json new.pmm [--emit-pmx-map new.json] | render-frames project|pma request.json newDir | render-frames pmm page request.json newDir | render-video project|pma request.json new.mp4|.avi | render-video pmm page request.json new.mp4|.avi | render-morph-sheet model.pmx|project.ydlp request.json output | render-morph-sheet pmm page request.json output");
+        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] [--pmx-map manifest.json ...] assets pmm page | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | vmd-copy project request.json token --accept-loss new.vmd [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page [--allow-missing-dependencies] | import pmm page scope.json new.ydlp [--allow-missing-dependencies] | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm | pma-classify project | pma-classify pmm page | export-pma project new.pma [--physics Bullet|BepuMmd|Bepu] [--style id] [--model-style actor=id] [--role actor=spec] [--model-header actor=name] [--indoor-lights] [--allow-missing-dependencies] [--verify] | export-pma pmm page new.pma [options...] | init-pmm recipe.json new.pmm [--emit-pmx-map new.json] | render-frames project|pma request.json newDir | render-frames pmm page request.json newDir | render-video project|pma request.json new.mp4|.avi | render-video pmm page request.json new.mp4|.avi | render-morph-sheet model.pmx|project.ydlp request.json output | render-morph-sheet pmm page request.json output");
     }
     return 0;
 }

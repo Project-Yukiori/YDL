@@ -42,9 +42,10 @@ static class Detach
         int index=scene.Bound(track).PmxIndex;
         var bone=model.Bones[index];
         const PmxBoneFlags allowed=PmxBoneFlags.AllowTranslate|PmxBoneFlags.AllowRotate;
-        const PmxBoneFlags unsupported=PmxBoneFlags.Ik|PmxBoneFlags.AppendRotate|PmxBoneFlags.AppendTranslate|
+        const PmxBoneFlags unsupported=PmxBoneFlags.Ik|
             PmxBoneFlags.FixedAxis|PmxBoneFlags.LocalAxis|PmxBoneFlags.DeformAfterPhysics;
-        Require((bone.Flags&allowed)==allowed && (bone.Flags&unsupported)==0,"unsupported local bone controls");
+        Require((bone.Flags&allowed)==allowed && (bone.Flags&unsupported)==0 &&
+            !FkSolve.HasActiveAppend(bone,index),"unsupported local bone controls");
         Require(!model.Morphs.Any(m=>m.BoneOffsets.Any(b=>b.BoneIndex==index)),"unsupported bone morph");
         var rest=bone.Position-(bone.ParentIndex<0 ? Vector3.Zero : model.Bones[bone.ParentIndex].Position);
         var states=actor.ModelKeyframes.OrderBy(k=>k.Frame).ToArray();

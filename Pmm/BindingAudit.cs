@@ -4,14 +4,17 @@ using static Template;
 
 static class BindingAudit
 {
-    internal sealed record Target(string Name, int Index);
-    internal sealed record Row(string Id, PmmString Raw, IReadOnlyList<PmmNameCandidate> Meanings,
+    public sealed record Target(string Name, int Index);
+    public sealed record Row(string Id, PmmString Raw, IReadOnlyList<PmmNameCandidate> Meanings,
         Target[] Candidates, string? Previous, LocalAxisBasis? LocalAxis = null)
     {
         public string RawHex => Convert.ToHexString(Raw.RawBytes.ToArray());
         public object Readings => Meanings.Select(c => new { page = c.AnsiCodePage, name = c.Value });
         public Template.Binding? Binding { get; } = Candidates is [var match] && Previous == null
             ? new(Id, Raw.Value, match.Index, match.Name, LocalAxis) : null;
+        public int DistinctCandidateNames => Candidates.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count();
+        public bool IsAmbiguousEncoding => Candidates.Length > 1 && DistinctCandidateNames > 1;
+        public bool IsDuplicateOnly => Binding == null && Candidates.Length > 0 && DistinctCandidateNames == 1;
 
         // The first-error CLI contract predates the full report.
         public object Failure(int actor) => new
@@ -71,7 +74,7 @@ static class BindingAudit
             else if (row.Candidates.Length == 0) issues.Add("unmatched");
             else if (row.Candidates.Length > 1)
             {
-                int distinct = row.Candidates.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count();
+                int distinct = row.DistinctCandidateNames;
                 if (distinct < row.Candidates.Length) issues.Add("duplicate-name");
                 if (distinct > 1) issues.Add("ambiguous-encoding");
             }

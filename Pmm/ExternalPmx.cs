@@ -117,13 +117,54 @@ sealed class ExternalPmx
         }
     }
 
-    public static string Texture(string directory, string token)
+    internal static bool IsAllowedTextureExtension(string token) =>
+        Path.GetExtension(token).ToLowerInvariant() is ".png" or ".bmp" or ".jpg" or ".jpeg" or ".tga" or
+            ".gif" or ".tif" or ".tiff" or ".sph" or ".spa" or ".dds";
+
+    static bool HasUnsafeTextureSegment(string token)
     {
-        Require(AssetPathSafety.TryValidatePath(token, false, out _) &&
-            Path.GetExtension(token).ToLowerInvariant() is ".png" or ".bmp" or ".jpg" or ".jpeg" or ".tga" or
-                ".gif" or ".tif" or ".tiff" or ".sph" or ".spa" or ".dds", "unsafe external texture");
-        return ModelTexturePath.Resolve(directory, token) ?? throw new InvalidDataException("unsafe external texture");
+        if (string.IsNullOrEmpty(token)) return true;
+        if (token[0] is '/' or '\\' || token[^1] is '/' or '\\') return true;
+        int segStart = 0;
+        for (int i = 0; i <= token.Length; i++)
+        {
+            if (i < token.Length && token[i] is not ('/' or '\\')) continue;
+            ReadOnlySpan<char> segment = token.AsSpan(segStart, i - segStart);
+            segStart = i + 1;
+            if (segment.IsEmpty) continue;
+            if (segment.SequenceEqual(".") || segment.SequenceEqual("..")) return true;
+            if (segment[^1] is '.' or ' ') return true;
+        }
+        return false;
     }
+
+    internal static bool IsExtensionlessMissingLeftover(string directory, string token)
+    {
+        if (HasUnsafeTextureSegment(token)) return false;
+        if (!AssetPathSafety.TryValidatePath(token, false, out _)) return false;
+        if (!string.IsNullOrEmpty(Path.GetExtension(token))) return false;
+        string? resolved = ModelTexturePath.Resolve(directory, token);
+        if (resolved == null || Path.EndsInDirectorySeparator(resolved)) return false;
+        string fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        string trimmedResolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved));
+        if (AssetPathSafety.PathComparer.Equals(trimmedResolved, fullDir)) return false;
+        if (AssetPathSafety.CheckReparsePoints(resolved).Status != ReparsePointCheckStatus.Safe) return false;
+        return !File.Exists(resolved) && !Directory.Exists(resolved);
+    }
+
+    public static string ValidateModelTexture(string directory, string token, bool external)
+    {
+        string error = external ? "unsafe external texture" : "unsafe texture path";
+        Require(!HasUnsafeTextureSegment(token) && AssetPathSafety.TryValidatePath(token, false, out _), error);
+        string resolved = ModelTexturePath.Resolve(directory, token)
+            ?? throw new InvalidDataException(error);
+        Require(!Directory.Exists(resolved), error);
+        if (IsAllowedTextureExtension(token)) return resolved;
+        if (IsExtensionlessMissingLeftover(directory, token)) return resolved;
+        throw new InvalidDataException(error);
+    }
+
+    public static string Texture(string directory, string token) => ValidateModelTexture(directory, token, external: true);
 
     static string Status(string? path)
     {
@@ -157,8 +198,8 @@ sealed class ExternalPmx
             var textures = PmxOriginalStyleAdapter.RequestedTextures(pmx).Select(token =>
             {
                 string state;
-                try { state = Status(external ? Texture(directory, token) : ModelTexturePath.Resolve(directory, token)); }
-                catch (InvalidDataException) { state = "unsafe external texture"; }
+                try { state = Status(ValidateModelTexture(directory, token, external)); }
+                catch (InvalidDataException) { state = external ? "unsafe external texture" : "unsafe texture path"; }
                 return new { file = Path.GetFileName(token), status = state };
             }).ToArray();
             return new { status, sha256, pmx.Name, textures };

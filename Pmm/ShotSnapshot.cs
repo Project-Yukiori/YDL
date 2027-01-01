@@ -140,7 +140,7 @@ record ShotSnapshot(Shot Request, Scope Scope, object Identity, ShotFrame Head, 
         var identity = new
         {
             roles = q.Cast.OrderBy(c=>c.Actor).Select(c=>new { c.Actor, c.Id, c.ModelSha256,
-                tracks = scene.Tracks.Keys.Where(k=>k.StartsWith($"m{c.Actor}/",StringComparison.Ordinal))
+                tracks = scene.Tracks.Keys.Where(k => k.StartsWith($"m{c.Actor}/", StringComparison.Ordinal) && !scene.IsAmbiguousMorph(k))
                     .Order(StringComparer.Ordinal).Select(scene.Bound).ToArray() }).ToArray(),
             props = scene.Doc.Accessories.OrderBy(a=>a.Index).Select(a=>new { a.Index,a.Name.Value,
                 digest = scene.Files[Path.GetRelativePath(Path.GetDirectoryName(scene.FileName)!,

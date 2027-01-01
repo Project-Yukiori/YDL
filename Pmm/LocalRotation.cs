@@ -21,9 +21,9 @@ static class LocalRotation
         var bone = model.Bones[index];
         const PmxBoneFlags required = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl;
         const PmxBoneFlags unsupported = PmxBoneFlags.FixedAxis | PmxBoneFlags.Ik |
-            PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate | PmxBoneFlags.DeformAfterPhysics |
-            PmxBoneFlags.DeformOuterParent;
+            PmxBoneFlags.DeformAfterPhysics | PmxBoneFlags.DeformOuterParent;
         Require((bone.Flags & required) == required && (bone.Flags & unsupported) == 0 &&
+            !FkSolve.HasActiveAppend(bone, index) &&
             scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported local rotation controls " + track);
         if (bone.Flags.HasFlag(PmxBoneFlags.LocalAxis))
             Hinge.LocalBasis(bone, track);

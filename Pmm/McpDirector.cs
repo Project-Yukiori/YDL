@@ -331,7 +331,7 @@ internal sealed class McpDirector : IMcpBridge
         return dict;
     }
 
-    static RenderFramesRequest ValidateAndMapRenderFrames(RenderFramesMcpArgs? req)
+    static RenderFramesRequest ValidateAndMapRenderFrames(RenderFramesMcpArgs? req, bool bookAllowMissing = false)
     {
         Arg(req != null && IsSafeRenderSlug(req.OutputName));
         var modelStyles = MapActorValues(req!.ModelStyles);
@@ -353,11 +353,11 @@ internal sealed class McpDirector : IMcpBridge
             Roles: roles,
             ModelHeaders: modelHeaders,
             IndoorLights: req.IndoorLights,
-            AllowMissingDependencies: req.AllowMissingDependencies,
+            AllowMissingDependencies: req.AllowMissingDependencies ?? (bookAllowMissing ? true : (bool?)null),
             ContactSheet: req.ContactSheet);
     }
 
-    static RenderMorphSheetRequest ValidateAndMapRenderMorphSheet(RenderMorphSheetMcpArgs? req)
+    static RenderMorphSheetRequest ValidateAndMapRenderMorphSheet(RenderMorphSheetMcpArgs? req, bool bookAllowMissing = false)
     {
         Arg(req != null && IsSafeRenderSlug(req.OutputName));
         return new RenderMorphSheetRequest(
@@ -369,7 +369,7 @@ internal sealed class McpDirector : IMcpBridge
             Antialiasing: req.Antialiasing,
             ShadowResolution: req.ShadowResolution,
             IncludeOtherPanel: req.IncludeOtherPanel,
-            AllowMissingDependencies: req.AllowMissingDependencies,
+            AllowMissingDependencies: req.AllowMissingDependencies ?? (bookAllowMissing ? true : (bool?)null),
             MorphIndices: req.MorphIndices);
     }
 
@@ -546,7 +546,7 @@ internal sealed class McpDirector : IMcpBridge
             pmxName = scene.Models[m.Index].Model.Name,
             modelSha256 = ModelProfile.ModelHash(scene, m.Index),
             bones = m.BoneNames.Select((_, i) => scene.Bound($"m{m.Index}/b{i}")).ToArray(),
-            morphs = m.MorphNames.Select((_, i) => scene.Bound($"m{m.Index}/f{i}")).ToArray(),
+            morphs = m.MorphNames.Select((_, i) => scene.InspectMorphRow(m.Index, i)).ToArray(),
             ikKeys = m.ModelKeyframes.Count + 1,
             physicsOff = m.BoneKeyframes.Count(k => k.PhysicsDisabled)
         }).ToArray(),
@@ -797,7 +797,7 @@ internal sealed class McpDirector : IMcpBridge
             case "render_frames":
             {
                 var req = Decode<RenderFramesMcpArgs>(args);
-                var mapped = ValidateAndMapRenderFrames(req);
+                var mapped = ValidateAndMapRenderFrames(req, book.AllowMissingDependencies == true);
                 locate("render");
                 YukioriRender.ValidateFramesRequestOnly(mapped);
                 var (_, rendersRoot, targetDir, existedRoot) = PrepareConfinedRenderDir(req.OutputName, locate);
@@ -836,7 +836,7 @@ internal sealed class McpDirector : IMcpBridge
             case "render_morph_sheet":
             {
                 var req = Decode<RenderMorphSheetMcpArgs>(args);
-                var mapped = ValidateAndMapRenderMorphSheet(req);
+                var mapped = ValidateAndMapRenderMorphSheet(req, book.AllowMissingDependencies == true);
                 locate("render");
                 MorphSheetRenderer.ValidateRequestOnly(mapped);
                 var (projectDir, rendersRoot, targetDir, existedRoot) = PrepareConfinedRenderDir(req.OutputName, locate);

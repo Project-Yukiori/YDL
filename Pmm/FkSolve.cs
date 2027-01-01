@@ -234,6 +234,18 @@ static class FkSolve
                 yield return s.Parent;
     }
 
+    const PmxBoneFlags AppendFlags = PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate;
+
+    // Matches Yukiori 6ee0d338 (PmxCharacterRigAdapter.cs:32): MMD 9.32 treats unassigned (-1) or
+    // self-referential (boneIndex) append grants with finite weight |w| <= 1000 as harmless no-ops.
+    internal static bool IsNoOpAppendGrant(PmxBone bone, int boneIndex) =>
+        (bone.AppendBoneIndex == -1 || bone.AppendBoneIndex == boneIndex) &&
+        float.IsFinite(bone.AppendWeight) &&
+        MathF.Abs(bone.AppendWeight) <= 1000f;
+
+    internal static bool HasActiveAppend(PmxBone bone, int boneIndex) =>
+        (bone.Flags & AppendFlags) != 0 && !IsNoOpAppendGrant(bone, boneIndex);
+
     internal static void RequireIndependent(Template scene,int actor)
     {
         Require(scene.Doc.Models.All(m =>
@@ -241,10 +253,13 @@ static class FkSolve
                     .Any(s => IsOutsideParentSlotActive(m, s))) &&
             scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported outside parents or physics");
         var model = scene.Models[actor].Model;
-        const PmxBoneFlags unsupported = PmxBoneFlags.Ik | PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate |
-            PmxBoneFlags.DeformOuterParent | PmxBoneFlags.DeformAfterPhysics;
-        Require(model.Bones.All(b => (b.Flags & unsupported) == 0) &&
-            model.Morphs.All(m => m.Type != PmxMorphType.Bone), "requires independent FK rig");
+        const PmxBoneFlags hardUnsupported = PmxBoneFlags.Ik | PmxBoneFlags.DeformOuterParent | PmxBoneFlags.DeformAfterPhysics;
+        for (int i = 0; i < model.Bones.Count; i++)
+        {
+            var b = model.Bones[i];
+            Require((b.Flags & hardUnsupported) == 0 && !HasActiveAppend(b, i), "requires independent FK rig");
+        }
+        Require(model.Morphs.All(m => m.Type != PmxMorphType.Bone), "requires independent FK rig");
     }
 
     static bool IsMorphTrackNonZeroInWindow(PmmKeyframe[] rawKeys, int winStart, int winEnd)
@@ -361,13 +376,15 @@ static class FkSolve
                 cur = model.Bones[cur].ParentIndex;
         }
 
-        const PmxBoneFlags appendFlags = PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate;
         const PmxBoneFlags hardUnsupported = PmxBoneFlags.Ik | PmxBoneFlags.DeformOuterParent | PmxBoneFlags.DeformAfterPhysics;
-        const PmxBoneFlags solvedUnsupported = hardUnsupported | appendFlags;
 
         foreach (int j in solvedJoints)
-            Require((uint)j < (uint)boneCount && (model.Bones[j].Flags & solvedUnsupported) == 0,
+        {
+            Require((uint)j < (uint)boneCount, "requires independent FK rig (unsupported bone flags)");
+            var jb = model.Bones[j];
+            Require((jb.Flags & hardUnsupported) == 0 && !HasActiveAppend(jb, j),
                 "requires independent FK rig (unsupported bone flags)");
+        }
 
         var localChanged = new HashSet<int>(solvedJoints);
         bool grew;
@@ -377,7 +394,7 @@ static class FkSolve
             for (int i = 0; i < boneCount; i++)
             {
                 var b = model.Bones[i];
-                if ((b.Flags & appendFlags) != 0 && localChanged.Contains(b.AppendBoneIndex) && localChanged.Add(i))
+                if (HasActiveAppend(b, i) && localChanged.Contains(b.AppendBoneIndex) && localChanged.Add(i))
                     grew = true;
             }
         } while (grew);
@@ -397,7 +414,7 @@ static class FkSolve
             int pmxIdx = scene.Bound(follower).PmxIndex;
             Require((uint)pmxIdx < (uint)boneCount, "invalid append follower");
             var fb = model.Bones[pmxIdx];
-            Require((fb.Flags & appendFlags) != 0 &&
+            Require(HasActiveAppend(fb, pmxIdx) &&
                 localChanged.Contains(fb.AppendBoneIndex) &&
                 !descendants.Contains(pmxIdx),
                 "invalid append follower");
@@ -432,7 +449,7 @@ static class FkSolve
         for (int b = 0; b < boneCount; b++)
         {
             var bone = model.Bones[b];
-            if ((bone.Flags & appendFlags) != 0 && localChanged.Contains(bone.AppendBoneIndex) &&
+            if (HasActiveAppend(bone, b) && localChanged.Contains(bone.AppendBoneIndex) &&
                 !descendants.Contains(b) && !allowedFollowerSubtree.Contains(b))
                 unauthorizedExternal.Add(b);
         }
@@ -469,16 +486,19 @@ static class FkSolve
             int i = queue.Dequeue();
             var bone = model.Bones[i];
             Require((bone.Flags & hardUnsupported) == 0, "requires independent FK rig (unsupported bone flags)");
-            if ((bone.Flags & appendFlags) == 0) continue;
+            if (!HasActiveAppend(bone, i)) continue;
 
             bool isDownstream = descendants.Contains(i);
             var chainSeen = new HashSet<int> { i };
             int cur = i;
-            while ((model.Bones[cur].Flags & appendFlags) != 0)
+            while ((model.Bones[cur].Flags & AppendFlags) != 0)
             {
                 var cb = model.Bones[cur];
+                if (IsNoOpAppendGrant(cb, cur)) break;
                 int src = cb.AppendBoneIndex;
-                Require((uint)src < (uint)boneCount && float.IsFinite(cb.AppendWeight) && chainSeen.Add(src),
+                Require((uint)src < (uint)boneCount &&
+                    float.IsFinite(cb.AppendWeight) && MathF.Abs(cb.AppendWeight) <= 1000f &&
+                    chainSeen.Add(src),
                     "requires independent FK rig (append cycle or feedback)");
                 if (localChanged.Contains(src) || affected.Contains(src))
                     throw new InvalidDataException(isDownstream
@@ -504,15 +524,18 @@ static class FkSolve
             Require(!evalClosure.Contains(f), "requires independent FK rig (append cycle or feedback)");
             var bone = model.Bones[f];
             Require((bone.Flags & hardUnsupported) == 0, "requires independent FK rig (unsupported bone flags)");
-            if ((bone.Flags & appendFlags) == 0) continue;
+            if (!HasActiveAppend(bone, f)) continue;
 
             var chainSeen = new HashSet<int> { f };
             int cur = f;
-            while ((model.Bones[cur].Flags & appendFlags) != 0)
+            while ((model.Bones[cur].Flags & AppendFlags) != 0)
             {
                 var cb = model.Bones[cur];
+                if (IsNoOpAppendGrant(cb, cur)) break;
                 int src = cb.AppendBoneIndex;
-                Require((uint)src < (uint)boneCount && float.IsFinite(cb.AppendWeight) && chainSeen.Add(src),
+                Require((uint)src < (uint)boneCount &&
+                    float.IsFinite(cb.AppendWeight) && MathF.Abs(cb.AppendWeight) <= 1000f &&
+                    chainSeen.Add(src),
                     "requires independent FK rig (append cycle or feedback)");
                 Require((model.Bones[src].Flags & hardUnsupported) == 0,
                     "requires independent FK rig (unsupported bone flags)");
@@ -556,7 +579,8 @@ static class FkSolve
                 for (int slot = 0; slot < pmmModel.MorphNames.Count; slot++)
                 {
                     string trackId = $"m{r.Actor}/f{slot}";
-                    int pmxIdx = scene.Bound(trackId).PmxIndex;
+                    if (!scene.TryBound(trackId, out var bound) || bound == null) continue;
+                    int pmxIdx = bound.PmxIndex;
                     if ((uint)pmxIdx < (uint)morphCount &&
                         scene.Tracks.TryGetValue(trackId, out var rawKeys) &&
                         IsMorphTrackNonZeroInWindow(rawKeys, winStart, winEnd) &&

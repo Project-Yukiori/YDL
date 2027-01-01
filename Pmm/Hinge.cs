@@ -238,12 +238,13 @@ static class MultiAxis
     public static Vector3[] Axes(Template scene, int actor, string track, string[] names)
     {
         Require(names.Length is 2 or 3, "invalid multi-axis group " + track);
-        var bone = scene.Models[actor].Model.Bones[scene.Bound(track).PmxIndex];
+        int index = scene.Bound(track).PmxIndex;
+        var bone = scene.Models[actor].Model.Bones[index];
         const PmxBoneFlags required = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl;
         const PmxBoneFlags unsupported = PmxBoneFlags.FixedAxis | PmxBoneFlags.Ik |
-            PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate | PmxBoneFlags.DeformOuterParent |
-            PmxBoneFlags.DeformAfterPhysics;
-        Require((bone.Flags & required) == required && (bone.Flags & unsupported) == 0,
+            PmxBoneFlags.DeformOuterParent | PmxBoneFlags.DeformAfterPhysics;
+        Require((bone.Flags & required) == required && (bone.Flags & unsupported) == 0 &&
+            !FkSolve.HasActiveAppend(bone, index),
             "unsupported local rotation controls " + track);
         var (lx, ly, lz) = Hinge.LocalBasis(bone, track);
         var axes = new Vector3[names.Length];

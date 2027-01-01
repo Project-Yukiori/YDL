@@ -49,15 +49,21 @@ sealed class ShotState
             {
                 var keys = scene.Tracks[track];
                 if (keys[0] is PmmBoneKeyframe) bones.Add(track,Observation.Bone(scene,track));
-                else faces.Add(track,(keys.Cast<PmmMorphKeyframe>().ToArray(),MorphTiming.Evaluator(track,keys)));
+                else if (!scene.IsAmbiguousMorph(track)) faces.Add(track,(keys.Cast<PmmMorphKeyframe>().ToArray(),MorphTiming.Evaluator(track,keys)));
             }
             foreach (var track in new[]{c.Center,c.Gaze})
                 Require(track==null || tracks.Contains(track) && bones.ContainsKey(track),"invalid proxy");
             var eyes = c.EyeTracks ?? [];
             Require(eyes.All(k => k != null) && (c.BlinkTrack==null || eyes.Contains(c.BlinkTrack)) &&
-                eyes.Distinct().Count()==eyes.Length &&
-                eyes.All(k=>tracks.Contains(k) && faces.ContainsKey(k)),
+                eyes.Distinct().Count()==eyes.Length,
                 "invalid eye tracks");
+            if (c.BlinkTrack != null)
+                Require(!scene.IsAmbiguousMorph(c.BlinkTrack), "ambiguous PMX binding");
+            foreach (var eye in eyes)
+            {
+                Require(!scene.IsAmbiguousMorph(eye), "ambiguous PMX binding");
+                Require(tracks.Contains(eye) && faces.ContainsKey(eye), "invalid eye tracks");
+            }
             var contacts = c.Contacts ?? [];
             foreach (var cq in contacts)
                 Require(cq != null && cq.Source != null && cq.Point != null && cq.Axis != null && cq.TargetPoint != null,

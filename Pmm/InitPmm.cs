@@ -142,6 +142,8 @@ internal sealed record InitPmmSelfShadow(
 
 internal sealed class InitPmmTargetRefConverter : JsonConverter<InitPmmTargetRef>
 {
+    private sealed record TargetRefObject(string? Name = null, int? Index = null);
+
     public override InitPmmTargetRef Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
         if (reader.TokenType == JsonTokenType.String)
@@ -152,7 +154,15 @@ internal sealed class InitPmmTargetRefConverter : JsonConverter<InitPmmTargetRef
                 throw new JsonException("expected integer index");
             return new InitPmmTargetRef(null, index);
         }
-        throw new JsonException("expected name string or integer index");
+        if (reader.TokenType == JsonTokenType.StartObject)
+        {
+            var obj = Workspace.DeserializeWithType<TargetRefObject>(ref reader, options)
+                ?? throw new JsonException("expected target object");
+            if ((obj.Name is null) == (obj.Index is null))
+                throw new JsonException("expected exactly one of name or index");
+            return new InitPmmTargetRef(obj.Name, obj.Index);
+        }
+        throw new JsonException("expected name string, integer index, or {name|index} object");
     }
 
     public override void Write(Utf8JsonWriter writer, InitPmmTargetRef value, JsonSerializerOptions options)
@@ -880,6 +890,8 @@ internal static class InitPmm
                         $"{ctx}.weight must be finite in [0, 1]");
                     float w = (float)mk.Weight;
                     Require(float.IsFinite(w), $"{ctx}.weight must be finite in [0, 1]");
+                    if (MathF.Abs(w) > 0f && duplicateMorphNames.Contains(pmx.Morphs[morphIdx].Name))
+                        throw new InvalidDataException($"{ctx} ambiguous duplicate morph slot");
                     morphKeysByTrack[morphIdx].Add((mk.Frame, w));
                 }
                 for (int m = 0; m < pmx.Morphs.Count; m++)

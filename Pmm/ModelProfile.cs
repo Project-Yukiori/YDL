@@ -108,8 +108,8 @@ static class ModelProfile
         {
             actor.Index, originalName = actor.Name.Value, pmxName = model.Name, modelSha256 = digest,
             geometry = Bounds(model.Vertices.Select(v => v.Position)), triangles = model.Faces.Count,
-            bones = request.Tracks.Where(id => scene.Tracks[id][0] is PmmBoneKeyframe).Select(id => Bone(scene.Bound(id))),
-            morphs = request.Tracks.Where(id => scene.Tracks[id][0] is PmmMorphKeyframe).Select(id => Morph(scene.Bound(id))),
+            bones = request.Tracks.Where(id => scene.Tracks[id][0] is PmmBoneKeyframe).Select(id => Bone(scene.Bound(id))).ToArray(),
+            morphs = request.Tracks.Where(id => scene.Tracks[id][0] is PmmMorphKeyframe).Select(id => Morph(scene.Bound(id))).ToArray(),
             regions, stage = "PMX rest mesh, unit-weight position morph before skinning, IK and physics"
         };
     }

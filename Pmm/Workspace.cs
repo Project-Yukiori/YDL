@@ -100,7 +100,8 @@ static class Workspace
         var file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, book.TemplateName);
         AssetPathSafety.RejectReparsePoints(file);
         Require(File.Exists(file), "missing template " + book.TemplateName + ". Move the original PMM and dependencies with this YDL-PMM/1 file");
-        var current = new Template(file, book.Page, selection: selection, expected: book.Files);
+        var current = new Template(file, book.Page, selection: selection, expected: book.Files,
+            allowMissingDependencies: book.AllowMissingDependencies == true);
         Require(Hash(current.Bytes) == book.Original, "changed template");
         Plan.Validate(current, book.Scope);
         var scope = book.Scope;
@@ -212,7 +213,10 @@ static class Workspace
         var faces = a.Plan.Models.Select(m =>
         {
             var other = b.Plan.Models.Single(actor => actor.Source.Index == m.Source.Index);
-            var names = m.Model.Morphs.Select((m, i) => (m.Name, i)).ToDictionary(v => v.Name, v => v.i);
+            var names = m.Model.Morphs.Select((morph, i) => (morph.Name, i))
+                .GroupBy(v => v.Name, StringComparer.Ordinal)
+                .Where(g => g.Count() == 1)
+                .ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
             return (actor: m.Source.Index, left: new MmdMorphMotionAdapter(names, m.Motion),
                 right: new MmdMorphMotionAdapter(names, other.Motion));
         }).ToArray();

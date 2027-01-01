@@ -151,9 +151,12 @@ static class ExpressionTiming
             bands.Select(c => c.Track).Distinct().Count() == bands.Length,
             "invalid expression tracks");
         foreach (var c in bands)
+        {
             Require(c.Track.StartsWith($"m{query.Actor}/f",StringComparison.Ordinal) &&
                 scene.Tracks.TryGetValue(c.Track,out var keys) && keys[0] is PmmMorphKeyframe &&
                 c.Min >= 0 && c.Min <= c.Max && c.Max <= 1, "invalid expression condition");
+            Require(!scene.IsAmbiguousMorph(c.Track), "ambiguous PMX binding");
+        }
         if (query.Before is null || query.After is null) throw new InvalidDataException("invalid expression window");
         query.Before.Validate(result.Last);
         query.After.Validate(result.NewLast);

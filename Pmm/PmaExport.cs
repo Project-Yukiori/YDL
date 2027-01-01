@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Yukiori.Application;
 using Yukiori.Core;
@@ -18,9 +19,14 @@ internal sealed record RenderPmaBuildOptions(
     IReadOnlyDictionary<int, string>? Roles = null,
     IReadOnlyDictionary<int, string>? ModelHeaders = null,
     bool IndoorLights = false,
-    bool AllowMissingDependencies = false);
+    bool? AllowMissingDependencies = null,
+    bool AutoShortModelHeaders = true,
+    string ModelHeaderOptionHint = "modelHeaders");
 
-internal sealed record RenderPmaBuildResult(int IndoorLightsAdded, string Style);
+internal sealed record RenderPmaBuildResult(
+    int IndoorLightsAdded,
+    string Style,
+    bool AllowMissingDependencies);
 
 internal sealed class PmaNoOpPhysicsProvider : IProjectPhysicsBackendProvider
 {
@@ -443,9 +449,9 @@ static class PmaExport
         {
             foreach (var (actorInt, styleValue) in options.ModelStyles)
             {
-                Require(actorInt is >= 0 and <= 255, "invalid --model-style actor");
+                Require(actorInt is >= 0 and <= 255, "invalid modelStyles actor");
                 byte actorIdx = (byte)actorInt;
-                Require(modelStyles.TryAdd(actorIdx, ParseStyle(styleValue)), "duplicate --model-style actor");
+                Require(modelStyles.TryAdd(actorIdx, ParseStyle(styleValue)), "duplicate modelStyles actor");
             }
         }
 
@@ -454,21 +460,25 @@ static class PmaExport
         {
             foreach (var (actorInt, roleSpec) in options.Roles)
             {
-                Require(actorInt is >= 0 and <= 255, "invalid --role actor");
+                Require(actorInt is >= 0 and <= 255, "invalid roles actor");
                 byte actorIdx = (byte)actorInt;
-                Require(roleOverrides.TryAdd(actorIdx, ParseRoleSpec(actorIdx, roleSpec)), "duplicate --role actor");
+                Require(roleOverrides.TryAdd(actorIdx, ParseRoleSpec(actorIdx, roleSpec)), "duplicate roles actor");
             }
         }
+
+        string headerHint = string.IsNullOrWhiteSpace(options.ModelHeaderOptionHint)
+            ? "modelHeaders"
+            : options.ModelHeaderOptionHint;
 
         var modelHeaders = new Dictionary<byte, string>();
         if (options.ModelHeaders != null)
         {
             foreach (var (actorInt, shortName) in options.ModelHeaders)
             {
-                Require(actorInt is >= 0 and <= 255, "invalid --model-header actor");
-                Require(!string.IsNullOrWhiteSpace(shortName), "empty --model-header value");
+                Require(actorInt is >= 0 and <= 255, $"invalid {headerHint} actor");
+                Require(!string.IsNullOrWhiteSpace(shortName), $"empty {headerHint} value");
                 byte actorIdx = (byte)actorInt;
-                Require(modelHeaders.TryAdd(actorIdx, shortName), "duplicate --model-header actor");
+                Require(modelHeaders.TryAdd(actorIdx, shortName), $"duplicate {headerHint} actor");
             }
         }
 
@@ -488,9 +498,14 @@ static class PmaExport
             verify: false,
             options.IndoorLights,
             enforceSameFolderWithSelection: false,
-            cli: null);
+            cli: null,
+            autoShortModelHeaders: options.AutoShortModelHeaders,
+            modelHeaderOptionHint: headerHint,
+            roleOptionHint: "roles",
+            modelStyleOptionHint: "modelStyles",
+            missingDependenciesOptionHint: "allowMissingDependencies");
 
-        return new RenderPmaBuildResult(core.IndoorLightsAdded, defaultStyle.StableId);
+        return new RenderPmaBuildResult(core.IndoorLightsAdded, defaultStyle.StableId, core.AllowMissingDependencies);
     }
 
     internal static int ApplyIndoorLights(
@@ -1208,7 +1223,8 @@ static class PmaExport
         int IndoorLightsAdded,
         SkippedTextureEntry[] SkippedTextures,
         int MediaCount,
-        object[] RoleSummary);
+        object[] RoleSummary,
+        bool AllowMissingDependencies);
 
     private static ExportCoreResult ExportCore(
         string input,
@@ -1222,11 +1238,16 @@ static class PmaExport
         IReadOnlyDictionary<byte, RenderingPresetReference> modelStyles,
         IReadOnlyDictionary<byte, ModelPurpose> roleOverrides,
         IReadOnlyDictionary<byte, string> modelHeaders,
-        bool allowMissingDependencies,
+        bool? allowMissingDependencies,
         bool verify,
         bool indoorLights,
         bool enforceSameFolderWithSelection,
-        CliReport? cli)
+        CliReport? cli,
+        bool autoShortModelHeaders = false,
+        string modelHeaderOptionHint = "--model-header",
+        string roleOptionHint = "--role",
+        string modelStyleOptionHint = "--model-style",
+        string missingDependenciesOptionHint = "--allow-missing-dependencies")
     {
         string inputKind = isYdlp ? "ydlp" : "pmm";
 
@@ -1265,11 +1286,13 @@ static class PmaExport
         PmmDocument doc;
         string templateFolder;
         string? revision;
+        Book? loadedBook = null;
         var models = new Dictionary<byte, (string Status, PmxModel? Model, string? Path)>();
 
         if (isYdlp)
         {
             var loaded = OpenWorkspaceSafe(input, selection, cli);
+            loadedBook = loaded.Book;
             doc = loaded.Current.Doc;
             templateFolder = Path.GetDirectoryName(loaded.Current.FileName)!;
             revision = loaded.Revision;
@@ -1295,6 +1318,8 @@ static class PmaExport
             }
         }
 
+        bool effectiveAllowMissingDependencies = allowMissingDependencies ?? (loadedBook?.AllowMissingDependencies == true);
+
         // Preflight validation & actor option validation.
         cli?.At("validate");
         Require(doc.Version == 2, "requires PMM 0002");
@@ -1305,29 +1330,27 @@ static class PmaExport
 
         foreach (var m in doc.Models)
         {
-            if (selection?.FileFor(m) != null)
+            bool isExternal = selection?.FileFor(m) != null;
+            var (_, pmxRaw, fullPathRaw) = models[m.Index];
+            string modelDir = Path.GetDirectoryName(Path.GetFullPath(fullPathRaw!))!;
+            foreach (string token in PmxOriginalStyleAdapter.RequestedTextures(pmxRaw!))
             {
-                var (_, pmxRaw, fullPathRaw) = models[m.Index];
-                string modelDir = Path.GetDirectoryName(Path.GetFullPath(fullPathRaw!))!;
-                foreach (string token in PmxOriginalStyleAdapter.RequestedTextures(pmxRaw!))
-                {
-                    if (ModelTexturePath.Resolve(modelDir, token) != null)
-                        _ = ExternalPmx.Texture(modelDir, token);
-                }
+                if (!PmaClassifier.IsBenignLocalOutsideTexture(modelDir, token, isExternal))
+                    _ = ExternalPmx.ValidateModelTexture(modelDir, token, external: isExternal);
             }
         }
 
         var validActors = doc.Models.Select(m => m.Index).ToHashSet();
         foreach (byte idx in roleOverrides.Keys)
-            Require(validActors.Contains(idx), $"unknown actor {idx} in --role");
+            Require(validActors.Contains(idx), $"unknown actor {idx} in {roleOptionHint}");
         foreach (byte idx in modelStyles.Keys)
-            Require(validActors.Contains(idx), $"unknown actor {idx} in --model-style");
+            Require(validActors.Contains(idx), $"unknown actor {idx} in {modelStyleOptionHint}");
         foreach (byte idx in modelHeaders.Keys)
-            Require(validActors.Contains(idx), $"unknown actor {idx} in --model-header");
+            Require(validActors.Contains(idx), $"unknown actor {idx} in {modelHeaderOptionHint}");
 
         foreach (var (idx, header) in modelHeaders)
             Require(PmaClassifier.VmdHeaderFits20Bytes(header, doc.AnsiCodePage),
-                $"--model-header for actor {idx} exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}");
+                $"{modelHeaderOptionHint} for actor {idx} exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}");
 
         try
         {
@@ -1410,14 +1433,25 @@ static class PmaExport
             var item = layout.Add(displayName, fullPmxPath, purpose.Role, restScene);
             lighting.SetModelRole(item.Key, purpose.Role, purpose.EnvironmentIndoor, purpose.PhysicalStage);
 
+            PmmModel sanitizedModel = SanitizeUnusedDuplicateMorphs(m, active);
+
             VmdMotion motion;
             try
             {
-                motion = SanitizeLongTrackOriginalNames(PmmMotionAdapter.Convert(m, active));
+                motion = SanitizeLongTrackOriginalNames(PmmMotionAdapter.Convert(sanitizedModel, active));
             }
             catch (InvalidDataException)
             {
                 throw new InvalidDataException($"actor {m.Index} PMM motion could not be bound to PMX");
+            }
+
+            string? modelHeaderOverride = modelHeaders.GetValueOrDefault(m.Index);
+            if (modelHeaderOverride is null
+                && autoShortModelHeaders
+                && (!PmaClassifier.VmdHeaderFits20Bytes(motion.ModelName, doc.AnsiCodePage)
+                    || !PmaClassifier.VmdHeaderFits20Bytes(m.Name.Value, doc.AnsiCodePage)))
+            {
+                modelHeaderOverride = SynthesizeShortModelHeader(m, motion.ModelName);
             }
 
             SceneMotionAsset motionAsset;
@@ -1426,13 +1460,14 @@ static class PmaExport
                 motionAsset = SceneMotionAsset.FromActorMotion(active, motion, "actor.vmd", new VmdWriteOptions
                 {
                     AnsiCodePage = doc.AnsiCodePage,
-                    ModelNameOverride = modelHeaders.GetValueOrDefault(m.Index)
+                    ModelNameOverride = modelHeaderOverride
                 });
             }
             catch (ArgumentException ex) when (ex.ParamName == "header.modelName")
             {
-                throw new InvalidDataException(
-                    $"actor {m.Index} model name exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}; pass --model-header {m.Index}=<shortName>");
+                throw new InvalidDataException(modelHeaderOptionHint == "--model-header"
+                    ? $"actor {m.Index} model name exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}; pass --model-header {m.Index}=<shortName>"
+                    : $"actor {m.Index} model name exceeds 20 bytes or cannot be encoded in CP{doc.AnsiCodePage}; set {modelHeaderOptionHint} in request JSON");
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
             {
@@ -1512,7 +1547,7 @@ static class PmaExport
                 using var snapshot = PmaProjectStore.CaptureSnapshot(session, new PmaSaveOptions
                 {
                     ReportSkippedTextures = true,
-                    LeaveMissingModelDependenciesEmpty = allowMissingDependencies,
+                    LeaveMissingModelDependenciesEmpty = effectiveAllowMissingDependencies,
                     CacheDirectory = saveCache
                 });
                 snapshot.SaveNewCopy(stagePath);
@@ -1521,9 +1556,11 @@ static class PmaExport
             {
                 throw new IOException("temporary package cleanup failed before publication");
             }
-            catch (IOException ex) when (!allowMissingDependencies && MissingModelDependencyException.Find(ex) is not null)
+            catch (IOException ex) when (!effectiveAllowMissingDependencies && MissingModelDependencyException.Find(ex) is not null)
             {
-                throw new InvalidDataException("missing model dependency; pass --allow-missing-dependencies to leave missing textures empty");
+                throw new InvalidDataException(missingDependenciesOptionHint == "--allow-missing-dependencies"
+                    ? "missing model dependency; pass --allow-missing-dependencies to leave missing textures empty"
+                    : $"missing model dependency; set {missingDependenciesOptionHint} in request JSON to leave missing textures empty");
             }
             catch (IOException ex) when (AssetPathSafety.IsReparsePointError(ex))
             {
@@ -1547,8 +1584,10 @@ static class PmaExport
                 throw new InvalidDataException("staged PMA metadata inspection failed");
             }
             skippedTextures = ParseSkippedTextures(meta, orderedModels);
-            if (!allowMissingDependencies && skippedTextures.Length > 0)
-                throw new InvalidDataException("missing or outside-model textures detected; pass --allow-missing-dependencies to leave them empty");
+            if (!effectiveAllowMissingDependencies && skippedTextures.Length > 0)
+                throw new InvalidDataException(missingDependenciesOptionHint == "--allow-missing-dependencies"
+                    ? "missing or outside-model textures detected; pass --allow-missing-dependencies to leave them empty"
+                    : $"missing or outside-model textures detected; set {missingDependenciesOptionHint} in request JSON to leave them empty");
 
             if (verify)
             {
@@ -1614,7 +1653,77 @@ static class PmaExport
             IndoorLightsAdded: indoorLightsAdded,
             SkippedTextures: skippedTextures,
             MediaCount: mediaTracks.Count,
-            RoleSummary: roleSummary);
+            RoleSummary: roleSummary,
+            AllowMissingDependencies: effectiveAllowMissingDependencies);
+    }
+
+    private static PmmModel SanitizeUnusedDuplicateMorphs(PmmModel model, PmxModel pmx)
+    {
+        var analysis = PmaClassifier.AnalyzeMorphBindings(model, pmx);
+        if (analysis.HasUsedDuplicateMorph)
+            throw new InvalidDataException($"actor {model.Index} PMX contains duplicate morph names");
+        if (analysis.HasAmbiguousEncoding || analysis.HasInvalidMorphTrackLinks || analysis.UnusedDuplicateSlots.Length == 0)
+            return model;
+
+        var clonedMorphNames = new PmmString[model.MorphNames.Count];
+        for (int i = 0; i < clonedMorphNames.Length; i++)
+            clonedMorphNames[i] = model.MorphNames[i];
+
+        var emptyName = new PmmString(0, "", Array.Empty<byte>());
+        foreach (int slot in analysis.UnusedDuplicateSlots)
+            clonedMorphNames[slot] = emptyName;
+
+        return new PmmModel
+        {
+            Offset = model.Offset,
+            Index = model.Index,
+            Name = model.Name,
+            EnglishName = model.EnglishName,
+            Path = model.Path,
+            FixedTrackCount = model.FixedTrackCount,
+            BoneNames = model.BoneNames,
+            MorphNames = Array.AsReadOnly(clonedMorphNames),
+            ConstraintBoneIndices = model.ConstraintBoneIndices,
+            OutsideParentSubjectBoneIndices = model.OutsideParentSubjectBoneIndices,
+            DrawOrderIndex = model.DrawOrderIndex,
+            Visible = model.Visible,
+            SelectedBoneIndex = model.SelectedBoneIndex,
+            SelectedMorphIndices = model.SelectedMorphIndices,
+            ExpansionStates = model.ExpansionStates,
+            VerticalScroll = model.VerticalScroll,
+            LastFrame = model.LastFrame,
+            InitialBoneKeyframes = model.InitialBoneKeyframes,
+            BoneKeyframes = model.BoneKeyframes,
+            InitialMorphKeyframes = model.InitialMorphKeyframes,
+            MorphKeyframes = model.MorphKeyframes,
+            InitialModelKeyframe = model.InitialModelKeyframe,
+            ModelKeyframes = model.ModelKeyframes,
+            BoneStates = model.BoneStates,
+            MorphStates = model.MorphStates,
+            ConstraintStates = model.ConstraintStates,
+            OutsideParentStates = model.OutsideParentStates,
+            BlendEnabled = model.BlendEnabled,
+            EdgeWidth = model.EdgeWidth,
+            SelfShadowEnabled = model.SelfShadowEnabled,
+            TransformOrderIndex = model.TransformOrderIndex,
+        };
+    }
+
+    private static string SynthesizeShortModelHeader(PmmModel model, string pmxModelName)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> idxSpan = stackalloc byte[1];
+        idxSpan[0] = model.Index;
+        hasher.AppendData(idxSpan);
+        if (model.Name.RawBytes.Count > 0)
+        {
+            byte[] raw = model.Name.RawBytes as byte[] ?? model.Name.RawBytes.ToArray();
+            hasher.AppendData(raw);
+        }
+        if (!string.IsNullOrEmpty(pmxModelName))
+            hasher.AppendData(Encoding.UTF8.GetBytes(pmxModelName));
+        string shortHash8 = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant()[..8];
+        return FormattableString.Invariant($"ydl_m{model.Index}_{shortHash8}");
     }
 
     private static ProjectPhysicsBackend ParsePhysics(string value) => value switch

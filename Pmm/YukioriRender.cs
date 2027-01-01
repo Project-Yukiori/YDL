@@ -219,7 +219,7 @@ internal static class YukioriRender
         Dictionary<int, ModelPurpose> Roles,
         Dictionary<int, string> ModelHeaders,
         bool IndoorLights,
-        bool AllowMissingDependencies,
+        bool? AllowMissingDependencies,
         bool ContactSheet);
 
     private static ParsedFramesOptions ParseFramesOptions(RenderFramesRequest req)
@@ -288,7 +288,7 @@ internal static class YukioriRender
             roles,
             modelHeaders,
             req.IndoorLights ?? false,
-            req.AllowMissingDependencies ?? false,
+            req.AllowMissingDependencies,
             req.ContactSheet ?? false);
     }
 
@@ -732,7 +732,7 @@ internal static class YukioriRender
                 roles,
                 modelHeaders,
                 req.IndoorLights ?? false,
-                req.AllowMissingDependencies ?? false);
+                req.AllowMissingDependencies);
 
             var session = prepared.Loaded.Session;
             cli?.At("request", requestArgIndex);
@@ -975,10 +975,11 @@ internal static class YukioriRender
         Dictionary<int, ModelPurpose> roles,
         Dictionary<int, string> modelHeaders,
         bool indoorLights,
-        bool allowMissingDependencies)
+        bool? allowMissingDependencies)
     {
         string pmaToLoad;
         int indoorLightsAdded = 0;
+        bool effectiveAllowMissingDependencies = allowMissingDependencies ?? false;
 
         if (isPma)
         {
@@ -1001,8 +1002,11 @@ internal static class YukioriRender
                     Roles: rolesRaw.Count > 0 ? rolesRaw : null,
                     ModelHeaders: modelHeaders.Count > 0 ? modelHeaders : null,
                     IndoorLights: indoorLights,
-                    AllowMissingDependencies: allowMissingDependencies));
+                    AllowMissingDependencies: allowMissingDependencies,
+                    AutoShortModelHeaders: true,
+                    ModelHeaderOptionHint: "modelHeaders"));
             indoorLightsAdded = buildResult.IndoorLightsAdded;
+            effectiveAllowMissingDependencies = buildResult.AllowMissingDependencies;
         }
 
         string extractCache = Path.Combine(workTemp, "extract");
@@ -1021,7 +1025,7 @@ internal static class YukioriRender
             loaded = PmaProjectStore.Load(
                 pmaToLoad,
                 extractCache,
-                (pmxPath, token) => LoadPackagedModelWithTextures(pmxPath, token, allowMissingDependencies, loadedModelsInOrder),
+                (pmxPath, token) => LoadPackagedModelWithTextures(pmxPath, token, effectiveAllowMissingDependencies, loadedModelsInOrder),
                 physicsProvider);
         }
         catch (InvalidDataException)

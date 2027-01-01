@@ -224,9 +224,9 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-frames scene/take.pm
 | `style` | `string` | 工程默认 / `"mmd"` | `"mmd"`、`"star-rail"`、`"wuthering-waves"` 或 `"endfield"` |
 | `modelStyles` | `object` | 无 | `{ "<actorIndex>": "<styleId>" }` 逐角色风格覆盖 |
 | `roles` | `object` | 无 | `{ "<actorIndex>": "<roleSpec>" }` 逐角色分类覆盖（同 `export-pma --role`） |
-| `modelHeaders` | `object` | 无 | `{ "<actorIndex>": "<shortName>" }` 逐角色 VMD 20 字节头覆盖（适用于 `.pmm`/`.ydlp`） |
+| `modelHeaders` | `object` | 自动合成短头 | `{ "<actorIndex>": "<shortName>" }` 逐角色 VMD 20 字节头覆盖（适用于 `.pmm`/`.ydlp`）。省略或未覆盖某角色且原模型名超 20 字节/不可编码时，自动为内部临时 `.pma` 合成安全短 VMD 头名；若显式传入无效或超长值则拒绝并在错误中指明 `modelHeaders`（而非 `--model-header`） |
 | `indoorLights` | `bool` | `false` | 为室内环境自动合成 `1..4` 盏天棚 `Area` 区域光 |
-| `allowMissingDependencies` | `bool` | `false` | 允许缺失/越界贴图留空（适用于 `.pmm`/`.ydlp`） |
+| `allowMissingDependencies` | `bool` | `false` | 允许缺失/越界贴图（含不存在的无扩展名残留名如 `"lambert2"`）留空（适用于 `.pmm`/`.ydlp`；由 `import ... --allow-missing-dependencies` 生成的 `.ydlp` 亦可直接配合渲染） |
 | `contactSheet` | `bool` | `false` | 为所有渲染帧额外拼接输出 `contact_sheet.png` |
 
 ### 输出目录与 JSON 响应
@@ -299,7 +299,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
 | `shadowResolution` | `int` | `2048` | `0`、`1024`、`2048` 或 `4096` |
 | `physicsMode` | `string` | `"bepu"` | `"bepu"` 或 `"off"` |
 | `preRollFrames` | `int` | `0` | `0..300`；`physicsMode == "off"` 时必须为 `0` |
-| `style` / `modelStyles` / `roles` / `modelHeaders` / `indoorLights` / `allowMissingDependencies` | 同 `render-frames` | 同 `render-frames` | 风格、角色与室内自动补光选项 |
+| `style` / `modelStyles` / `roles` / `modelHeaders` / `indoorLights` / `allowMissingDependencies` | 同 `render-frames` | 同 `render-frames` | 风格、角色、自动短 VMD 头（省略 `modelHeaders` 时自动合成）、缺失贴图容忍与室内自动补光选项 |
 | `contactSheetPath` | `string` | 无 | 可选的新 `.png` 输出路径（不覆盖既有文件），在同一次视频渲染中单遍抽取代表帧合成接触表 |
 | `contactSheetFrames` | `int[]` | 无 | `1..64` 个显式抽帧编号，与 `contactSheetCount` 互斥 |
 | `contactSheetCount` | `int` | `16`（启用 `contactSheetPath` 且未传 `contactSheetFrames` 时） | `1..64` 个均匀抽取帧数 |

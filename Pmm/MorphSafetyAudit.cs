@@ -153,7 +153,8 @@ internal static partial class MorphSafety
             {
                 if (!pair.Key.StartsWith(morphPrefix, StringComparison.Ordinal)) continue;
                 if (pair.Value.Length == 0 || pair.Value[0] is not PmmMorphKeyframe) continue;
-                int pmxIndex = scene.Bound(pair.Key).PmxIndex;
+                if (!scene.TryBound(pair.Key, out var bound) || bound == null) continue;
+                int pmxIndex = bound.PmxIndex;
                 if (!entryByPmx.TryGetValue(pmxIndex, out var entry)) continue;
                 if (!includeOtherPanel && entry.ControlPanel == 4) continue;
                 if (!entry.IsHeadRelevant) continue;
