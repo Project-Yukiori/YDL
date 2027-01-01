@@ -130,14 +130,14 @@ sealed class McpBridge : IMcpBridge
         }
         catch (Exception ex)
         {
-            // Exact public reasons only. Never forward dynamic messages or evidence.
+            // Exact public reasons only (plus regex-validated safe FK rig diagnostics). Never forward raw dynamic messages or evidence.
             string message=ex.Message switch
             {
                 "invalid approval" or "stale approval" or "stale policy" or "stale project" or "stale audit" or
                 "destination exists" or "outside authorized track or window" or "query exceeds timeline" or
                 "stale revision or actor binding" or "review pair exceeds selection" or
                 "invalid repair channel or budgets" or "invalid targets or protected frames" or
-                "cannot certify IK constraints" or "requires independent FK rig" or
+                "cannot certify IK constraints" or "invalid append follower" or "requires independent FK rig" or
                 "unsupported outside parents or physics" or "requires normalized single-axis FK keys" or
                 "ambiguous rotation interval" or "impact outside repair window" or "manual lock" or
                 "unapproved target" or "unapproved track or channel" or "protected beat or cut" or
@@ -147,6 +147,7 @@ sealed class McpBridge : IMcpBridge
                 "invalid contact guard" or "unverified baseline contact" or "contact regression" or
                 "invalid support guard" or "unverified baseline support" or "support slide regression" or
                 "missing protected geometry" or "protected point regression" or "unsafe framing or camera" => ex.Message,
+                string s when (ex is InvalidDataException or SolveFailure) && McpDirector.TrySanitizeIndependentFkRigError(s) is string fkMsg => fkMsg,
                 _ when ex is JsonException => "invalid arguments",
                 _ => "request rejected"
             };

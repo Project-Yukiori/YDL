@@ -25,11 +25,43 @@ static class Workspace
             file.Position = 0;
         }
         using var reader = new StreamReader(file);
-        var value = JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json);
-        if (value is null) throw new InvalidDataException(emptyMessage);
-        return value;
+        try
+        {
+            var value = JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json);
+            if (value is null) throw new InvalidDataException(emptyMessage);
+            return value;
+        }
+        catch (JsonException j)
+        {
+            if (!j.Data.Contains("YdlDtoType")) j.Data["YdlDtoType"] = typeof(T);
+            throw;
+        }
     }
-    public static T Decode<T>(JsonElement element) => element.Deserialize<T>(Json)!;
+    internal static T? DeserializeWithType<T>(ref Utf8JsonReader reader, JsonSerializerOptions options)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(ref reader, options);
+        }
+        catch (JsonException j)
+        {
+            if (!j.Data.Contains("YdlDtoType")) j.Data["YdlDtoType"] = typeof(T);
+            throw;
+        }
+    }
+    internal static T? DeserializeWithType<T>(JsonElement element, JsonSerializerOptions options)
+    {
+        try
+        {
+            return element.Deserialize<T>(options);
+        }
+        catch (JsonException j)
+        {
+            if (!j.Data.Contains("YdlDtoType")) j.Data["YdlDtoType"] = typeof(T);
+            throw;
+        }
+    }
+    public static T Decode<T>(JsonElement element) => DeserializeWithType<T>(element, Json)!;
     public static byte[] Encode(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
     public static void Print(object value) => Console.OpenStandardOutput().Write(Encode(value));
 

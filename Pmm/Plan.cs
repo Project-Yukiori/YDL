@@ -61,7 +61,7 @@ sealed class ScopeConverter : JsonConverter<Scope>
         {
             if (reader.TokenType == JsonTokenType.EndArray) return list.ToArray();
             if (reader.TokenType != JsonTokenType.StartObject) throw new JsonException("expected lock object");
-            var guard = JsonSerializer.Deserialize<Guard>(ref reader, options)
+            var guard = Workspace.DeserializeWithType<Guard>(ref reader, options)
                 ?? throw new JsonException("null lock");
             list.Add(guard);
         }
@@ -84,6 +84,8 @@ sealed class ScopeConverter : JsonConverter<Scope>
             if (reader.TokenType != JsonTokenType.PropertyName)
                 throw new JsonException("expected property name");
             string name = reader.GetString()!;
+            if (name is not ("actor" or "actors" or "start" or "end" or "tracks" or "locks" or "cuts" or "accessories" or "outsideParentSlots"))
+                throw new JsonException("unknown scope property (allowed: actor, actors, start, end, tracks, locks, cuts, accessories, outsideParentSlots)");
             if (!seen.Add(name))
                 throw new JsonException("duplicate scope property: " + name);
             if (!reader.Read())
@@ -101,7 +103,6 @@ sealed class ScopeConverter : JsonConverter<Scope>
                 case "cuts": cuts = ReadIntArray(ref reader); break;
                 case "accessories": accessories = ReadIntArray(ref reader); break;
                 case "outsideParentSlots": outsideParentSlots = ReadIntArray(ref reader); break;
-                default: throw new JsonException("unknown scope property: " + name);
             }
         }
         if (!closed) throw new JsonException("unexpected end of scope object");
@@ -170,24 +171,24 @@ sealed class StepConverter : JsonConverter<Step>
             using var doc = JsonDocument.ParseValue(ref reader);
             var root = doc.RootElement;
             if (root.TryGetProperty("splice",out _))
-                return new(null,null,Keys:root.Deserialize<SpliceStep>(options)!);
+                return new(null,null,Keys:Workspace.DeserializeWithType<SpliceStep>(root, options)!);
             if (root.TryGetProperty("detach",out _))
-                return new(null,null,Detach:root.Deserialize<DetachStep>(options)!);
+                return new(null,null,Detach:Workspace.DeserializeWithType<DetachStep>(root, options)!);
             if (root.TryGetProperty("grip",out _))
-                return new(null,null,Grip:root.Deserialize<GripStep>(options)!);
+                return new(null,null,Grip:Workspace.DeserializeWithType<GripStep>(root, options)!);
             if (root.TryGetProperty("bake",out _))
-                return new(null,null,Bake:root.Deserialize<BakeStep>(options) ?? throw new JsonException("invalid bake step"));
+                return new(null,null,Bake:Workspace.DeserializeWithType<BakeStep>(root, options) ?? throw new JsonException("invalid bake step"));
             if (root.TryGetProperty("clip",out _))
             {
-                var reuse = root.Deserialize<Reuse>(options)!;
+                var reuse = Workspace.DeserializeWithType<Reuse>(root, options)!;
                 return new(reuse.Edits,null,null,reuse);
             }
             return root.TryGetProperty("transfer",out _)
-                ? new(null,null,root.Deserialize<TransferKeys>(options)!)
-                : new(null,root.Deserialize<RetimeRequest>(options)!);
+                ? new(null,null,Workspace.DeserializeWithType<TransferKeys>(root, options)!)
+                : new(null,Workspace.DeserializeWithType<RetimeRequest>(root, options)!);
         }
         return reader.TokenType == JsonTokenType.StartArray
-            ? new(JsonSerializer.Deserialize<Edit[]>(ref reader, options)!, null)
+            ? new(Workspace.DeserializeWithType<Edit[]>(ref reader, options)!, null)
             : throw new JsonException("unknown step");
     }
 

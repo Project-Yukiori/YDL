@@ -30,6 +30,7 @@ internal static class MorphSheetLabels
 {
     private const string FontFallbackStack = "Segoe UI, Yu Gothic UI, Microsoft YaHei UI, Meiryo, MS Gothic";
     private const string FlagPupilScaleRisk = "PUPIL_SCALE_RISK";
+    private const string FlagEyeWidenRisk = "EYE_WIDEN_RISK";
     private const string FlagEyeOverlayOrSwap = "EYE_OVERLAY_OR_SWAP";
     private const string FlagSparseHeadOverlay = "SPARSE_HEAD_OVERLAY";
 
@@ -121,6 +122,7 @@ internal static class MorphSheetLabels
         var nameWhiteBrush = CreateFrozenBrush(Color.FromRgb(0xF4, 0xF6, 0xFA));
         var badgeTextBrush = CreateFrozenBrush(Color.FromRgb(0xFF, 0xFF, 0xFF));
         var pupilBadgeBrush = CreateFrozenBrush(Color.FromRgb(0xC6, 0x28, 0x28));
+        var widenBadgeBrush = CreateFrozenBrush(Color.FromRgb(0xE6, 0x51, 0x00));
         var eyeBadgeBrush = CreateFrozenBrush(Color.FromRgb(0x00, 0x83, 0x8F));
         var decalBadgeBrush = CreateFrozenBrush(Color.FromRgb(0x6D, 0x4C, 0x41));
 
@@ -172,6 +174,7 @@ internal static class MorphSheetLabels
 
                 string[] riskFlags = tile.RiskFlags ?? [];
                 bool hasPupilRisk = HasRiskFlag(riskFlags, FlagPupilScaleRisk);
+                bool hasEyeWidenRisk = HasRiskFlag(riskFlags, FlagEyeWidenRisk);
                 bool hasEyeOverlay = HasRiskFlag(riskFlags, FlagEyeOverlayOrSwap);
                 bool hasSparseDecal = HasRiskFlag(riskFlags, FlagSparseHeadOverlay);
 
@@ -188,6 +191,7 @@ internal static class MorphSheetLabels
                     tile.LabelCode,
                     tile.DisplayName,
                     hasPupilRisk,
+                    hasEyeWidenRisk,
                     hasEyeOverlay,
                     hasSparseDecal,
                     codeTypeface,
@@ -200,6 +204,7 @@ internal static class MorphSheetLabels
                     nameWhiteBrush,
                     badgeTextBrush,
                     pupilBadgeBrush,
+                    widenBadgeBrush,
                     eyeBadgeBrush,
                     decalBadgeBrush,
                     barDividerPen,
@@ -210,10 +215,14 @@ internal static class MorphSheetLabels
                 CompositePremultipliedBgraOverRgba(overlayPbgra, tileSize, pageRgba, pageW, dstX0, dstY0);
 
                 (byte borderR, byte borderG, byte borderB) = hasPupilRisk
-                    ? ((byte)210, (byte)64, (byte)64)
-                    : hasEyeOverlay
-                        ? ((byte)64, (byte)185, (byte)220)
-                        : ((byte)50, (byte)56, (byte)68);
+                    ? ((byte)0xC6, (byte)0x28, (byte)0x28)
+                    : hasEyeWidenRisk
+                        ? ((byte)0xE6, (byte)0x51, (byte)0x00)
+                        : hasEyeOverlay
+                            ? ((byte)0x00, (byte)0x83, (byte)0x8F)
+                            : hasSparseDecal
+                                ? ((byte)0x6D, (byte)0x4C, (byte)0x41)
+                                : ((byte)50, (byte)56, (byte)68);
                 DrawTileBorder(pageRgba, pageW, dstX0, dstY0, tileSize, borderR, borderG, borderB);
 
                 tileMetadata[localIndex] = new
@@ -259,6 +268,7 @@ internal static class MorphSheetLabels
         string? rawLabelCode,
         string? rawDisplayName,
         bool hasPupilRisk,
+        bool hasEyeWidenRisk,
         bool hasEyeOverlay,
         bool hasSparseDecal,
         Typeface codeTypeface,
@@ -271,6 +281,7 @@ internal static class MorphSheetLabels
         Brush nameWhiteBrush,
         Brush badgeTextBrush,
         Brush pupilBadgeBrush,
+        Brush widenBadgeBrush,
         Brush eyeBadgeBrush,
         Brush decalBadgeBrush,
         Pen barDividerPen,
@@ -357,7 +368,12 @@ internal static class MorphSheetLabels
             dc.Pop();
 
             // Top-right risk pill badges (stacked neatly from top-right without colliding with bottom bar).
-            if (hasPupilRisk || hasEyeOverlay || hasSparseDecal)
+            int activeBadgeCount =
+                (hasPupilRisk ? 1 : 0)
+                + (hasEyeWidenRisk ? 1 : 0)
+                + (hasEyeOverlay ? 1 : 0)
+                + (hasSparseDecal ? 1 : 0);
+            if (activeBadgeCount > 0)
             {
                 double badgeFontSize = Math.Clamp(tileSize * 0.055, 8.5, 13.0);
                 double badgeMarginX = Math.Clamp(tileSize * 0.025, 3.0, 8.0);
@@ -365,6 +381,24 @@ internal static class MorphSheetLabels
                 double badgePadX = Math.Clamp(badgeFontSize * 0.40, 3.0, 6.0);
                 double badgePadY = Math.Clamp(badgeFontSize * 0.16, 1.5, 3.0);
                 double badgeGapY = Math.Clamp(tileSize * 0.015, 2.0, 4.0);
+
+                if (activeBadgeCount > 1)
+                {
+                    double estimatedPillH = Math.Ceiling(badgeFontSize * 1.35) + 2.0 * badgePadY;
+                    double estimatedStackH = activeBadgeCount * estimatedPillH + (activeBadgeCount - 1) * badgeGapY;
+                    double availableH = (barTop - 2.0) - badgeMarginY;
+                    if (estimatedStackH > availableH)
+                    {
+                        badgeMarginY = Math.Min(badgeMarginY, 2.0);
+                        badgeGapY = Math.Min(badgeGapY, 1.0);
+                        badgePadY = Math.Min(badgePadY, 1.0);
+                        double compactAvailableH = Math.Max(1.0, (barTop - 2.0) - badgeMarginY);
+                        double perBadgeH = (compactAvailableH - (activeBadgeCount - 1) * badgeGapY) / activeBadgeCount;
+                        badgeFontSize = Math.Clamp((perBadgeH - 2.0 * badgePadY - 1.0) / 1.35, 6.5, badgeFontSize);
+                        badgePadX = Math.Clamp(badgeFontSize * 0.40, 2.5, 6.0);
+                    }
+                }
+
                 double maxBadgeTextWidth = Math.Max(8.0, tileSize - 2.0 * badgeMarginX - 2.0 * badgePadX);
                 double badgeY = badgeMarginY;
 
@@ -376,6 +410,27 @@ internal static class MorphSheetLabels
                         dc,
                         "[!PUPIL]",
                         pupilBadgeBrush,
+                        badgeTextBrush,
+                        badgeOutlinePen,
+                        badgeTypeface,
+                        badgeFontSize,
+                        numberSubstitution,
+                        tileSize,
+                        barTop,
+                        badgeMarginX,
+                        badgePadX,
+                        badgePadY,
+                        badgeGapY,
+                        maxBadgeTextWidth,
+                        ref badgeY);
+                }
+
+                if (hasEyeWidenRisk)
+                {
+                    DrawRiskBadge(
+                        dc,
+                        "[WIDEN]",
+                        widenBadgeBrush,
                         badgeTextBrush,
                         badgeOutlinePen,
                         badgeTypeface,

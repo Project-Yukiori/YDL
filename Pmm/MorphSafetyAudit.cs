@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
@@ -24,6 +25,7 @@ internal static partial class MorphSafety
         const string CodeOverstack = "MORPH_OVERSTACK";
         const string CodePupilScale = "PUPIL_SCALE_CAUTION";
         const string CodeEyeOverlay = "EYE_OVERLAY_CAUTION";
+        const string CodeEyeWiden = "EYE_WIDEN_CAUTION";
 
         const string SeverityWarning = "warning";
         const string SeverityCaution = "caution";
@@ -31,6 +33,7 @@ internal static partial class MorphSafety
 
         const string FlagPupilScaleRisk = "PUPIL_SCALE_RISK";
         const string FlagEyeOverlayOrSwap = "EYE_OVERLAY_OR_SWAP";
+        const string FlagEyeWidenRisk = "EYE_WIDEN_RISK";
 
         const double DefaultActiveThreshold = 0.05;
         const double DefaultOverstackLimit = 1.05;
@@ -38,6 +41,8 @@ internal static partial class MorphSafety
         const float MouthModifierDirectionDotThreshold = 0.5f;
         const double OverstackOverlapThreshold = 0.20;
         const double OverstackEpsilon = 1e-9;
+        const int MaxCrossfadeFrames = 6;
+        const double CrossfadeMonoEps = 1e-6;
         const int MaxExpansionDepth = 32;
         const int MaxExpandedNodes = 65_536;
 
@@ -72,6 +77,30 @@ internal static partial class MorphSafety
             double WeightSum,
             Dictionary<string, double> Weights);
 
+        sealed record IntervalReport(
+            string Code,
+            string Severity,
+            string Cluster,
+            string[] Tracks,
+            string[] MorphNames,
+            int Start,
+            int End,
+            int FrameCount,
+            int PeakFrame,
+            double PeakWeightSum,
+            Dictionary<string, double> PeakWeights,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsCrossfade = null);
+
+        sealed record FindingReport(
+            string Code,
+            string Severity,
+            string Cluster,
+            string[] Tracks,
+            string[] MorphNames,
+            double WeightSum,
+            Dictionary<string, double> Weights,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsCrossfade = null);
+
         sealed class OpenInterval(
             string code,
             string severity,
@@ -86,7 +115,8 @@ internal static partial class MorphSafety
             Dictionary<string, double> peakWeights)
         {
             public string Code { get; } = code;
-            public string Severity { get; } = severity;
+            public string Severity { get; set; } = severity;
+            public bool IsCrossfade { get; set; }
             public string Cluster { get; } = cluster;
             public string[] Tracks { get; } = tracks;
             public string[] MorphNames { get; } = morphNames;
@@ -132,9 +162,13 @@ internal static partial class MorphSafety
                 trackEvaluators.Add(new TrackEvaluator(pair.Key, pmxIndex, entry, MorphTiming.Evaluator(pair.Key, pair.Value)));
             }
 
+            var evaluatorByTrack = new Dictionary<string, TrackEvaluator>(trackEvaluators.Count, StringComparer.Ordinal);
+            foreach (var te in trackEvaluators)
+                evaluatorByTrack[te.Track] = te;
+
             var open = new Dictionary<IntervalKey, OpenInterval>();
             var completed = new List<OpenInterval>();
-            var detailFrames = detail ? new List<object>() : null;
+            var rawDetailFrames = detail ? new List<(int Frame, List<FrameFinding> Findings)>() : null;
             var unionCache = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
             var active = new List<ActiveMorph>(trackEvaluators.Count);
             var seenKeys = new HashSet<IntervalKey>();
@@ -148,7 +182,7 @@ internal static partial class MorphSafety
                     float weight = track.Evaluator.Evaluate(f)[0];
                     if (!float.IsFinite(weight)) continue;
                     double absWeight = Math.Abs((double)weight);
-                    if (absWeight <= 0.0 || absWeight < activeThreshold) continue;
+                    if (absWeight <= 0.0 || (!IsCompositeMorph(model, track.PmxIndex) && absWeight < activeThreshold)) continue;
                     var built = BuildActiveMorph(model, analysis, entryByPmx, unionCache,
                         track.Track, track.PmxIndex, weight, track.Entry, activeThreshold);
                     if (built != null)
@@ -206,14 +240,8 @@ internal static partial class MorphSafety
                         open.Remove(key);
                 }
 
-                if (detailFrames != null && frameFindings.Count > 0)
-                {
-                    detailFrames.Add(new
-                    {
-                        frame = f,
-                        findings = frameFindings.Select(FormatFinding).ToArray()
-                    });
-                }
+                if (rawDetailFrames != null && frameFindings.Count > 0)
+                    rawDetailFrames.Add((f, frameFindings));
             }
 
             foreach (var iv in open.Values)
@@ -226,29 +254,91 @@ internal static partial class MorphSafety
                 .ThenBy(iv => iv.TrackSignature, StringComparer.Ordinal)
                 .ToArray();
 
+            foreach (var iv in orderedIntervals)
+            {
+                if (iv.Code == CodeMutualExclusion &&
+                    IsCleanCrossfade(model, analysis, entryByPmx, iv, evaluatorByTrack, activeThreshold, overstackLimit))
+                {
+                    iv.Severity = SeverityInfo;
+                    iv.IsCrossfade = true;
+                }
+            }
+
             var counts = new
             {
                 totalIntervals = orderedIntervals.Length,
-                mutualExclusion = orderedIntervals.Count(iv => iv.Code == CodeMutualExclusion),
+                mutualExclusion = orderedIntervals.Count(iv => iv.Code == CodeMutualExclusion && !iv.IsCrossfade),
+                crossfadeTransitions = orderedIntervals.Count(iv => iv.IsCrossfade),
                 overstack = orderedIntervals.Count(iv => iv.Code == CodeOverstack),
                 pupilScale = orderedIntervals.Count(iv => iv.Code == CodePupilScale),
-                eyeOverlay = orderedIntervals.Count(iv => iv.Code == CodeEyeOverlay)
+                eyeOverlay = orderedIntervals.Count(iv => iv.Code == CodeEyeOverlay),
+                eyeWiden = orderedIntervals.Count(iv => iv.Code == CodeEyeWiden)
             };
 
-            var intervals = orderedIntervals.Select(iv => (object)new
+            var intervals = orderedIntervals.Select(iv => new IntervalReport(
+                iv.Code,
+                iv.Severity,
+                iv.Cluster,
+                iv.Tracks,
+                iv.MorphNames,
+                iv.Start,
+                iv.End,
+                iv.End - iv.Start,
+                iv.PeakFrame,
+                Round6(iv.PeakWeightSum),
+                iv.PeakWeights,
+                iv.IsCrossfade ? true : (bool?)null)).ToArray();
+
+            object[]? detailFrames = null;
+            if (rawDetailFrames != null)
             {
-                code = iv.Code,
-                severity = iv.Severity,
-                cluster = iv.Cluster,
-                tracks = iv.Tracks,
-                morphNames = iv.MorphNames,
-                start = iv.Start,
-                end = iv.End,
-                frameCount = iv.End - iv.Start,
-                peakFrame = iv.PeakFrame,
-                peakWeightSum = Round6(iv.PeakWeightSum),
-                peakWeights = iv.PeakWeights
-            }).ToArray();
+                Dictionary<IntervalKey, List<(int Start, int End)>>? crossfadeRangesByKey = null;
+                foreach (var iv in orderedIntervals)
+                {
+                    if (!iv.IsCrossfade) continue;
+                    crossfadeRangesByKey ??= new Dictionary<IntervalKey, List<(int Start, int End)>>();
+                    var key = new IntervalKey(iv.Code, iv.Cluster, iv.TrackSignature);
+                    if (!crossfadeRangesByKey.TryGetValue(key, out var ranges))
+                    {
+                        ranges = new List<(int Start, int End)>();
+                        crossfadeRangesByKey[key] = ranges;
+                    }
+                    ranges.Add((iv.Start, iv.End));
+                }
+
+                detailFrames = new object[rawDetailFrames.Count];
+                for (int i = 0; i < rawDetailFrames.Count; i++)
+                {
+                    var (frame, frameFindings) = rawDetailFrames[i];
+                    var formatted = new FindingReport[frameFindings.Count];
+                    for (int j = 0; j < frameFindings.Count; j++)
+                    {
+                        var finding = frameFindings[j];
+                        bool isCrossfade = false;
+                        if (crossfadeRangesByKey != null &&
+                            finding.Code == CodeMutualExclusion &&
+                            crossfadeRangesByKey.TryGetValue(
+                                new IntervalKey(finding.Code, finding.Cluster, finding.TrackSignature),
+                                out var ranges))
+                        {
+                            for (int r = 0; r < ranges.Count; r++)
+                            {
+                                if (frame >= ranges[r].Start && frame < ranges[r].End)
+                                {
+                                    isCrossfade = true;
+                                    break;
+                                }
+                            }
+                        }
+                        formatted[j] = FormatFinding(finding, isCrossfade);
+                    }
+                    detailFrames[i] = new
+                    {
+                        frame,
+                        findings = formatted
+                    };
+                }
+            }
 
             var catalog = SummarizeCatalog(analysis);
 
@@ -265,7 +355,7 @@ internal static partial class MorphSafety
                     includeOtherPanel,
                     counts,
                     intervals,
-                    frames = detailFrames.ToArray(),
+                    frames = detailFrames,
                     catalog
                 };
             }
@@ -328,7 +418,7 @@ internal static partial class MorphSafety
                 if (!entry.IsHeadRelevant) continue;
                 if (!float.IsFinite(item.Weight)) continue;
                 double absWeight = Math.Abs((double)item.Weight);
-                if (absWeight <= 0.0 || absWeight < activeThreshold) continue;
+                if (absWeight <= 0.0 || (!IsCompositeMorph(model, item.PmxIndex) && absWeight < activeThreshold)) continue;
 
                 var built = BuildActiveMorph(model, analysis, entryByPmx, unionCache,
                     item.Track, item.PmxIndex, item.Weight, entry, activeThreshold);
@@ -343,7 +433,8 @@ internal static partial class MorphSafety
                 mutualExclusion = findings.Count(f => f.Code == CodeMutualExclusion),
                 overstack = findings.Count(f => f.Code == CodeOverstack),
                 pupilScale = findings.Count(f => f.Code == CodePupilScale),
-                eyeOverlay = findings.Count(f => f.Code == CodeEyeOverlay)
+                eyeOverlay = findings.Count(f => f.Code == CodeEyeOverlay),
+                eyeWiden = findings.Count(f => f.Code == CodeEyeWiden)
             };
 
             return new
@@ -351,7 +442,7 @@ internal static partial class MorphSafety
                 activeThreshold,
                 overstackLimit,
                 counts,
-                findings = findings.Select(FormatFinding).ToArray(),
+                findings = findings.Select(f => FormatFinding(f, isCrossfade: false)).ToArray(),
                 morphs = morphs.ToArray()
             };
         }
@@ -366,6 +457,17 @@ internal static partial class MorphSafety
                 .GroupBy(m => string.IsNullOrEmpty(m.Cluster) ? "other" : m.Cluster, StringComparer.Ordinal)
                 .OrderBy(g => g.Key, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
+            var riskCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var entry in all)
+            {
+                if (entry.RiskFlags == null) continue;
+                foreach (string flag in entry.RiskFlags)
+                {
+                    if (string.IsNullOrEmpty(flag)) continue;
+                    riskCounts[flag] = riskCounts.GetValueOrDefault(flag) + 1;
+                }
+            }
 
             var pupilScaleRiskMorphs = all
                 .Where(m => HasFlag(m.RiskFlags, FlagPupilScaleRisk))
@@ -382,6 +484,19 @@ internal static partial class MorphSafety
 
             var eyeOverlayMorphs = all
                 .Where(m => HasFlag(m.RiskFlags, FlagEyeOverlayOrSwap))
+                .OrderBy(m => m.PmxIndex)
+                .Select(m => new
+                {
+                    pmxIndex = m.PmxIndex,
+                    name = m.Name,
+                    panel = PanelName(m),
+                    cluster = m.Cluster,
+                    vertexCount = m.VertexCount
+                })
+                .ToArray();
+
+            var eyeWidenRiskMorphs = all
+                .Where(m => HasFlag(m.RiskFlags, FlagEyeWidenRisk))
                 .OrderBy(m => m.PmxIndex)
                 .Select(m => new
                 {
@@ -412,8 +527,10 @@ internal static partial class MorphSafety
                 totalMorphs = all.Length,
                 headRelevantMorphs = all.Count(m => m.IsHeadRelevant),
                 clusterCounts,
+                riskCounts,
                 pupilScaleRiskMorphs,
                 eyeOverlayMorphs,
+                eyeWidenRiskMorphs,
                 sparseOverlayMorphs
             };
         }
@@ -592,8 +709,7 @@ internal static partial class MorphSafety
                         var offsets = morph.GroupOffsets;
                         if (offsets is null || offsets.Count == 0) return;
 
-                        bool pushed = Math.Abs((double)weight) >= activeThreshold;
-                        if (pushed) activePathAncestors.Add(morphIndex);
+                        activePathAncestors.Add(morphIndex);
                         try
                         {
                             for (int i = 0; i < offsets.Count; i++)
@@ -611,7 +727,7 @@ internal static partial class MorphSafety
                         }
                         finally
                         {
-                            if (pushed) activePathAncestors.RemoveAt(activePathAncestors.Count - 1);
+                            activePathAncestors.RemoveAt(activePathAncestors.Count - 1);
                         }
                     }
                     else if (morph.Type == PmxMorphType.Flip)
@@ -627,15 +743,14 @@ internal static partial class MorphSafety
                             return;
                         }
 
-                        bool pushed = Math.Abs((double)weight) >= activeThreshold;
-                        if (pushed) activePathAncestors.Add(morphIndex);
+                        activePathAncestors.Add(morphIndex);
                         try
                         {
                             Visit(chosen.MorphIndex, chosen.Weight, depth + 1);
                         }
                         finally
                         {
-                            if (pushed) activePathAncestors.RemoveAt(activePathAncestors.Count - 1);
+                            activePathAncestors.RemoveAt(activePathAncestors.Count - 1);
                         }
                     }
                     else
@@ -772,13 +887,15 @@ internal static partial class MorphSafety
                 }
             }
 
-            // 3. PUPIL_SCALE_CAUTION & 4. EYE_OVERLAY_CAUTION
+            // 3. PUPIL_SCALE_CAUTION, 4. EYE_OVERLAY_CAUTION, & 5. EYE_WIDEN_CAUTION
             foreach (var m in active)
             {
                 if (TryMatchRiskFlagAtFrame(analysis, entryByPmx, m, FlagPupilScaleRisk, out string pupilCluster))
                     findings.Add(MakeFinding(CodePupilScale, SeverityCaution, pupilCluster, [m]));
                 if (TryMatchRiskFlagAtFrame(analysis, entryByPmx, m, FlagEyeOverlayOrSwap, out string eyeCluster))
                     findings.Add(MakeFinding(CodeEyeOverlay, SeverityInfo, eyeCluster, [m]));
+                if (TryMatchRiskFlagAtFrame(analysis, entryByPmx, m, FlagEyeWidenRisk, out string widenCluster))
+                    findings.Add(MakeFinding(CodeEyeWiden, SeverityCaution, widenCluster, [m]));
             }
 
             findings.Sort(static (a, b) =>
@@ -939,16 +1056,210 @@ internal static partial class MorphSafety
             return new FrameFinding(code, severity, normalizedCluster, tracks, morphNames, signature, sum, weights);
         }
 
-        static object FormatFinding(FrameFinding finding) => new
+        static bool IsCleanCrossfade(
+            PmxModel model,
+            MorphModelAnalysis analysis,
+            IReadOnlyDictionary<int, MorphCatalogEntry> entryByPmx,
+            OpenInterval iv,
+            IReadOnlyDictionary<string, TrackEvaluator> evaluatorByTrack,
+            double activeThreshold,
+            double overstackLimit)
         {
-            code = finding.Code,
-            severity = finding.Severity,
-            cluster = finding.Cluster,
-            tracks = finding.Tracks,
-            morphNames = finding.MorphNames,
-            weightSum = Round6(finding.WeightSum),
-            weights = finding.Weights
-        };
+            if (iv.Code != CodeMutualExclusion)
+                return false;
+
+            int frameCount = iv.End - iv.Start;
+            if (frameCount < 1 || frameCount > MaxCrossfadeFrames)
+                return false;
+
+            if (iv.Tracks.Length != 2)
+                return false;
+
+            if (!(iv.PeakWeightSum <= overstackLimit + OverstackEpsilon))
+                return false;
+
+            if (iv.Start <= 0)
+                return false;
+
+            if (!evaluatorByTrack.TryGetValue(iv.Tracks[0], out var track0) ||
+                !evaluatorByTrack.TryGetValue(iv.Tracks[1], out var track1))
+            {
+                return false;
+            }
+
+            // Discrete PMX 2.1 Flip morphs (and Groups reaching any Flip) snap between slots and cannot smoothly crossfade.
+            if (ContainsFlipInExpansion(model, analysis, track0.PmxIndex) ||
+                ContainsFlipInExpansion(model, analysis, track1.PmxIndex))
+            {
+                return false;
+            }
+
+            int fPre = iv.Start - 1;
+            int sampleCount = frameCount + 2; // [fPre .. iv.End] inclusive
+            Span<double> w0 = stackalloc double[sampleCount];
+            Span<double> w1 = stackalloc double[sampleCount];
+
+            for (int k = 0; k < sampleCount; k++)
+            {
+                int f = fPre + k;
+                float raw0 = track0.Evaluator.Evaluate(f)[0];
+                float raw1 = track1.Evaluator.Evaluate(f)[0];
+
+                if (!TryEvaluateClusterContribution(model, entryByPmx, track0, raw0, iv.Cluster, out double eff0) ||
+                    !TryEvaluateClusterContribution(model, entryByPmx, track1, raw1, iv.Cluster, out double eff1))
+                {
+                    return false;
+                }
+
+                // Interior frames [iv.Start, iv.End): effective cluster weight sum must not exceed overstackLimit.
+                if (k >= 1 && k <= frameCount && !(eff0 + eff1 <= overstackLimit + OverstackEpsilon))
+                    return false;
+
+                w0[k] = eff0;
+                w1[k] = eff1;
+            }
+
+            return IsOppositeMonotonicHandoff(w0, w1, activeThreshold) ||
+                   IsOppositeMonotonicHandoff(w1, w0, activeThreshold);
+        }
+
+        static bool ContainsFlipInExpansion(PmxModel model, MorphModelAnalysis analysis, int rootIndex)
+        {
+            var morphs = model.Morphs;
+            if ((uint)rootIndex >= (uint)morphs.Count)
+                return true;
+
+            var visited = new HashSet<int> { rootIndex };
+            var stack = new Stack<(int Index, int Depth)>();
+            stack.Push((rootIndex, 0));
+            int visitedNodes = 0;
+
+            while (stack.Count > 0)
+            {
+                var (idx, depth) = stack.Pop();
+                if ((uint)idx >= (uint)morphs.Count) continue;
+                if (++visitedNodes > MaxExpandedNodes) return true;
+
+                var morph = morphs[idx];
+                if (morph.Type == PmxMorphType.Flip)
+                    return true;
+
+                if (morph.Type == PmxMorphType.Group)
+                {
+                    if (depth >= MaxExpansionDepth)
+                        return true;
+
+                    if (analysis.GroupChildren.TryGetValue(idx, out var children) && children != null)
+                    {
+                        for (int i = 0; i < children.Count; i++)
+                        {
+                            var (target, weight) = children[i];
+                            if (!float.IsFinite(weight) || weight == 0f) continue;
+                            if ((uint)target < (uint)morphs.Count && visited.Add(target))
+                                stack.Push((target, depth + 1));
+                        }
+                    }
+                    else if (morph.GroupOffsets is { Count: > 0 } offsets)
+                    {
+                        for (int i = 0; i < offsets.Count; i++)
+                        {
+                            var child = offsets[i];
+                            if (!float.IsFinite(child.Weight) || child.Weight == 0f) continue;
+                            if ((uint)child.MorphIndex < (uint)morphs.Count && visited.Add(child.MorphIndex))
+                                stack.Push((child.MorphIndex, depth + 1));
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        static bool TryEvaluateClusterContribution(
+            PmxModel model,
+            IReadOnlyDictionary<int, MorphCatalogEntry> entryByPmx,
+            TrackEvaluator track,
+            float rawWeight,
+            string targetCluster,
+            out double effectiveWeight)
+        {
+            effectiveWeight = 0.0;
+            if (!float.IsFinite(rawWeight) || (double)rawWeight < -CrossfadeMonoEps)
+                return false;
+
+            float clampedRaw = rawWeight < 0f ? 0f : rawWeight;
+            if (!IsCompositeMorph(model, track.PmxIndex))
+            {
+                effectiveWeight = clampedRaw;
+                return true;
+            }
+
+            // Guaranteed to be a Group with no Flip in expansion (checked by ContainsFlipInExpansion).
+            if (clampedRaw == 0f)
+                return true;
+
+            var (allLeaves, _) = ExpandRuntimePath(model, entryByPmx, track.PmxIndex, clampedRaw, activeThreshold: 0.0);
+            double sum = 0.0;
+            for (int i = 0; i < allLeaves.Count; i++)
+            {
+                var (leafIdx, effWeight) = allLeaves[i];
+                if (!entryByPmx.TryGetValue(leafIdx, out var leafEntry)) continue;
+                if (!string.Equals(NormalizeCluster(leafEntry.Cluster), targetCluster, StringComparison.Ordinal))
+                    continue;
+                if (!float.IsFinite(effWeight) || effWeight < 0f)
+                    return false;
+                sum += effWeight;
+            }
+
+            if (!double.IsFinite(sum))
+                return false;
+
+            effectiveWeight = sum;
+            return true;
+        }
+
+        static bool IsOppositeMonotonicHandoff(
+            ReadOnlySpan<double> fadingOut,
+            ReadOnlySpan<double> fadingIn,
+            double activeThreshold)
+        {
+            int last = fadingOut.Length - 1;
+            if (last < 2)
+                return false;
+
+            // Fading-out track: active at fPre, inactive at fPost, net drop > CrossfadeMonoEps.
+            if (!(fadingOut[0] >= activeThreshold) || !(fadingOut[last] < activeThreshold))
+                return false;
+            if (!(fadingOut[0] > fadingOut[last] + CrossfadeMonoEps))
+                return false;
+
+            // Fading-in track: inactive at fPre, active at fPost, net rise > CrossfadeMonoEps.
+            if (!(fadingIn[0] < activeThreshold) || !(fadingIn[last] >= activeThreshold))
+                return false;
+            if (!(fadingIn[last] > fadingIn[0] + CrossfadeMonoEps))
+                return false;
+
+            // Strict opposite progression across every step from fPre through fPost inclusive.
+            for (int k = 0; k < last; k++)
+            {
+                if (!(fadingOut[k + 1] < fadingOut[k] - CrossfadeMonoEps))
+                    return false;
+                if (!(fadingIn[k + 1] > fadingIn[k] + CrossfadeMonoEps))
+                    return false;
+            }
+
+            return true;
+        }
+
+        static FindingReport FormatFinding(FrameFinding finding, bool isCrossfade) => new(
+            finding.Code,
+            isCrossfade ? SeverityInfo : finding.Severity,
+            finding.Cluster,
+            finding.Tracks,
+            finding.MorphNames,
+            Round6(finding.WeightSum),
+            finding.Weights,
+            isCrossfade ? true : (bool?)null);
 
         static string ResolveOverstackCluster(IReadOnlyList<ActiveMorph> component)
         {

@@ -175,3 +175,5 @@ jobs:
         run: python -B sample/m8_trial_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m8-trial-polish-result
       - name: Verify M9 pure-geometry morph safety clustering, eye risks, blend safety, and paginated render-morph-sheet
         run: python -B sample/m9_morph_safety_sheet.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m9-morph-safety-result
+      - name: Verify M10 trial v2 polish (FK passive helper skipping, allowAppendFollowers, EYE_WIDEN_RISK/mixed-pupil/crossfades, allowed-property JSON diagnostics)
+        run: python -B sample/m10_trial_v2_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m10-trial-v2-polish-result

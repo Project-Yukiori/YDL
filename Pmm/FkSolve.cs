@@ -13,7 +13,9 @@ record SolveRequest(string Revision, int Actor, int Start, int End, string Mode,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     bool? BakeSparse = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool AllowMultiAxisNeighbors = false);
+    bool AllowMultiAxisNeighbors = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string[]? AllowAppendFollowers = null);
 sealed class SolveFailure(string message, object evidence) : Exception(message)
 {
     public object Evidence { get; } = evidence;
@@ -269,7 +271,7 @@ static class FkSolve
         return false;
     }
 
-    internal static void RequireIndependent(Template scene, SolveRequest r)
+    internal static void RequireIndependent(Template scene, SolveRequest r, Scope? scope = null)
     {
         Require(scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported outside parents or physics");
         var model = scene.Models[r.Actor].Model;
@@ -365,7 +367,7 @@ static class FkSolve
 
         foreach (int j in solvedJoints)
             Require((uint)j < (uint)boneCount && (model.Bones[j].Flags & solvedUnsupported) == 0,
-                "requires independent FK rig");
+                "requires independent FK rig (unsupported bone flags)");
 
         var localChanged = new HashSet<int>(solvedJoints);
         bool grew;
@@ -384,23 +386,89 @@ static class FkSolve
         for (int i = 0; i < boneCount; i++)
             if (HitsAny(i, localChanged)) affected.Add(i);
 
+        var allowedFollowerPmx = new HashSet<int>();
+        foreach (string? follower in r.AllowAppendFollowers ?? [])
+        {
+            if (string.IsNullOrEmpty(follower) ||
+                !follower.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) ||
+                !scene.Tracks.TryGetValue(follower, out var ft) ||
+                ft.Length == 0 || ft[0] is not PmmBoneKeyframe)
+                throw new InvalidDataException("invalid append follower");
+            int pmxIdx = scene.Bound(follower).PmxIndex;
+            Require((uint)pmxIdx < (uint)boneCount, "invalid append follower");
+            var fb = model.Bones[pmxIdx];
+            Require((fb.Flags & appendFlags) != 0 &&
+                localChanged.Contains(fb.AppendBoneIndex) &&
+                !descendants.Contains(pmxIdx),
+                "invalid append follower");
+            allowedFollowerPmx.Add(pmxIdx);
+        }
+        var allowedFollowerSubtree = new HashSet<int>();
+        if (allowedFollowerPmx.Count > 0)
+        {
+            for (int i = 0; i < boneCount; i++)
+                if (HitsAny(i, allowedFollowerPmx)) allowedFollowerSubtree.Add(i);
+
+            if (scope != null)
+            {
+                var overlappingLocks = scope.Locks
+                    .Where(g => g.Start < r.End && r.Start < g.End)
+                    .Select(g => g.Track)
+                    .ToHashSet(StringComparer.Ordinal);
+                if (overlappingLocks.Count > 0)
+                {
+                    for (int slot = 0; slot < pmmModel.BoneNames.Count; slot++)
+                    {
+                        string trackId = $"m{r.Actor}/b{slot}";
+                        if (overlappingLocks.Contains(trackId) &&
+                            allowedFollowerSubtree.Contains(scene.Bound(trackId).PmxIndex))
+                            throw new InvalidDataException("invalid append follower");
+                    }
+                }
+            }
+        }
+
+        var unauthorizedExternal = new List<int>();
         for (int b = 0; b < boneCount; b++)
         {
             var bone = model.Bones[b];
-            if ((bone.Flags & appendFlags) != 0 && localChanged.Contains(bone.AppendBoneIndex) && !descendants.Contains(b))
-                throw new InvalidDataException("requires independent FK rig");
+            if ((bone.Flags & appendFlags) != 0 && localChanged.Contains(bone.AppendBoneIndex) &&
+                !descendants.Contains(b) && !allowedFollowerSubtree.Contains(b))
+                unauthorizedExternal.Add(b);
+        }
+        if (unauthorizedExternal.Count > 0)
+        {
+            var pmxToUniqueSlot = new Dictionary<int, int>();
+            var duplicatePmx = new HashSet<int>();
+            for (int slot = 0; slot < pmmModel.BoneNames.Count; slot++)
+            {
+                int pmxIdx = scene.Bound($"m{r.Actor}/b{slot}").PmxIndex;
+                if (!duplicatePmx.Contains(pmxIdx) && !pmxToUniqueSlot.TryAdd(pmxIdx, slot))
+                {
+                    pmxToUniqueSlot.Remove(pmxIdx);
+                    duplicatePmx.Add(pmxIdx);
+                }
+            }
+            string FormatToken(int pmxIdx) =>
+                pmxToUniqueSlot.TryGetValue(pmxIdx, out int slot) ? $"m{r.Actor}/b{slot}" : $"pmx#{pmxIdx}";
+            var tokens = unauthorizedExternal.Select(FormatToken).OrderBy(t => t, StringComparer.Ordinal).ToArray();
+            string joined = tokens.Length <= 8
+                ? string.Join(", ", tokens)
+                : string.Join(", ", tokens.Take(8)) + ", ...";
+            throw new InvalidDataException($"requires independent FK rig (external append dependent: {joined})");
         }
 
-        // Expand closure through passive upstream or downstream append sources (and their parent ancestors)
-        // so that IK, DeformAfterPhysics, DeformOuterParent, append cycles, upstream feedback, active bone
-        // morphs, and outside-parent dependencies are strictly checked across the full forward chain.
+        // Expand closure through passive upstream/intermediate append sources (and their parent ancestors)
+        // so that IK, DeformAfterPhysics, DeformOuterParent, append cycles, coupled intermediate appends,
+        // upstream feedback, active bone morphs, and outside-parent dependencies are strictly checked
+        // across the full forward chain.
         var evalClosure = new HashSet<int>(closure);
         var queue = new Queue<int>(closure);
         while (queue.Count > 0)
         {
             int i = queue.Dequeue();
             var bone = model.Bones[i];
-            Require((bone.Flags & hardUnsupported) == 0, "requires independent FK rig");
+            Require((bone.Flags & hardUnsupported) == 0, "requires independent FK rig (unsupported bone flags)");
             if ((bone.Flags & appendFlags) == 0) continue;
 
             bool isDownstream = descendants.Contains(i);
@@ -411,9 +479,11 @@ static class FkSolve
                 var cb = model.Bones[cur];
                 int src = cb.AppendBoneIndex;
                 Require((uint)src < (uint)boneCount && float.IsFinite(cb.AppendWeight) && chainSeen.Add(src),
-                    "requires independent FK rig");
-                if (!isDownstream)
-                    Require(!localChanged.Contains(src) && !affected.Contains(src), "requires independent FK rig");
+                    "requires independent FK rig (append cycle or feedback)");
+                if (localChanged.Contains(src) || affected.Contains(src))
+                    throw new InvalidDataException(isDownstream
+                        ? "requires independent FK rig (coupled intermediate append)"
+                        : "requires independent FK rig (append cycle or feedback)");
                 int anc = src;
                 while ((uint)anc < (uint)boneCount && evalClosure.Add(anc))
                 {
@@ -424,30 +494,60 @@ static class FkSolve
             }
         }
 
+        // Validate authorized external followers (allowedFollowerSubtree and affected outside descendants)
+        // for feedback into evalClosure, unsupported flags, and append cycles / invalid append sources.
+        var authorizedFollowers = new HashSet<int>(allowedFollowerSubtree);
+        foreach (int i in affected)
+            if (!descendants.Contains(i)) authorizedFollowers.Add(i);
+        foreach (int f in authorizedFollowers)
+        {
+            Require(!evalClosure.Contains(f), "requires independent FK rig (append cycle or feedback)");
+            var bone = model.Bones[f];
+            Require((bone.Flags & hardUnsupported) == 0, "requires independent FK rig (unsupported bone flags)");
+            if ((bone.Flags & appendFlags) == 0) continue;
+
+            var chainSeen = new HashSet<int> { f };
+            int cur = f;
+            while ((model.Bones[cur].Flags & appendFlags) != 0)
+            {
+                var cb = model.Bones[cur];
+                int src = cb.AppendBoneIndex;
+                Require((uint)src < (uint)boneCount && float.IsFinite(cb.AppendWeight) && chainSeen.Add(src),
+                    "requires independent FK rig (append cycle or feedback)");
+                Require((model.Bones[src].Flags & hardUnsupported) == 0,
+                    "requires independent FK rig (unsupported bone flags)");
+                cur = src;
+            }
+        }
+
         for (int c = 0; c < boneCount; c++)
         {
             var bone = model.Bones[c];
             if ((bone.Flags & PmxBoneFlags.Ik) == 0) continue;
             bool Touches(int idx) => (uint)idx < (uint)boneCount &&
-                (evalClosure.Contains(idx) || descendants.Contains(idx) || affected.Contains(idx));
+                (evalClosure.Contains(idx) || descendants.Contains(idx) || affected.Contains(idx) ||
+                 allowedFollowerSubtree.Contains(idx));
             if (Touches(c) || Touches(bone.IkTargetBoneIndex) || bone.IkLinks.Any(link => Touches(link.BoneIndex)))
-                throw new InvalidDataException("requires independent FK rig");
+                throw new InvalidDataException("requires independent FK rig (ik coupled)");
         }
 
         int morphCount = model.Morphs.Count;
         if (morphCount > 0)
         {
-            bool anyBoneMorphHitsClosure = false;
+            var morphCheckedBones = new HashSet<int>(evalClosure);
+            morphCheckedBones.UnionWith(affected);
+            morphCheckedBones.UnionWith(allowedFollowerSubtree);
+            bool anyBoneMorphHitsScope = false;
             for (int mi = 0; mi < morphCount; mi++)
             {
                 var morph = model.Morphs[mi];
-                if (morph.Type == PmxMorphType.Bone && morph.BoneOffsets.Any(o => evalClosure.Contains(o.BoneIndex)))
+                if (morph.Type == PmxMorphType.Bone && morph.BoneOffsets.Any(o => morphCheckedBones.Contains(o.BoneIndex)))
                 {
-                    anyBoneMorphHitsClosure = true;
+                    anyBoneMorphHitsScope = true;
                     break;
                 }
             }
-            if (anyBoneMorphHitsClosure)
+            if (anyBoneMorphHitsScope)
             {
                 int winStart = Math.Max(0, r.Start - 1);
                 int winEnd = r.End;
@@ -491,8 +591,8 @@ static class FkSolve
                 {
                     var morph = model.Morphs[mi];
                     if (morph.Type == PmxMorphType.Bone && activeMorph[mi] &&
-                        morph.BoneOffsets.Any(o => evalClosure.Contains(o.BoneIndex)))
-                        throw new InvalidDataException("requires independent FK rig");
+                        morph.BoneOffsets.Any(o => morphCheckedBones.Contains(o.BoneIndex)))
+                        throw new InvalidDataException("requires independent FK rig (bone morph coupled)");
                 }
             }
         }
@@ -504,7 +604,8 @@ static class FkSolve
             int subj = pmmModel.OutsideParentSubjectBoneIndices[s];
             Require(subj >= 0 && (uint)subj < (uint)pmmModel.BoneNames.Count, "unsupported outside parents or physics");
             int pmxIdx = scene.Bound($"m{r.Actor}/b{subj}").PmxIndex;
-            Require(!evalClosure.Contains(pmxIdx) && !descendants.Contains(pmxIdx) && !affected.Contains(pmxIdx),
+            Require(!evalClosure.Contains(pmxIdx) && !descendants.Contains(pmxIdx) &&
+                !affected.Contains(pmxIdx) && !allowedFollowerSubtree.Contains(pmxIdx),
                 "unsupported outside parents or physics");
         }
 
@@ -514,7 +615,8 @@ static class FkSolve
             Require(op.BoneIndex >= 0 && (uint)op.BoneIndex < (uint)pmmModel.BoneNames.Count,
                 "unsupported outside parents or physics");
             int pmxIdx = scene.Bound($"m{r.Actor}/b{op.BoneIndex}").PmxIndex;
-            Require(!affected.Contains(pmxIdx), "unsupported outside parents or physics");
+            Require(!affected.Contains(pmxIdx) && !allowedFollowerSubtree.Contains(pmxIdx),
+                "unsupported outside parents or physics");
         }
 
         foreach (var m in scene.Doc.Models)
@@ -529,11 +631,11 @@ static class FkSolve
         Require(r.Mode is "contact" or "gaze" && r.Iterations > 0 &&
             new[] { r.MaxError, r.MaxStep, r.MaxAcceleration }.All(n => double.IsFinite(n) && n >= 0),
             "invalid solve budget");
-        if (r.Goal == null || r.Joints == null || r.Joints.Any(j => j == null))
+        if (r.Goal == null || string.IsNullOrEmpty(r.Goal.Source) || r.Joints == null ||
+            r.Joints.Any(j => j == null || string.IsNullOrEmpty(j.Track)))
             throw new InvalidDataException("invalid distal chain");
         Require(r.Joints.Length is >= 1 and <= 6 &&
-            r.Joints.Select(j => j.Track).Distinct().Count() is >= 1 and <= 4 &&
-            r.Joints[0].Track == r.Goal.Source, "invalid distal chain");
+            r.Joints.Select(j => j.Track).Distinct().Count() is >= 1 and <= 4, "invalid distal chain");
         if (r.Mode == "gaze")
         {
             Require(r.Joints.All(j => j.Track == r.Goal.Source) && r.Joints.Length <= 3 &&
@@ -564,6 +666,24 @@ static class FkSolve
         }
 
         var model = scene.Models[r.Actor].Model;
+        int boneCount = model.Bones.Count;
+
+        bool IsStrictAncestor(int descendant, int ancestor)
+        {
+            if ((uint)descendant >= (uint)boneCount || (uint)ancestor >= (uint)boneCount) return false;
+            int cur = model.Bones[descendant].ParentIndex;
+            var visited = new HashSet<int> { descendant };
+            while ((uint)cur < (uint)boneCount && visited.Add(cur))
+            {
+                if (cur == ancestor) return true;
+                cur = model.Bones[cur].ParentIndex;
+            }
+            return false;
+        }
+
+        bool IsAncestorOrEqual(int descendant, int ancestor) =>
+            descendant == ancestor && (uint)descendant < (uint)boneCount || IsStrictAncestor(descendant, ancestor);
+
         var seenBones = new HashSet<int>();
         var usedAxesOnBone = new HashSet<string>(StringComparer.Ordinal);
         var rawGroups = new List<(string Track, int PmxIndex, List<JointLimit> Limits, List<int> Indices)>();
@@ -571,9 +691,11 @@ static class FkSolve
         {
             var limit = r.Joints[i];
             string track = limit.Track;
-            Require(scope.Tracks.Contains(track) && scene.Tracks.TryGetValue(track, out var rawTrack) &&
+            Require(track.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) &&
+                scope.Tracks.Contains(track) && scene.Tracks.TryGetValue(track, out var rawTrack) &&
                 rawTrack.Length > 0 && rawTrack[0] is PmmBoneKeyframe &&
-                scene.Bound(track).PmxIndex == limit.PmxIndex, "unauthorized or stale joint " + track);
+                scene.Bound(track).PmxIndex == limit.PmxIndex &&
+                (uint)limit.PmxIndex < (uint)boneCount, "unauthorized or stale joint " + track);
             Require(limit.Min > -180 && limit.Max < 180 && limit.Min < limit.Max, "invalid limits " + track);
             var bone = model.Bones[limit.PmxIndex];
             Require(bone.ParentIndex >= 0, "invalid joint order " + track);
@@ -594,7 +716,7 @@ static class FkSolve
                 }
                 else
                 {
-                    Require(model.Bones[prev.PmxIndex].ParentIndex == limit.PmxIndex &&
+                    Require(IsStrictAncestor(prev.PmxIndex, limit.PmxIndex) &&
                         seenBones.Add(limit.PmxIndex), "invalid joint order " + track);
                     usedAxesOnBone.Clear();
                     usedAxesOnBone.Add(limit.Axis);
@@ -603,7 +725,38 @@ static class FkSolve
             }
         }
 
-        RequireIndependent(scene, r);
+        if (r.Mode == "contact")
+        {
+            Require(r.Goal.Source.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) &&
+                scene.Tracks.TryGetValue(r.Goal.Source, out var goalTrack) &&
+                goalTrack.Length > 0 && goalTrack[0] is PmmBoneKeyframe, "invalid distal chain");
+            int goalPmx = scene.Bound(r.Goal.Source).PmxIndex;
+            Require(IsAncestorOrEqual(goalPmx, r.Joints[0].PmxIndex), "invalid distal chain");
+        }
+
+        if (r.AllowAppendFollowers != null)
+        {
+            var seenFollowerTracks = new HashSet<string>(StringComparer.Ordinal);
+            var seenFollowerPmx = new HashSet<int>();
+            foreach (string? follower in r.AllowAppendFollowers)
+            {
+                if (string.IsNullOrEmpty(follower))
+                    throw new InvalidDataException("invalid append follower");
+                Require(follower.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) &&
+                    scene.Tracks.TryGetValue(follower, out var rawFollower) &&
+                    rawFollower.Length > 0 && rawFollower[0] is PmmBoneKeyframe &&
+                    seenFollowerTracks.Add(follower),
+                    "invalid append follower");
+                int followerPmx = scene.Bound(follower).PmxIndex;
+                Require((uint)followerPmx < (uint)boneCount &&
+                    seenFollowerPmx.Add(followerPmx) &&
+                    !seenBones.Contains(followerPmx) &&
+                    !scope.Locks.Any(g => g.Track == follower && g.Start < r.End && r.Start < g.End),
+                    "invalid append follower");
+            }
+        }
+
+        RequireIndependent(scene, r, scope);
 
         var specs = new GroupSpec[rawGroups.Count];
         for (int g = 0; g < rawGroups.Count; g++)
@@ -650,7 +803,8 @@ static class FkSolve
 
     internal static Contact Probe(Template scene, SolveRequest r, ContactRequest goal, bool gazeOnly = false)
     {
-        Require(goal.Source.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) &&
+        Require(!string.IsNullOrEmpty(goal.Source) &&
+            goal.Source.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) &&
             scene.Tracks.ContainsKey(goal.Source), "unknown solve source");
         return new(scene, new(r.Actor, [goal.Source], r.Start, r.End), goal, gazeOnly);
     }

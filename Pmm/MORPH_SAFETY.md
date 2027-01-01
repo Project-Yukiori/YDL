@@ -16,7 +16,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 
 | 阶段 | `Group` 表情处理 | PMX 2.1 `Flip` 表情处理 | 目的 |
 | --- | --- | --- | --- |
-| **静态编目与聚类**（构建目录、计算几何聚类与图谱风险标记） | 递归展开全部可达子项的**静态并集**（合并受影响顶点、材质、UV 与风险属性） | 递归展开**全部 `Flip` 槽位的静态并集** | 确保目录图谱与静态画像完整反映复合表情在任意权重下可能触及的面部区域及 `[!PUPIL]` / `[EYE]` / `[DECAL]` 风险 |
+| **静态编目与聚类**（构建目录、计算几何聚类与图谱风险标记） | 递归展开全部可达子项的**静态并集**（合并受影响顶点、材质、UV 与风险属性） | 递归展开**全部 `Flip` 槽位的静态并集** | 确保目录图谱与静态画像完整反映复合表情在任意权重下可能触及的面部区域及 `[!PUPIL]` / `[WIDEN]` / `[EYE]` / `[DECAL]` 风险 |
 | **时间线与权重审计**（`observe.morphSafety`、`blend`） | 按子项系数与父权重的乘积累积各基础分支的有效权重 | 逐帧按权调用 **`SelectFlipSlot(weight, optionCount)`** 精确选槽，仅激活当帧唯一命中的槽位分支 | 与 Yukiori / MMD 实际运行语义一致，避免未选中的 `Flip` 备选槽位产生虚假互斥或叠权告警 |
 
 其中 **`SelectFlipSlot(weight, optionCount)`** 的精确选槽规则为：
@@ -51,28 +51,41 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 
 ---
 
-## 三、眼部双重风险标记与稀疏覆盖标记
+## 三、眼部风险标记与稀疏覆盖标记
 
-除聚类划分外，静态分析器还通过顶点位移矢量场、材质通道与 UV 变换几何特征独立检测三类高关注标记（零名称黑名单）：
+除聚类划分外，静态分析器还通过顶点位移矢量场、连通网格岛径向分析、巩膜纵向扩张、材质通道与 UV 变换几何特征独立检测四类高关注标记（零名称黑名单）：
 
 | 风险标记 | 图谱右上角胶囊角标 | 纯几何 / 材质 / UV 检测机制 | 风险说明与对应审计码 |
 | --- | --- | --- | --- |
-| `PUPIL_SCALE_RISK` | **`[!PUPIL]`**（`#C62828`） | 检测眼部/虹膜/瞳孔关联顶点围绕眼心或瞳孔中心的显著一致**径向内缩/外扩位移**，或眼部材质上存在**径向 UV 缩放** | 高权重或叠加此类表情易造成缩瞳失真、虹膜翻转或眼神异常；时间线/组合激活时产出 `PUPIL_SCALE_CAUTION` |
+| `PUPIL_SCALE_RISK` | **`[!PUPIL]`**（`#C62828`） | 基于**去均值连通岛（demeaned connected-island）径向缩放**检测眼部/虹膜/瞳孔关联顶点的一致径向内缩/外扩位移，或眼部材质上的径向 UV 缩放；即便同一表情同时混合周边眼睑顶点、与眼睑/高光共享眼部材质或附带轻微刚性平移，仍可准确识别虹膜岛的径向缩放 | 高权重或叠加此类表情易造成缩瞳失真、虹膜翻转或眼神异常；时间线/组合激活时产出 `PUPIL_SCALE_CAUTION`（`severity: "caution"`，`counts.pupilScale`） |
+| `EYE_WIDEN_RISK` | **`[WIDEN]`**（琥珀橙色胶囊角标） | 检测零虹膜位移、以巩膜（`CharacterMaterialPart.EyeWhite`）纯几何纵向扩张为主的睁大/瞪眼表情：配合眼睑同步撑开时纵向扩张比 **`ratioY >= 1.068`**，或独立巩膜纵向扩张 **`ratioY >= 1.12`**（与 `PUPIL_SCALE_RISK` 严格区分） | 动漫惊愕/瞪大眼眶表情易与眨眼或半睁眼冲突、过度暴露眼白；时间线/组合激活时产出 `EYE_WIDEN_CAUTION`（`severity: "caution"`，`counts.eyeWiden`） |
 | `EYE_OVERLAY_OR_SWAP` | **`[EYE]`**（`#00838F`） | 检测眼部/眼区几何沿 **Z 轴 / 头部前向（head-forward）**的显著前后置换（如把隐藏在头内的星形/心形/高光覆盖面片推至眼表），或通过 **Material 表情修改眼部材质 Alpha/显隐**、**UV 平移/切换**实现的眼部替换 | 叠加多个眼部替换或与常规瞳孔表情混用时易导致 Z-fighting、双瞳重影或浮空眼片；激活时产出 `EYE_OVERLAY_CAUTION` |
 | `SPARSE_HEAD_OVERLAY` | **`[DECAL]`**（`#6D4C41`，并记录于 `morph-sheet.json` 与分类明细） | 移动顶点数 `<= 64` 或占头部总顶点数 `< 0.5%`，并附带粗粒度头部区域（`forehead`/`eye`/`cheek`/`nose`/`mouth`/`chin`/`head_other`） | 明确标识低顶点数面部贴片/饰物覆盖层，便于区分主面部骨骼/网格形变与局部贴片开关 |
 
 ---
 
-## 四、审计发现码（Finding Codes）
+## 四、审计发现码（Finding Codes）与洁净交叉淡变降级
 
-时间线审计（`observe.morphSafety`）与静态组合审计（`blend.morphSafety`）统一使用以下 4 个机器可读发现码：
+时间线审计（`observe.morphSafety`）与静态组合审计（`blend.morphSafety`）统一使用以下 5 个机器可读发现码：
 
 | Finding Code | 触发条件 | 建议复核动作 |
 | --- | --- | --- |
-| `MUTUAL_EXCLUSION_CONFLICT` | 同一严格互斥聚类（`mouth_primary` 或同一空间重叠 `eyelid_*` / `eyebrow_*` 子簇）同帧存在 `>= 2` 个有效权重 `>= activeThreshold` 的表情；**或** `>= 2` 个 `mouth_modifier` 存在顶点重叠（`>= 0.25`）且主导位移方向一致（`dot > 0.5`，报告 `cluster: "mouth_modifier"`） | 错开相邻表情的淡入/淡出关键帧，避免同向重叠修饰叠加，或改用单个 `mouth_primary` 搭配 1 个 `mouth_modifier` |
+| `MUTUAL_EXCLUSION_CONFLICT` | 同一严格互斥聚类（`mouth_primary` 或同一空间重叠 `eyelid_*` / `eyebrow_*` 子簇）同帧存在 `>= 2` 个有效权重 `>= activeThreshold` 的表情；**或** `>= 2` 个 `mouth_modifier` 存在顶点重叠（`>= 0.25`）且主导位移方向一致（`dot > 0.5`，报告 `cluster: "mouth_modifier"`） | 错开相邻表情的淡入/淡出关键帧，避免同向重叠修饰叠加，或改用单个 `mouth_primary` 搭配 1 个 `mouth_modifier`；若符合下方**洁净短交叉淡变**条件，则自动降级为 `severity: "info"`（`isCrossfade: true`）并计入 `counts.crossfadeTransitions` |
 | `MORPH_OVERSTACK` | 空间重叠连通组（顶点重叠 `>= 0.20`）、同属口部区域（如 `1 mouth_primary + 1 mouth_modifier` 组合）或同一严格互斥聚类中的活跃表情有效权重之和超过 `overstackLimit`（默认 `1.05`） | 调低次要通道权重，必要时用 `blend` 复核三角面是否自交 |
-| `PUPIL_SCALE_CAUTION` | 至少一个携带 `PUPIL_SCALE_RISK` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`） | 对照 `render-morph-sheet` 的 `[!PUPIL]` 缩略图与实际帧渲染，确认瞳孔尺寸符合预期 |
-| `EYE_OVERLAY_CAUTION` | 至少一个携带 `EYE_OVERLAY_OR_SWAP` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`） | 对照 `render-morph-sheet` 的 `[EYE]` 缩略图，确认无重叠眼片、透明穿帮或双层高光冲突 |
+| `PUPIL_SCALE_CAUTION` | 至少一个携带 `PUPIL_SCALE_RISK` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`），`severity: "caution"`，计入 `counts.pupilScale` | 对照 `render-morph-sheet` 的 `[!PUPIL]` 缩略图与实际帧渲染，确认瞳孔尺寸符合预期 |
+| `EYE_WIDEN_CAUTION` | 至少一个携带 `EYE_WIDEN_RISK` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`），`severity: "caution"`，计入 `counts.eyeWiden` | 对照 `render-morph-sheet` 的 `[WIDEN]` 缩略图，确认眼白暴露比例与睁大眼幅符合表演意图，避免与闭眼/眯眼表情混叠 |
+| `EYE_OVERLAY_CAUTION` | 至少一个携带 `EYE_OVERLAY_OR_SWAP` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`），计入 `counts.eyeOverlay` | 对照 `render-morph-sheet` 的 `[EYE]` 缩略图，确认无重叠眼片、透明穿帮或双层高光冲突 |
+
+### 洁净短交叉淡变自动降级（`crossfadeTransitions`）
+
+在时间线审计（`observe.morphSafety`）中，两个口型或眼睑表情之间的正常短过渡（例如前一母音淡出、后一母音淡入）不应与真正的持续双表情穿帮混为一谈。当一个 `MUTUAL_EXCLUSION_CONFLICT` 连续区间 `[ivStart, ivEnd)` 同时满足以下全部条件时：
+
+1. **短时长**：重叠长度 `frameCount` 为 **`1..6` 帧**；
+2. **双轨交替**：参与轨道数**恰好为 `2`**；
+3. **严格反向单调**：在扩展过渡窗 **`[ivStart - 1, ivEnd]`** 上，一条轨道严格单调递减（淡出）、另一条轨道严格单调递增（淡入）；
+4. **未超叠权上限**：`peakWeightSum <= overstackLimit`。
+
+该区间会自动降级为 **`severity: "info"`** 并附加 **`isCrossfade: true`**，计数归入 **`counts.crossfadeTransitions`** 而**不再计入 `counts.mutualExclusion`**（因此仅包含洁净短交叉淡变的动画可实现 `counts.mutualExclusion == 0` / 零冲突警告）。反之，平叠保持（如 `0.5 + 0.5` 恒定重叠）、**`>= 7` 帧**的过长重叠、峰值权重和超过 `overstackLimit` 的超限过渡，或 `>= 3` 条轨道同时重叠，仍严格保持 **`severity: "warning"`** 并计入 `counts.mutualExclusion`。
 
 ---
 
@@ -117,7 +130,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 
 ## 六、`blend` 中的增量 `morphSafety` 摘要
 
-在执行 [`blend`](BLEND.md) 检查同一姿态下的组合表情三角面自交时，工具会同步基于纯几何分析器评估请求中 `weights` 组合的静态安全性，并在**完整 JSON 输出**顶层附加增量字段 **`morphSafety`**（涵盖所选表情的聚类/风险标记以及针对该静态组合产生的 `MUTUAL_EXCLUSION_CONFLICT`、`MORPH_OVERSTACK`、`PUPIL_SCALE_CAUTION`、`EYE_OVERLAY_CAUTION` 发现）。
+在执行 [`blend`](BLEND.md) 检查同一姿态下的组合表情三角面自交时，工具会同步基于纯几何分析器评估请求中 `weights` 组合的静态安全性，并在**完整 JSON 输出**顶层附加增量字段 **`morphSafety`**（涵盖所选表情的聚类/风险标记以及针对该静态组合产生的 `MUTUAL_EXCLUSION_CONFLICT`、`MORPH_OVERSTACK`、`PUPIL_SCALE_CAUTION`、`EYE_WIDEN_CAUTION`、`EYE_OVERLAY_CAUTION` 发现及对应 `counts`）。
 
 > **向后兼容约束**：在 `--report-v1` 结构化报告模式下，`blend` 严格维持原有的 **17 键摘要结构**不变，不会增删或重命名任何字段（详见 [组合表情检查](BLEND.md) 与 [结构化命令结果](../CLI_REPORT.md)）。
 
@@ -132,7 +145,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 - **自动正面肖像构图**：根据角色头部骨骼与头部顶点包围盒自动定位正面特写镜头，无需手工摆放相机。
 - **全 4 面板头部相关性筛选**：扫描全部 4 个 PMX 表情面板（眉 Panel 1、眼 Panel 2、口 Panel 3、其他 Panel 4），并按几何头部相关性自动剔除与头部无关的身体/服装/道具表情，同时保留位于 Panel 4 的头部贴片、腮红、泪光与眼部切换表情。
 - **网格排布与自动分页**：默认单格 **`tileSize: 256`**、每行最大列数 **`maxCols: 8`**；当总格数 **`> 64`**（超过单页 `8 × 8`）时，自动分页生成 **`sheet-01.png`**、**`sheet-02.png`**、……
-- **WPF DirectWrite Unicode 标签与风险角标**：每格使用 WPF DirectWrite 绘制支持完整 Unicode **CJK（日文/中文）+ 拉丁字符**的清晰标签，突出高亮 **`f<idx>`**（对应 PMX/PMM 表情序号），并在命中风险标记的格子右上角绘制胶囊角标：**`[!PUPIL]`**（`#C62828`，`PUPIL_SCALE_RISK`）、**`[EYE]`**（`#00838F`，`EYE_OVERLAY_OR_SWAP`）与 **`[DECAL]`**（`#6D4C41`，`SPARSE_HEAD_OVERLAY`）。
+- **WPF DirectWrite Unicode 标签与风险角标**：每格使用 WPF DirectWrite 绘制支持完整 Unicode **CJK（日文/中文）+ 拉丁字符**的清晰标签，突出高亮 **`f<idx>`**（对应 PMX/PMM 表情序号），并在命中风险标记的格子右上角绘制胶囊角标：**`[!PUPIL]`**（`#C62828`，`PUPIL_SCALE_RISK`）、**`[WIDEN]`**（琥珀橙色，`EYE_WIDEN_RISK`）、**`[EYE]`**（`#00838F`，`EYE_OVERLAY_OR_SWAP`）与 **`[DECAL]`**（`#6D4C41`，`SPARSE_HEAD_OVERLAY`）。
 - **机器可读清单 `morph-sheet.json`**：同输出目录同步写出 `morph-sheet.json`，包含分页图片列表、布局参数以及每格对应的 `f<idx>`、所属面板、几何聚类、粗粒度头部区域与风险标记。
 
 详细 CLI 语法、`.pmx` / `.ydlp` / `.pmm <page>` 输入规则、`--pmx-map` 约束与输出目录结构见 [场景创建与 Modern V2 渲染](RENDER.md#四表情目录图谱渲染render-morph-sheet)；导演模式受限工具 `render_morph_sheet` 见 [本地 stdio MCP](MCP.md#导演模式--director)。
@@ -141,7 +154,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 
 ## 八、推荐联合工作流
 
-1. **生成图谱并定标**：对目标角色运行 `render-morph-sheet`（或导演 MCP `render_morph_sheet`），浏览 `sheet-01.png`… 与 `morph-sheet.json`，按 **`f<idx>`** 确认每个目标表情的实际视觉效果，并提前留意右上角带 **`[!PUPIL]`**、**`[EYE]`** 与 **`[DECAL]`** 胶囊角标的表情。
+1. **生成图谱并定标**：对目标角色运行 `render-morph-sheet`（或导演 MCP `render_morph_sheet`），浏览 `sheet-01.png`… 与 `morph-sheet.json`，按 **`f<idx>`** 确认每个目标表情的实际视觉效果，并提前留意右上角带 **`[!PUPIL]`**、**`[WIDEN]`**、**`[EYE]`** 与 **`[DECAL]`** 胶囊角标的表情。
 2. **编写或调整表情轨道**：通过 `init-pmm`、`splice` 或补丁工具编写表情关键帧，尽量避免在同一帧叠放两个 `mouth_primary` 或同一 `eyelid_*` 簇内的竞争表情。
 3. **时间线批量审计**：在 `observe` 请求中启用 `morphSafety`（默认 `detail: false`），快速扫描全段 `[start, end)` 的连续问题区间、峰值帧 `peakFrame` 与 `peakWeights`。
 4. **局部几何精验**：对仍需组合叠加的复杂口眼表情，调用 `blend` 同时核对精确三角面交线与增量 `morphSafety` 摘要，并在需要时用 `render-frames` 验收最终成帧画面。

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
@@ -299,6 +300,8 @@ internal sealed class McpDirector : IMcpBridge
             foreach (var p in req.Protect)
                 ValidateContact(p);
         if (req.PoseIntent != null) ValidatePoseIntent(req.PoseIntent);
+        if (req.AllowAppendFollowers != null)
+            Arg(req.AllowAppendFollowers.All(t => t != null));
     }
 
     static bool IsSafeRenderSlug(string? name)
@@ -977,7 +980,32 @@ internal sealed class McpDirector : IMcpBridge
         }
     }
 
-    // Strict compile-time constant allowlist only. Never forward ex.Message, evidence, paths or caller input.
+    static readonly Regex SafeIndependentFkRigRegex = new(
+        @"\Arequires independent FK rig \((?:unsupported bone flags|append cycle or feedback|coupled intermediate append|ik coupled|bone morph coupled|external append dependent: (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10})(?:, (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10}))*(?:(?:, | )?\.\.\.)?)\)\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(200));
+
+    internal static string? TrySanitizeIndependentFkRigError(string message)
+    {
+        if (message == "requires independent FK rig")
+            return "requires independent FK rig";
+        if (!message.StartsWith("requires independent FK rig (", StringComparison.Ordinal))
+            return null;
+        if (message.Length > 512)
+            return "requires independent FK rig";
+        try
+        {
+            return SafeIndependentFkRigRegex.IsMatch(message)
+                ? message
+                : "requires independent FK rig";
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "requires independent FK rig";
+        }
+    }
+
+    // Strict compile-time constant allowlist (plus regex-validated safe FK rig diagnostics). Never forward raw ex.Message, evidence, paths or caller input.
     static string Sanitize(string where, Exception ex)
     {
         if (where == "project")
@@ -1128,6 +1156,7 @@ internal sealed class McpDirector : IMcpBridge
             "degenerate PMX axis" => "degenerate PMX axis",
             "requires normalized single-axis FK keys" => "requires normalized single-axis FK keys",
             "contact error exceeds contact band" => "contact error exceeds contact band",
+            "invalid append follower" => "invalid append follower",
             "requires independent FK rig" => "requires independent FK rig",
             "unsupported outside parents or physics" => "unsupported outside parents or physics",
             "solve exceeds playback" => "solve exceeds playback",
@@ -1186,6 +1215,7 @@ internal sealed class McpDirector : IMcpBridge
             string s when s.StartsWith("outside selection ", StringComparison.Ordinal) => "outside selection",
             string s when s.StartsWith("ambiguous half turn ", StringComparison.Ordinal) => "ambiguous half turn",
             string s when s.StartsWith("nonorthogonal PMX axes ", StringComparison.Ordinal) => "nonorthogonal PMX axes",
+            string s when TrySanitizeIndependentFkRigError(s) is string fkMsg => fkMsg,
             _ => "request rejected"
         };
     }

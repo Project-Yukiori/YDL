@@ -176,7 +176,7 @@ internal sealed class InitPmmInitialBonePosesConverter : JsonConverter<InitPmmIn
                     return new InitPmmInitialBonePoses(entries.ToArray());
                 if (reader.TokenType != JsonTokenType.StartObject)
                     throw new JsonException("expected bone pose object");
-                var entry = JsonSerializer.Deserialize<InitPmmBonePoseEntry>(ref reader, options)
+                var entry = Workspace.DeserializeWithType<InitPmmBonePoseEntry>(ref reader, options)
                     ?? throw new JsonException("expected bone pose object");
                 entries.Add(entry);
             }
@@ -197,7 +197,7 @@ internal sealed class InitPmmInitialBonePosesConverter : JsonConverter<InitPmmIn
                     throw new JsonException("unexpected end of JSON");
                 if (reader.TokenType != JsonTokenType.StartObject)
                     throw new JsonException("expected bone pose object");
-                var pose = JsonSerializer.Deserialize<InitPmmBonePoseValue>(ref reader, options)
+                var pose = Workspace.DeserializeWithType<InitPmmBonePoseValue>(ref reader, options)
                     ?? throw new JsonException("expected bone pose object");
                 entries.Add(new InitPmmBonePoseEntry(
                     new InitPmmTargetRef(boneKey, null),
@@ -414,7 +414,7 @@ internal sealed class InitPmmOutsideParentMapConverter : JsonConverter<InitPmmOu
             }
             else if (reader.TokenType == JsonTokenType.StartObject)
             {
-                var target = JsonSerializer.Deserialize<InitPmmOutsideParentTarget>(ref reader, options)
+                var target = Workspace.DeserializeWithType<InitPmmOutsideParentTarget>(ref reader, options)
                     ?? throw new JsonException("invalid outsideParent target");
                 entries.Add(new InitPmmOutsideParentEntry(subjectBone, target));
             }

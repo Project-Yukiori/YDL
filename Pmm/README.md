@@ -22,7 +22,7 @@
 
 [场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002、MMD 9.32 默认外部亲槽与可选 `outsideParentSubjects`、初帧姿态与骨骼/表情/状态/镜头关键帧预设及可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）、`render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表）和 `render-morph-sheet`（单会话强制无物理正面肖像表情图谱自动分页 `sheet-01.png`… 与 `morph-sheet.json`），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格、骨骼映射与 GI Toon 调色板保护及室内垂直射线自动补光。
 
-[表情安全分析与目录图谱](MORPH_SAFETY.md) 说明纯几何、模型无关的面部表情聚类与风险审计（零表情名黑名单：`Group` / PMX 2.1 `Flip` 静态并集编目 + `SelectFlipSlot` 精确时间线求值、`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`、`PUPIL_SCALE_RISK` / `EYE_OVERLAY_OR_SWAP` / `SPARSE_HEAD_OVERLAY`、`observe.morphSafety`、`blend` 增量摘要与 `render-morph-sheet` 图谱工作流）。
+[表情安全分析与目录图谱](MORPH_SAFETY.md) 说明纯几何、模型无关的面部表情聚类与风险审计（零表情名黑名单：`Group` / PMX 2.1 `Flip` 静态并集编目 + `SelectFlipSlot` 精确时间线求值、`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`、去均值连通岛混合虹膜 `PUPIL_SCALE_RISK` / 巩膜纵向扩张 `EYE_WIDEN_RISK`（`[WIDEN]` / `EYE_WIDEN_CAUTION`） / `EYE_OVERLAY_OR_SWAP` / `SPARSE_HEAD_OVERLAY`、洁净短交叉淡变 `crossfadeTransitions` 自动降级、`observe.morphSafety`、`blend` 增量摘要与 `render-morph-sheet` 的 `morph-sheet.json` 图谱工作流）。
 
 Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、PMA 分类与导出、帧/视频/表情图谱渲染（`render-frames` / `render-video` / `render-morph-sheet`）、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 50 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
@@ -113,7 +113,7 @@ dotnet $dll undo $after $p.token pmm-result/reverted.ydlp
 
 [跨入口搬迁复验](../README.md#搬迁与重开) 会移走自制工程原目录，再从新位置重开。info 校验历史和依赖，输出外部引用格式、原模板摘要、当前版本与依赖清单。手写 JSON 和 advise 方案使用相同的 preview 和 apply。完整检查结果应显示建议与手写的同一组编辑产生相同的工程字节。
 
-inspect 中的 actor index 是 PMM 角色号。每个轨道保留原名 name 和确切的 PMX 零基序号 pmxIndex、模型名表文本 pmxName；携带有效正交 `PmxBoneFlags.LocalAxis`（`0x0800`）的骨骼绑定额外附带正交归一化后的 `localAxis: { x, y, z }`（非有效 `LocalAxis` 骨省略，同见 `bindings`、`observe` 与 `feedback summary`）。名称逐字匹配，尾空格不删除。对原始名称字节同时检查 CP932 和 CP936 的严格解码结果。若同名、不同解码都能匹配、两个 PMM 轨道指向同一项或无法匹配，拒绝导入。错误中的 binding 给出角色号、源轨道、原名、原始字节、各编码读法与候选 PMX 编号。previous 非空表示已占用该项的轨道。先核对素材和轨道表，不能直接用第一个候选替换。外部 PMX 模式下的 JSON 解析失败在保留 `"invalid project or request JSON"` 前缀的同时附带零泄露的结构诊断（缺失必填字段、未知字段父路径、已知模式非法值路径或行列字节偏移）。
+inspect 中的 actor index 是 PMM 角色号。每个轨道保留原名 name 和确切的 PMX 零基序号 pmxIndex、模型名表文本 pmxName；携带有效正交 `PmxBoneFlags.LocalAxis`（`0x0800`）的骨骼绑定额外附带正交归一化后的 `localAxis: { x, y, z }`（非有效 `LocalAxis` 骨省略，同见 `bindings`、`observe` 与 `feedback summary`）。名称逐字匹配，尾空格不删除。对原始名称字节同时检查 CP932 和 CP936 的严格解码结果。若同名、不同解码都能匹配、两个 PMM 轨道指向同一项或无法匹配，拒绝导入。错误中的 binding 给出角色号、源轨道、原名、原始字节、各编码读法与候选 PMX 编号。previous 非空表示已占用该项的轨道。先核对素材和轨道表，不能直接用第一个候选替换。外部 PMX 模式与离线渲染/创建命令下的 JSON 解析失败在保留 `"invalid project or request JSON"`（或 `"invalid JSON input"`）前缀的同时附带零泄露的结构诊断：缺失必填字段、未知字段及静态 C# DTO 允许字段名列表（根级 `unexpected property (allowed: ...)` 或嵌套对象 `unexpected property at $.path (allowed: ...)`，绝不回显用户未知键名）、已知模式非法值路径或行列字节偏移。
 
 用 original 模板摘要、track 和 objectIndex 追踪同一条记录。revision 指定本次编辑的起点。changes 里的 frame 是该版本的原帧，targetFrame 是整批生效后的帧。第 34 帧笑容峰值在角色 7 的 m7/f0 轨道，记录号 52。要在延后笑容的同批改峰值，向完整提案追加以下对象。
 

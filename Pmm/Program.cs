@@ -1,5 +1,9 @@
-using Yukiori.Formats;
+using System.Collections;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Yukiori.Formats;
 using static Template;
 using static Workspace;
 
@@ -424,6 +428,7 @@ catch (Exception ex)
     } : args is ["pma-classify" or "export-pma", ..] ? ex switch
     {
         IOException or UnauthorizedAccessException => "input or output file not found or inaccessible",
+        JsonException j when IsUnmappedPropertyException(j) => SafeExternalJsonError(j, "invalid JSON input"),
         _ => ex.Message
     } : args is ["init-pmm" or "render-frames" or "render-video" or "render-morph-sheet", ..] ? ex switch
     {
@@ -432,7 +437,9 @@ catch (Exception ex)
         BackendUnavailable => "modern-v2 required: " + ex.Message,
         InvalidDataException or ArgumentException => ex.Message,
         _ => "command failed"
-    } : ex.Message;
+    } : ex is JsonException jsonEx && IsUnmappedPropertyException(jsonEx)
+        ? SafeExternalJsonError(jsonEx, "invalid JSON input")
+        : ex.Message;
     Console.Error.WriteLine(JsonSerializer.Serialize(new { error }));
     return 1;
 }
@@ -477,7 +484,7 @@ partial class Program
         return result;
     }
 
-    static string? SafeSchemaPath(string? path, bool dropLastProperty = false)
+    internal static string? SafeSchemaPath(string? path, bool dropLastProperty = false)
     {
         if (string.IsNullOrEmpty(path) || path[0] != '$') return null;
         var segments = new List<(string Text, bool IsProperty)>();
@@ -496,7 +503,7 @@ partial class Program
                 }
                 int end = start + 1;
                 while (end < path.Length && IsIdentPart(path[end])) end++;
-                if (end - start > 32)
+                if (end - start > 32 || (end < path.Length && path[end] != '.' && path[end] != '['))
                 {
                     hasUnparsedTail = true;
                     break;
@@ -506,7 +513,7 @@ partial class Program
                 i = end;
                 if (UserKeyedMapProperties.Contains(name))
                 {
-                    truncatedAtMap = true;
+                    if (i < path.Length) truncatedAtMap = true;
                     break;
                 }
             }
@@ -543,34 +550,238 @@ partial class Program
         return segments.Count == 0 ? "$" : "$" + string.Concat(segments.Select(s => s.Text));
     }
 
+    internal static bool IsUnmappedPropertyException(JsonException j)
+    {
+        string msg = j.Message ?? "";
+        return msg.Contains("could not be mapped", StringComparison.Ordinal) ||
+               msg.Contains("Unmapped", StringComparison.Ordinal);
+    }
+
+    static Type UnwrapNullable(Type type) => Nullable.GetUnderlyingType(type) ?? type;
+
+    static bool IsDictionaryType(Type type)
+    {
+        if (typeof(IDictionary).IsAssignableFrom(type)) return true;
+        if (type.IsGenericType)
+        {
+            var def = type.GetGenericTypeDefinition();
+            if (def == typeof(IDictionary<,>) || def == typeof(IReadOnlyDictionary<,>))
+                return true;
+        }
+        foreach (var iface in type.GetInterfaces())
+        {
+            if (!iface.IsGenericType) continue;
+            var def = iface.GetGenericTypeDefinition();
+            if (def == typeof(IDictionary<,>) || def == typeof(IReadOnlyDictionary<,>))
+                return true;
+        }
+        return false;
+    }
+
+    static Type? TryGetSequenceElementType(Type type)
+    {
+        if (type == typeof(string) || IsDictionaryType(type) || typeof(JsonNode).IsAssignableFrom(type))
+            return null;
+        if (type.IsArray)
+            return type.GetArrayRank() == 1 ? type.GetElementType() : null;
+        if (type.IsGenericType)
+        {
+            var def = type.GetGenericTypeDefinition();
+            if (def == typeof(IReadOnlyList<>) || def == typeof(IList<>) || def == typeof(IEnumerable<>))
+                return type.GetGenericArguments()[0];
+        }
+        Type? enumerableElement = null;
+        foreach (var iface in type.GetInterfaces())
+        {
+            if (!iface.IsGenericType) continue;
+            var def = iface.GetGenericTypeDefinition();
+            if (def == typeof(IReadOnlyList<>) || def == typeof(IList<>))
+                return iface.GetGenericArguments()[0];
+            if (def == typeof(IEnumerable<>))
+                enumerableElement ??= iface.GetGenericArguments()[0];
+        }
+        return enumerableElement;
+    }
+
+    static bool IsNonDtoType(Type type)
+    {
+        if (type.IsPrimitive || type.IsEnum || type.IsArray) return true;
+        if (type == typeof(object) || type == typeof(string) || type == typeof(decimal)
+            || type == typeof(DateTime) || type == typeof(DateTimeOffset)
+            || type == typeof(DateOnly) || type == typeof(TimeOnly) || type == typeof(TimeSpan)
+            || type == typeof(Guid) || type == typeof(Uri) || type == typeof(Version)
+            || type == typeof(Half) || type == typeof(Int128) || type == typeof(UInt128)
+            || type == typeof(JsonElement) || type == typeof(JsonDocument)
+            || typeof(JsonNode).IsAssignableFrom(type))
+            return true;
+        if (IsDictionaryType(type) || typeof(IEnumerable).IsAssignableFrom(type)) return true;
+        if (type.IsDefined(typeof(JsonConverterAttribute), inherit: true)) return true;
+        return false;
+    }
+
+    static bool IsSerializableDtoProperty(PropertyInfo prop)
+    {
+        if (prop.GetIndexParameters().Length > 0) return false;
+        if (prop.SetMethod is not { IsPublic: true }) return false;
+        var ignore = prop.GetCustomAttribute<JsonIgnoreAttribute>();
+        if (ignore is { Condition: JsonIgnoreCondition.Always }) return false;
+        return true;
+    }
+
+    static string GetJsonPropertyName(PropertyInfo prop) =>
+        prop.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name
+        ?? JsonNamingPolicy.CamelCase.ConvertName(prop.Name);
+
+    static bool HasSerializableDtoProperties(Type type)
+    {
+        if (IsNonDtoType(type)) return false;
+        foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (IsSerializableDtoProperty(prop)) return true;
+        }
+        return false;
+    }
+
+    internal static Type? ResolveSchemaType(Type? rootType, string? safeParentPath)
+    {
+        if (rootType is null) return null;
+        Type current = UnwrapNullable(rootType);
+        if (string.IsNullOrEmpty(safeParentPath) || safeParentPath == "$")
+            return HasSerializableDtoProperties(current) ? current : null;
+        if (safeParentPath[0] != '$') return null;
+
+        int i = 1;
+        while (i < safeParentPath.Length)
+        {
+            if (safeParentPath[i] == '.')
+            {
+                if (IsNonDtoType(current)) return null;
+                int start = i + 1;
+                int end = start;
+                while (end < safeParentPath.Length && safeParentPath[end] != '.' && safeParentPath[end] != '[')
+                    end++;
+                if (end == start) return null;
+                string propName = safeParentPath[start..end];
+                PropertyInfo? match = null;
+                foreach (var prop in current.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (!IsSerializableDtoProperty(prop)) continue;
+                    if (string.Equals(GetJsonPropertyName(prop), propName, StringComparison.Ordinal))
+                    {
+                        match = prop;
+                        break;
+                    }
+                }
+                if (match is null) return null;
+                current = UnwrapNullable(match.PropertyType);
+                i = end;
+            }
+            else if (safeParentPath[i] == '[')
+            {
+                int start = i + 1;
+                int end = start;
+                while (end < safeParentPath.Length && char.IsAsciiDigit(safeParentPath[end])) end++;
+                if (end == start || end >= safeParentPath.Length || safeParentPath[end] != ']') return null;
+                Type? elem = TryGetSequenceElementType(current);
+                if (elem is null) return null;
+                current = UnwrapNullable(elem);
+                i = end + 1;
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return HasSerializableDtoProperties(current) ? current : null;
+    }
+
+    internal static string? AllowedJsonProperties(Type? dtoType, int maxCount = 24)
+    {
+        if (dtoType is null || maxCount <= 0) return null;
+        Type type = UnwrapNullable(dtoType);
+        if (IsNonDtoType(type)) return null;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var names = new List<string>();
+        bool truncated = false;
+        foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!IsSerializableDtoProperty(prop)) continue;
+            string jsonName = GetJsonPropertyName(prop);
+            if (!seen.Add(jsonName)) continue;
+            if (names.Count >= maxCount)
+            {
+                truncated = true;
+                break;
+            }
+            names.Add(jsonName);
+        }
+        if (names.Count == 0) return null;
+        string joined = string.Join(", ", names);
+        return truncated ? joined + ", ..." : joined;
+    }
+
+    static string? ExtractExpectedSimpleTypeName(string msg)
+    {
+        const string marker = "contained in type '";
+        int start = msg.LastIndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) return null;
+        start += marker.Length;
+        int end = msg.IndexOf('\'', start);
+        if (end <= start) return null;
+        string fullName = msg[start..end];
+        int bracket = fullName.IndexOf('[');
+        if (bracket >= 0) fullName = fullName[..bracket];
+        int lastSep = fullName.LastIndexOfAny(['.', '+']);
+        string simple = lastSep >= 0 ? fullName[(lastSep + 1)..] : fullName;
+        return simple.Length > 0 ? simple : null;
+    }
+
     internal static string SafeExternalJsonError(JsonException j, string prefix)
     {
         string msg = j.Message ?? "";
 
-        // Case A: Missing required properties (single-quoted names originate from C# DTO definitions).
-        int missingIdx = msg.IndexOf("was missing required properties", StringComparison.Ordinal);
-        if (missingIdx >= 0)
-        {
-            string tail = msg[(missingIdx + "was missing required properties".Length)..];
-            var names = ExtractSingleQuotedIdentifiers(tail, maxCount: 8);
-            if (names.Count > 0)
-            {
-                string? path = SafeSchemaPath(j.Path);
-                string list = string.Join(", ", names);
-                return path != null && path != "$"
-                    ? $"{prefix}: missing required properties ({list}) at {path}"
-                    : $"{prefix}: missing required properties ({list})";
-            }
-        }
-
-        // Case B: Unmapped / unexpected JSON property (never echo the unknown property name).
-        if (msg.Contains("could not be mapped", StringComparison.Ordinal) ||
-            msg.Contains("Unmapped", StringComparison.Ordinal))
+        // Case B (checked first): Unmapped / unexpected JSON property (never echo the unknown property name,
+        // even if the unknown key itself mimics other STJ error phrases).
+        if (IsUnmappedPropertyException(j))
         {
             string? parentPath = SafeSchemaPath(j.Path, dropLastProperty: true);
-            return parentPath != null && parentPath != "$"
-                ? $"{prefix}: unexpected property at {parentPath}"
+            Type? rootType = j.Data.Contains("YdlDtoType") ? j.Data["YdlDtoType"] as Type : null;
+            Type? targetType = parentPath != null ? ResolveSchemaType(rootType, parentPath) : null;
+            string? expectedTypeName = ExtractExpectedSimpleTypeName(msg);
+            if (expectedTypeName != null && (targetType == null || !string.Equals(targetType.Name, expectedTypeName, StringComparison.Ordinal)))
+                targetType = null;
+            string? allowed = AllowedJsonProperties(targetType);
+            if (parentPath != null && parentPath != "$")
+            {
+                return allowed != null
+                    ? $"{prefix}: unexpected property at {parentPath} (allowed: {allowed})"
+                    : $"{prefix}: unexpected property at {parentPath}";
+            }
+            return allowed != null
+                ? $"{prefix}: unexpected property (allowed: {allowed})"
                 : $"{prefix}: unexpected property";
+        }
+
+        // Case A: Missing required properties (single-quoted names originate from C# DTO definitions).
+        const string missingMarker = "' was missing required properties";
+        if (msg.StartsWith("JSON deserialization for type '", StringComparison.Ordinal))
+        {
+            int missingIdx = msg.IndexOf(missingMarker, StringComparison.Ordinal);
+            if (missingIdx >= 0)
+            {
+                string tail = msg[(missingIdx + missingMarker.Length)..];
+                var names = ExtractSingleQuotedIdentifiers(tail, maxCount: 8);
+                if (names.Count > 0)
+                {
+                    string? path = SafeSchemaPath(j.Path);
+                    string list = string.Join(", ", names);
+                    return path != null && path != "$"
+                        ? $"{prefix}: missing required properties ({list}) at {path}"
+                        : $"{prefix}: missing required properties ({list})";
+                }
+            }
         }
 
         // Case C: Invalid value or conversion error at a known mapped schema path.

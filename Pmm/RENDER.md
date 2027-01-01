@@ -351,7 +351,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
 
 ## 四、表情目录图谱渲染（`render-morph-sheet`）
 
-`render-morph-sheet` 在单次渲染会话中为指定角色生成全部头部相关面部表情的正面特写目录图谱与机器可读清单 `morph-sheet.json`（完整纯几何聚类、双模式 `Group`/`Flip` 展开与 `[!PUPIL]`/`[EYE]` 风险检测机制见[表情安全分析与目录图谱](MORPH_SAFETY.md)）。
+`render-morph-sheet` 在单次渲染会话中为指定角色生成全部头部相关面部表情的正面特写目录图谱与机器可读清单 `morph-sheet.json`（完整纯几何聚类、双模式 `Group`/`Flip` 展开与 `[!PUPIL]`/`[WIDEN]`/`[EYE]`/`[DECAL]` 风险检测机制见[表情安全分析与目录图谱](MORPH_SAFETY.md)）。
 
 ### 支持的输入形态与 `--pmx` / `--pmx-map` 规则
 
@@ -410,7 +410,7 @@ dotnet $dll render-morph-sheet models/hero.pmx scene/morph_sheet_req.json scene/
 └── morph-sheet.json    # 机器可读表情图谱清单（页表、f<idx> 映射、聚类、头区与风险标记）
 ```
 
-- **WPF DirectWrite Unicode 标签与风险角标**：每格标签通过 WPF DirectWrite 渲染完整 Unicode **CJK（日文/中文）+ 拉丁**字符，醒目高亮 **`f<idx>`**（表情序号），并在命中风险标记的格子右上角自动绘制胶囊角标：**`[!PUPIL]`**（`#C62828`，`PUPIL_SCALE_RISK`）、**`[EYE]`**（`#00838F`，`EYE_OVERLAY_OR_SWAP`）与 **`[DECAL]`**（`#6D4C41`，`SPARSE_HEAD_OVERLAY`）。
+- **WPF DirectWrite Unicode 标签与风险角标**：每格标签通过 WPF DirectWrite 渲染完整 Unicode **CJK（日文/中文）+ 拉丁**字符，醒目高亮 **`f<idx>`**（表情序号），并在命中风险标记的格子右上角自动绘制胶囊角标：**`[!PUPIL]`**（`#C62828`，`PUPIL_SCALE_RISK`）、**`[WIDEN]`**（琥珀橙色，`EYE_WIDEN_RISK`）、**`[EYE]`**（`#00838F`，`EYE_OVERLAY_OR_SWAP`）与 **`[DECAL]`**（`#6D4C41`，`SPARSE_HEAD_OVERLAY`）。
 - **普通 stdout 与 `--report-v1`**：`morph-sheet.json` 在输出目录中保存完整图谱元数据；在顶层启用 `--report-v1` 时，stdout 仅返回**隐私安全的摘要负载**（不含本地路径与原始表情名，详见[结构化命令结果](../CLI_REPORT.md)）。
 
 ---
@@ -418,7 +418,7 @@ dotnet $dll render-morph-sheet models/hero.pmx scene/morph_sheet_req.json scene/
 ## 五、原子发布、安全边界与导演 MCP 集成
 
 - **绝不覆盖与原子暂存**：`init-pmm`、`render-frames`、`render-video` 与 `render-morph-sheet` 均在加载资产前校验目标不存在、父目录存在且全路径无重解析点；写出至临时路径/暂存目录并通过校验后再原子发布，任意错误自动清理临时产物且保证原输入文件逐字节不变。
-- **零路径与金丝雀防泄露**：所有 stdout JSON、`--report-v1` 报告及错误输出均不回显本机绝对路径、外部模型库目录或清单文件名；`render-morph-sheet` 在 `--report-v1` 下亦省略原始表情名。
+- **零路径与金丝雀防泄露（含允许字段诊断）**：所有 stdout JSON、`--report-v1` 报告及错误输出均不回显本机绝对路径、外部模型库目录或清单文件名；`render-morph-sheet` 在 `--report-v1` 下亦省略原始表情名。对于请求或配方中的未映射/未知 JSON 字段，错误消息绝不回显用户未知键名，而是在 `invalid JSON input`（外部 `--pmx`/`--pmx-map` 模式下为 `invalid project or request JSON`）前缀后附加静态 C# DTO 允许字段名列表：根级输出 `unexpected property (allowed: ...)`，嵌套对象输出 `unexpected property at $.path (allowed: ...)`（如 `$.camera`、`$.goal`）。
 - **导演 MCP 集成**：本地 stdio 导演主机（`ydl-director`，详见[本地 stdio MCP](MCP.md#导演模式--director)）在 Tier 2（`--draft`）及 Tier 3（`--approve`）暴露 `render_frames` 与 `render_morph_sheet`（输出均严格限定在 `<工程目录>/ydl-renders/<outputName>`），并在 Tier 3（`--approve <token> <new.pmm>`）暴露 `init_pmm`（角色 `file` 限定在工程目录内相对 `.pmx`，与 `.ydlp` 授权目标严格跨工具隔离）。
 
 ---

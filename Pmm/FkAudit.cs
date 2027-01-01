@@ -205,7 +205,9 @@ static class FkAudit
         var review = new List<object>();
         var changed = new SortedSet<string>();
         var outside = new List<double>();
-        var descendants = joints.Select(j => j.Limit.PmxIndex).ToHashSet();
+        var allowedRoots = joints.Select(j => j.Limit.PmxIndex).ToHashSet();
+        foreach (string follower in r.AllowAppendFollowers ?? [])
+            allowedRoots.Add(before.Bound(follower).PmxIndex);
         var model = before.Models[r.Actor].Model;
         int boneCount = model.Bones.Count;
         bool InChain(int i)
@@ -213,7 +215,7 @@ static class FkAudit
             int steps = 0;
             while ((uint)i < (uint)boneCount && steps++ <= boneCount)
             {
-                if (descendants.Contains(i)) return true;
+                if (allowedRoots.Contains(i)) return true;
                 i = model.Bones[i].ParentIndex;
             }
             return false;

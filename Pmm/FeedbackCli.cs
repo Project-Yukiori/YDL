@@ -74,14 +74,20 @@ static class FeedbackCli
             var j = ex as JsonException;
             int code = j!=null || where=="arguments" ? 2 : 1;
             object? evidence = ex switch { SolveFailure f=>f.Evidence, BindingFailure b=>b.Detail, _=>null };
-            string message = selection == null ? ex.Message : ex switch
-            {
-                JsonException => "invalid project or request JSON",
-                InvalidDataException or SolveFailure or BindingFailure => ex.Message,
-                ArgumentException when where == "arguments" => ex.Message,
-                _ => "external binding or command failed"
-            };
-            var error = new { where, message, path = selection == null ? j?.Path : null, line = j?.LineNumber, byteInLine = j?.BytePositionInLine, evidence };
+            bool unmapped = j != null && Program.IsUnmappedPropertyException(j);
+            string message = selection == null
+                ? (unmapped ? Program.SafeExternalJsonError(j!, "invalid JSON input") : ex.Message)
+                : ex switch
+                {
+                    JsonException extJson => Program.SafeExternalJsonError(extJson, "invalid project or request JSON"),
+                    InvalidDataException or SolveFailure or BindingFailure => ex.Message,
+                    ArgumentException when where == "arguments" => ex.Message,
+                    _ => "external binding or command failed"
+                };
+            string? path = selection != null
+                ? null
+                : (unmapped ? Program.SafeSchemaPath(j!.Path, dropLastProperty: true) : j?.Path);
+            var error = new { where, message, path, line = j?.LineNumber, byteInLine = j?.BytePositionInLine, evidence };
             Console.OpenStandardError().Write(Encode(new { protocol=Protocol,operation,mode,ok=false,code,error }));
             return code;
         }
