@@ -477,7 +477,7 @@ static class PmaClassifier
             && geometry.HasFiniteVertices
             && geometry.MaxExtent <= 0.85f * restGeometry.MaxExtent;
 
-        int distinctAnimatedBones = CountAnimatedBoneTracks(model);
+        var (distinctAnimatedBones, effectiveAnimatedBoneKeyframes) = AnalyzeAnimatedBoneTracks(model);
         bool? precomputedIndoor = null;
         PmaClassifySignal? precomputedIndoorSignal = null;
         bool indoorEvaluated = false;
@@ -486,7 +486,7 @@ static class PmaClassifier
             && !skeletallyPlausibleHumanoid
             && pmx.Bones.Count is >= 1 and <= 25
             && distinctAnimatedBones is >= 1 and < 4
-            && model.BoneKeyframes.Count >= 2
+            && effectiveAnimatedBoneKeyframes >= 2
             && geometry.HorizontalSpan < 40f
             && geometry.MaxExtent < 45f;
         if (animatedPropCandidate)
@@ -496,10 +496,20 @@ static class PmaClassifier
         }
         bool animatedArticulatedProp = animatedPropCandidate && precomputedIndoor != true;
 
+        bool isThinFlatSmallSlab = geometry.HasFiniteVertices
+            && geometry.Height < 2.0f
+            && MathF.Min(geometry.Width, geometry.Depth) < 30f
+            && geometry.HorizontalSpan < 55f;
+        bool isArticulatedFlatProp = isThinFlatSmallSlab
+            && !skeletallyPlausibleHumanoid
+            && !skeleton.HasHumanoidBodyCore
+            && staticBodies == 0
+            && (pmx.Morphs.Count > 0 || pmx.Bones.Count >= 2);
+
         if (geometry.HasFiniteVertices && !skeleton.HasStrongHumanoidSkeleton)
         {
             bool envGeometryMatched = false;
-            if (geometry.HorizontalSpan >= 60f || geometry.MaxExtent >= 70f)
+            if (!isArticulatedFlatProp && (geometry.HorizontalSpan >= 60f || geometry.MaxExtent >= 70f))
             {
                 envScore += 5.0;
                 envGeometryMatched = true;
@@ -510,8 +520,8 @@ static class PmaClassifier
                     5.0,
                     FormattableString.Invariant($"rest-pose span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1}")));
             }
-            else if (geometry.HorizontalSpan >= 35f || geometry.MaxExtent >= 40f
-                || (!animatedArticulatedProp && geometry.HorizontalSpan >= 28f && geometry.EnclosesOrigin))
+            else if (!isArticulatedFlatProp && (geometry.HorizontalSpan >= 35f || geometry.MaxExtent >= 40f
+                || (!animatedArticulatedProp && geometry.HorizontalSpan >= 28f && geometry.EnclosesOrigin)))
             {
                 envScore += 4.0;
                 envGeometryMatched = true;
@@ -522,7 +532,7 @@ static class PmaClassifier
                     4.0,
                     FormattableString.Invariant($"rest-pose span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1}")));
             }
-            else if (!animatedArticulatedProp && geometry.HorizontalSpan >= 24f && geometry.EnclosesOrigin && pmx.Bones.Count <= 25)
+            else if (!isArticulatedFlatProp && !animatedArticulatedProp && geometry.HorizontalSpan >= 24f && geometry.EnclosesOrigin && pmx.Bones.Count <= 25)
             {
                 envScore += 2.5;
                 envGeometryMatched = true;
@@ -557,7 +567,8 @@ static class PmaClassifier
                         FormattableString.Invariant($"stage geometry with {staticBodies} static rigid body(ies)")));
                 }
             }
-            else if (!skeletallyPlausibleHumanoid && geometry.MaxExtent > 0.001f && geometry.MaxExtent < 10.0f && pmx.Bones.Count <= 15)
+            else if (!skeletallyPlausibleHumanoid && geometry.MaxExtent > 0.001f && geometry.MaxExtent < 10.0f
+                && (pmx.Bones.Count <= 15 || (!skeleton.HasHumanoidBodyCore && pmx.Bones.Count <= 64)))
             {
                 propScore += 3.5;
                 signals.Add(new PmaClassifySignal(
@@ -577,6 +588,16 @@ static class PmaClassifier
                     "prop",
                     3.0,
                     FormattableString.Invariant($"frame-0 morph-scaled extent {restGeometry.MaxExtent:F1} -> {geometry.MaxExtent:F1} ({pmx.Bones.Count} bones)")));
+            }
+            else if (isArticulatedFlatProp && geometry.MaxExtent > 0.001f)
+            {
+                propScore += 3.0;
+                signals.Add(new PmaClassifySignal(
+                    "geometry",
+                    "flat-prop-aabb",
+                    "prop",
+                    3.0,
+                    FormattableString.Invariant($"flat articulated prop span {geometry.Width:F1}x{geometry.Height:F1}x{geometry.Depth:F1} ({pmx.Bones.Count} bones, {pmx.Morphs.Count} morphs)")));
             }
             else if (!skeletallyPlausibleHumanoid && geometry.MaxExtent >= 10.0f && geometry.MaxExtent < 35.0f && !geometry.EnclosesOrigin && pmx.Bones.Count <= 15)
             {
@@ -626,7 +647,7 @@ static class PmaClassifier
                     : "actor hosts an outside-parent mounted model"));
         }
 
-        if (distinctAnimatedBones >= 4 && model.BoneKeyframes.Count >= 8)
+        if (distinctAnimatedBones >= 4 && effectiveAnimatedBoneKeyframes >= 8)
         {
             charScore += 1.8;
             signals.Add(new PmaClassifySignal(
@@ -634,7 +655,7 @@ static class PmaClassifier
                 "rich-bone-animation",
                 "character",
                 1.8,
-                FormattableString.Invariant($"{model.BoneKeyframes.Count} bone keyframes across {distinctAnimatedBones} tracks")));
+                FormattableString.Invariant($"{effectiveAnimatedBoneKeyframes} bone keyframes across {distinctAnimatedBones} tracks")));
         }
         else if (animatedArticulatedProp)
         {
@@ -644,7 +665,7 @@ static class PmaClassifier
                 "animated-prop-bones",
                 "prop",
                 3.0,
-                FormattableString.Invariant($"bones={pmx.Bones.Count}, animatedBones={distinctAnimatedBones}, boneKeys={model.BoneKeyframes.Count}, maxExtent={geometry.MaxExtent:F1}")));
+                FormattableString.Invariant($"bones={pmx.Bones.Count}, animatedBones={distinctAnimatedBones}, boneKeys={effectiveAnimatedBoneKeyframes}, maxExtent={geometry.MaxExtent:F1}")));
         }
         if (skeletallyPlausibleHumanoid && model.MorphKeyframes.Count >= 4)
         {
@@ -656,7 +677,8 @@ static class PmaClassifier
                 1.2,
                 FormattableString.Invariant($"{model.MorphKeyframes.Count} morph keyframes")));
         }
-        if (!skeleton.HasStrongHumanoidSkeleton && model.BoneKeyframes.Count == 0 && model.MorphKeyframes.Count == 0
+        if (!skeleton.HasStrongHumanoidSkeleton && !isArticulatedFlatProp
+            && effectiveAnimatedBoneKeyframes == 0 && model.MorphKeyframes.Count == 0
             && geometry.HasFiniteVertices && (geometry.HorizontalSpan >= 35f || geometry.MaxExtent >= 40f))
         {
             envScore += 1.0;
@@ -1388,7 +1410,8 @@ static class PmaClassifier
         bool HasSymmetricLegs,
         bool HasLegIkOrAnkles,
         int MaxHierarchyDepth,
-        bool HasStrongHumanoidSkeleton);
+        bool HasStrongHumanoidSkeleton,
+        bool HasHumanoidBodyCore);
 
     private static SkeletonAnalysis AnalyzeSkeleton(IReadOnlyList<PmxBone> bones)
     {
@@ -1522,6 +1545,18 @@ static class PmaClassifier
         bool hasLegIkOrAnkles = (groups[(int)HumanoidGroup.LeftLegIk].Count > 0 && groups[(int)HumanoidGroup.RightLegIk].Count > 0)
             || (leftAnkleLink && rightAnkleLink);
 
+        bool hasTorsoGroup = groups[(int)HumanoidGroup.UpperBody].Count > 0
+            || groups[(int)HumanoidGroup.LowerBody].Count > 0;
+        bool hasHeadGroup = groups[(int)HumanoidGroup.Head].Count > 0
+            || groups[(int)HumanoidGroup.Neck].Count > 0;
+        bool hasArmGroup = groups[(int)HumanoidGroup.LeftArm].Count > 0
+            || groups[(int)HumanoidGroup.RightArm].Count > 0;
+        bool hasLegGroup = groups[(int)HumanoidGroup.LeftLeg].Count > 0
+            || groups[(int)HumanoidGroup.RightLeg].Count > 0;
+        bool hasHumanoidBodyCore = hasTorsoGroup
+            || (hasHeadGroup && (hasArmGroup || hasLegGroup))
+            || (hasArmGroup && hasLegGroup);
+
         int maxHierarchyDepth = ComputeMaxHierarchyDepth(bones);
         bool hasStrongHumanoidSkeleton = hasTorsoHead && (hasSymmetricArms || hasSymmetricLegs) && verifiedChainLinks >= 3;
 
@@ -1532,7 +1567,8 @@ static class PmaClassifier
             HasSymmetricLegs: hasSymmetricLegs,
             HasLegIkOrAnkles: hasLegIkOrAnkles,
             MaxHierarchyDepth: maxHierarchyDepth,
-            HasStrongHumanoidSkeleton: hasStrongHumanoidSkeleton);
+            HasStrongHumanoidSkeleton: hasStrongHumanoidSkeleton,
+            HasHumanoidBodyCore: hasHumanoidBodyCore);
     }
 
     private static bool ReferencesAnyBone(PmxBone bone, HashSet<int> targets)
@@ -2234,9 +2270,10 @@ static class PmaClassifier
         int vertexCount = deformedPositions?.Length ?? pmx.Vertices.Count;
         Vector3 GetPosition(int idx) => deformedPositions is not null ? deformedPositions[idx] : pmx.Vertices[idx].Position;
 
-        // 1. Huge spherical / hemispherical skydome shell check.
+        // 1. Huge spherical / ellipsoidal / hemispherical skydome shell check.
         if (bounds.MaxExtent >= 250f && MathF.Min(bounds.Width, bounds.Depth) >= 0.70f * bounds.HorizontalSpan
-            && bounds.Height >= 0.35f * bounds.HorizontalSpan)
+            && bounds.Height >= 0.25f * bounds.HorizontalSpan
+            && bounds.Width > 1e-3f && bounds.Height > 1e-3f && bounds.Depth > 1e-3f)
         {
             Vector3 center = new(
                 (float)((double)bounds.Min.X + 0.5 * bounds.Width),
@@ -2246,14 +2283,21 @@ static class PmaClassifier
             float sphereMinR = 0.75f * sphereRadius;
             float sphereMaxR = 1.15f * sphereRadius;
 
+            double invRx = 2.0 / bounds.Width;
+            double invRy = 2.0 / bounds.Height;
+            double invRz = 2.0 / bounds.Depth;
+
             bool checkHemisphere = bounds.Height <= 0.70f * bounds.HorizontalSpan;
             Vector3 hemiCenter = new(center.X, bounds.Min.Y, center.Z);
             float hemiRadius = 0.5f * bounds.HorizontalSpan;
             float hemiMinR = 0.75f * hemiRadius;
             float hemiMaxR = 1.15f * hemiRadius;
+            double invHemiRy = 1.0 / bounds.Height;
 
             int sphereShellCount = 0;
             int hemiShellCount = 0;
+            int ellipsoidShellCount = 0;
+            int hemiEllipsoidShellCount = 0;
             for (int i = 0; i < vertexCount; i++)
             {
                 var p = GetPosition(i);
@@ -2263,17 +2307,46 @@ static class PmaClassifier
                 if (float.IsFinite(dSphere) && dSphere >= sphereMinR && dSphere <= sphereMaxR)
                     sphereShellCount++;
 
+                double ex = (p.X - center.X) * invRx;
+                double ey = (p.Y - center.Y) * invRy;
+                double ez = (p.Z - center.Z) * invRz;
+                double eDist = Math.Sqrt(ex * ex + ey * ey + ez * ez);
+                if (double.IsFinite(eDist) && eDist >= 0.75 && eDist <= 1.15)
+                    ellipsoidShellCount++;
+
                 if (checkHemisphere)
                 {
                     float dHemi = Vector3.Distance(p, hemiCenter);
                     if (float.IsFinite(dHemi) && dHemi >= hemiMinR && dHemi <= hemiMaxR)
                         hemiShellCount++;
+
+                    double hey = (p.Y - bounds.Min.Y) * invHemiRy;
+                    double heDist = Math.Sqrt(ex * ex + hey * hey + ez * ez);
+                    if (double.IsFinite(heDist) && heDist >= 0.75 && heDist <= 1.15)
+                        hemiEllipsoidShellCount++;
                 }
             }
 
             double threshold = 0.70 * bounds.FiniteVertexCount;
-            if (sphereShellCount >= threshold || (checkHemisphere && hemiShellCount >= threshold))
+            bool matchedSphere = sphereShellCount >= threshold;
+            bool matchedEllipsoid = ellipsoidShellCount >= threshold;
+            bool matchedHemi = checkHemisphere && hemiShellCount >= threshold;
+            bool matchedHemiEllipsoid = checkHemisphere && hemiEllipsoidShellCount >= threshold;
+
+            if (matchedSphere || matchedEllipsoid || matchedHemi || matchedHemiEllipsoid)
             {
+                bool useFullCenter = matchedSphere || matchedEllipsoid;
+                Vector3 shellCenter = useFullCenter ? center : hemiCenter;
+                double shellRadius = useFullCenter ? sphereRadius : hemiRadius;
+                double shellRx = 0.5 * bounds.Width;
+                double shellRy = useFullCenter ? 0.5 * bounds.Height : bounds.Height;
+                double shellRz = 0.5 * bounds.Depth;
+                var innerRoom = TryClassifyLocalIndoorCore(
+                    pmx, deformedPositions, bounds,
+                    shellCenter, shellRadius, shellRx, shellRy, shellRz);
+                if (innerRoom.Indoor == true)
+                    return innerRoom;
+
                 return (false, new PmaClassifySignal(
                     "geometry",
                     "outdoor-skydome",
@@ -2283,8 +2356,9 @@ static class PmaClassifier
             }
         }
 
-        // 2. Open flat ground check.
-        if (bounds.Height < 5f && bounds.HorizontalSpan >= 40f)
+        // 2. Open flat ground check (exclude small thin articulated/narrow slabs).
+        if (bounds.Height < 5f && bounds.HorizontalSpan >= 40f
+            && (bounds.HorizontalSpan >= 55f || MathF.Min(bounds.Width, bounds.Depth) >= 30f))
         {
             return (false, new PmaClassifySignal(
                 "geometry",
@@ -2294,8 +2368,20 @@ static class PmaClassifier
                 FormattableString.Invariant($"open flat stage geometry (height {bounds.Height:F1}, span {bounds.HorizontalSpan:F1})")));
         }
 
-        // 3. General geometric vertical raycast & enclosure check (works for both compact rooms and large halls).
-        if (bounds.Height >= 15f && (bounds.EnclosesOrigin || bounds.HorizontalSpan >= 20f)
+        // 3. Skybox-safe local playable interior core pass for large stages (e.g. room wrapped inside giant skybox/horizon).
+        if (bounds.MaxExtent >= 200f && bounds.Height >= 15f
+            && bounds.Width > 1e-3f && bounds.Depth > 1e-3f && bounds.MaxExtent <= 1e6f && pmx.Faces.Count > 0)
+        {
+            var localGiant = TryClassifyLocalIndoorCore(pmx, deformedPositions, bounds, default, 0.0, 0.0, 0.0, 0.0);
+            if (localGiant.Indoor == true)
+                return localGiant;
+        }
+
+        // 4. General geometric vertical raycast & enclosure check (works for both compact rooms and large halls).
+        // Giant skybox-scale envelopes (>= 400u extent and >= 300u height) must prove a local enclosed interior room
+        // via Step 3 rather than treating a hollow outer skybox shell as floor/ceiling/walls.
+        if (!(bounds.MaxExtent >= 400f && bounds.Height >= 300f)
+            && bounds.Height >= 15f && (bounds.EnclosesOrigin || bounds.HorizontalSpan >= 20f)
             && bounds.Width > 1e-3f && bounds.Depth > 1e-3f && bounds.MaxExtent <= 1e6f && pmx.Faces.Count > 0)
         {
             double midX = 0.5 * ((double)bounds.Min.X + bounds.Max.X);
@@ -2504,7 +2590,499 @@ static class PmaClassifier
             }
         }
 
+        // 5. Local playable core fallback when global AABB enclosure returned null (e.g. asymmetric exterior appendages).
+        if (bounds.MaxExtent < 200f && bounds.Height >= 15f
+            && bounds.Width > 1e-3f && bounds.Depth > 1e-3f && pmx.Faces.Count > 0)
+        {
+            var localFallback = TryClassifyLocalIndoorCore(pmx, deformedPositions, bounds, default, 0.0, 0.0, 0.0, 0.0);
+            if (localFallback.Indoor == true)
+                return localFallback;
+        }
+
         return (null, null);
+    }
+
+    private readonly record struct LocalRayVerticalHit(double Y, double Ny, bool TwoSided);
+
+    private static double ComputeMedianDouble(List<double> values)
+    {
+        values.Sort();
+        int mid = values.Count / 2;
+        return (values.Count & 1) == 1
+            ? values[mid]
+            : 0.5 * (values[mid - 1] + values[mid]);
+    }
+
+    private static (bool? Indoor, PmaClassifySignal? Signal) TryClassifyLocalIndoorCore(
+        PmxModel pmx,
+        Vector3[]? deformedPositions,
+        GeometryBounds bounds,
+        Vector3 outerShellCenter,
+        double outerShellRadius,
+        double outerShellRx,
+        double outerShellRy,
+        double outerShellRz)
+    {
+        int vertexCount = deformedPositions?.Length ?? pmx.Vertices.Count;
+        if (vertexCount == 0 || pmx.Faces.Count == 0 || bounds.MaxExtent > 1e6f)
+            return (null, null);
+
+        Vector3 GetPosition(int idx) => deformedPositions is not null ? deformedPositions[idx] : pmx.Vertices[idx].Position;
+
+        double p10X = 0, p90X = 0, p10Z = 0, p90Z = 0;
+        double anchorY = 0.0;
+        bool coreFound = false;
+
+        bool TryExtractCoreInBox(double centerX, double baseY, double centerZ, double halfXZ, double minRelY, double maxRelY, bool updateAnchorY)
+        {
+            var xs = new List<double>();
+            var zs = new List<double>();
+            List<double>? ys = updateAnchorY ? new List<double>() : null;
+            double loY = baseY + minRelY;
+            double hiY = baseY + maxRelY;
+            for (int i = 0; i < vertexCount; i++)
+            {
+                var p = GetPosition(i);
+                if (!IsFinite(p)) continue;
+                if (Math.Abs(p.X - centerX) <= halfXZ && Math.Abs(p.Z - centerZ) <= halfXZ && p.Y >= loY && p.Y <= hiY)
+                {
+                    xs.Add(p.X);
+                    zs.Add(p.Z);
+                    ys?.Add(p.Y);
+                }
+            }
+            if (xs.Count < 4)
+                return false;
+
+            xs.Sort();
+            zs.Sort();
+            int i10 = (int)(0.10 * (xs.Count - 1));
+            int i90 = (int)(0.90 * (xs.Count - 1));
+            double x10 = xs[i10], x90 = xs[i90];
+            double z10 = zs[i10], z90 = zs[i90];
+            if (x90 - x10 < 6.0 || z90 - z10 < 6.0)
+                return false;
+
+            p10X = x10;
+            p90X = x90;
+            p10Z = z10;
+            p90Z = z90;
+            if (ys is not null && ys.Count > 0)
+            {
+                ys.Sort();
+                anchorY = ys[(int)(0.10 * (ys.Count - 1))];
+            }
+            return true;
+        }
+
+        // 1. Identify local playable core around origin (0, 0, 0), expanding or clustering if origin is sparse.
+        if (TryExtractCoreInBox(0.0, 0.0, 0.0, halfXZ: 120.0, minRelY: -30.0, maxRelY: 140.0, updateAnchorY: false))
+        {
+            coreFound = true;
+        }
+        else if (TryExtractCoreInBox(0.0, 0.0, 0.0, halfXZ: 200.0, minRelY: -50.0, maxRelY: 200.0, updateAnchorY: false))
+        {
+            coreFound = true;
+        }
+        else
+        {
+            const double CellSize = 80.0;
+            double shellMinR = 0.75 * outerShellRadius;
+            double shellMaxR = 1.15 * outerShellRadius;
+            bool hasEllipsoidShell = outerShellRx > 1e-3 && outerShellRy > 1e-3 && outerShellRz > 1e-3;
+            double invShellRx = hasEllipsoidShell ? 1.0 / outerShellRx : 0.0;
+            double invShellRy = hasEllipsoidShell ? 1.0 / outerShellRy : 0.0;
+            double invShellRz = hasEllipsoidShell ? 1.0 / outerShellRz : 0.0;
+            var cellCounts = new Dictionary<(int, int, int), int>();
+            (int, int, int) bestCell = default;
+            int bestCount = 0;
+
+            for (int i = 0; i < vertexCount; i++)
+            {
+                var p = GetPosition(i);
+                if (!IsFinite(p) || MathF.Abs(p.X) > 1e6f || MathF.Abs(p.Y) > 1e6f || MathF.Abs(p.Z) > 1e6f)
+                    continue;
+                if (outerShellRadius > 0.0)
+                {
+                    float dShell = Vector3.Distance(p, outerShellCenter);
+                    if (float.IsFinite(dShell) && dShell >= shellMinR && dShell <= shellMaxR)
+                        continue;
+                    if (hasEllipsoidShell)
+                    {
+                        double ex = (p.X - outerShellCenter.X) * invShellRx;
+                        double ey = (p.Y - outerShellCenter.Y) * invShellRy;
+                        double ez = (p.Z - outerShellCenter.Z) * invShellRz;
+                        double eDist = Math.Sqrt(ex * ex + ey * ey + ez * ez);
+                        if (double.IsFinite(eDist) && eDist >= 0.75 && eDist <= 1.15)
+                            continue;
+                    }
+                }
+
+                var key = (
+                    (int)Math.Floor(p.X / CellSize),
+                    (int)Math.Floor(p.Y / CellSize),
+                    (int)Math.Floor(p.Z / CellSize));
+                cellCounts.TryGetValue(key, out int c);
+                c++;
+                cellCounts[key] = c;
+                if (c > bestCount)
+                {
+                    bestCount = c;
+                    bestCell = key;
+                }
+            }
+
+            if (bestCount >= 4)
+            {
+                double cx = (bestCell.Item1 + 0.5) * CellSize;
+                double cy = bestCell.Item2 * CellSize;
+                double cz = (bestCell.Item3 + 0.5) * CellSize;
+                coreFound = TryExtractCoreInBox(cx, cy, cz, halfXZ: 120.0, minRelY: -40.0, maxRelY: 160.0, updateAnchorY: true);
+            }
+        }
+
+        if (!coreFound)
+            return (null, null);
+
+        double coreMidX = 0.5 * (p10X + p90X);
+        double coreMidZ = 0.5 * (p10Z + p90Z);
+        double playHalfW = Math.Min(0.30 * (p90X - p10X), 72.0);
+        double playHalfD = Math.Min(0.30 * (p90Z - p10Z), 72.0);
+        if (playHalfW < 1.0 || playHalfD < 1.0)
+            return (null, null);
+
+        double playMinX = coreMidX - playHalfW;
+        double playMaxX = coreMidX + playHalfW;
+        double playMinZ = coreMidZ - playHalfD;
+        double playMaxZ = coreMidZ + playHalfD;
+
+        const int GridN = 5;
+        const int CellCount = GridN * GridN;
+        double stepX = (playMaxX - playMinX) / GridN;
+        double stepZ = (playMaxZ - playMinZ) / GridN;
+        if (stepX <= 1e-6 || stepZ <= 1e-6)
+            return (null, null);
+
+        Span<double> rayX = stackalloc double[GridN];
+        Span<double> rayZ = stackalloc double[GridN];
+        for (int i = 0; i < GridN; i++)
+        {
+            rayX[i] = playMinX + (i + 0.5) * stepX;
+            rayZ[i] = playMinZ + (i + 0.5) * stepZ;
+        }
+        double rayMinX = rayX[0];
+        double rayMaxX = rayX[GridN - 1];
+        double rayMinZ = rayZ[0];
+        double rayMaxZ = rayZ[GridN - 1];
+
+        // 2. Cast 5x5 vertical ray grid across inner 60% of the local playable core.
+        var hitsPerRay = new List<LocalRayVerticalHit>?[CellCount];
+        var faces = pmx.Faces;
+        int matIdx = 0;
+        int matFaceEnd = 0;
+        bool matTwoSided = false;
+
+        for (int f = 0; f < faces.Count; f++)
+        {
+            while (f >= matFaceEnd && matIdx < pmx.Materials.Count)
+            {
+                var mat = pmx.Materials[matIdx++];
+                matFaceEnd += Math.Max(0, mat.FaceVertexCount / 3);
+                matTwoSided = (mat.DrawMode & PmxDrawModeFlags.BothFaces) != 0;
+            }
+            bool twoSided = f < matFaceEnd && matTwoSided;
+
+            var face = faces[f];
+            if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
+                continue;
+            Vector3 a = GetPosition(face.A);
+            Vector3 b = GetPosition(face.B);
+            Vector3 c = GetPosition(face.C);
+            if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c))
+                continue;
+
+            double triMinX = Math.Min(a.X, Math.Min(b.X, c.X));
+            double triMaxX = Math.Max(a.X, Math.Max(b.X, c.X));
+            if (triMaxX < rayMinX || triMinX > rayMaxX)
+                continue;
+            double triMinZ = Math.Min(a.Z, Math.Min(b.Z, c.Z));
+            double triMaxZ = Math.Max(a.Z, Math.Max(b.Z, c.Z));
+            if (triMaxZ < rayMinZ || triMinZ > rayMaxZ)
+                continue;
+
+            double dGx0 = Math.Ceiling((triMinX - rayMinX) / stepX - 1e-6);
+            double dGx1 = Math.Floor((triMaxX - rayMinX) / stepX + 1e-6);
+            double dGz0 = Math.Ceiling((triMinZ - rayMinZ) / stepZ - 1e-6);
+            double dGz1 = Math.Floor((triMaxZ - rayMinZ) / stepZ + 1e-6);
+            if (dGx0 > GridN - 1 || dGx1 < 0 || dGx0 > dGx1
+                || dGz0 > GridN - 1 || dGz1 < 0 || dGz0 > dGz1)
+            {
+                continue;
+            }
+
+            double e1x = (double)b.X - a.X, e1y = (double)b.Y - a.Y, e1z = (double)b.Z - a.Z;
+            double e2x = (double)c.X - a.X, e2y = (double)c.Y - a.Y, e2z = (double)c.Z - a.Z;
+            double nx = e1y * e2z - e1z * e2y;
+            double nyRaw = e1z * e2x - e1x * e2z;
+            double nz = e1x * e2y - e1y * e2x;
+            double lenSq = nx * nx + nyRaw * nyRaw + nz * nz;
+            if (!double.IsFinite(lenSq) || lenSq <= 1e-12)
+                continue;
+            double ny = nyRaw / Math.Sqrt(lenSq);
+            if (Math.Abs(ny) <= 0.25)
+                continue;
+
+            double det = -nyRaw;
+            if (Math.Abs(det) <= 1e-12)
+                continue;
+            double invDet = 1.0 / det;
+
+            int gx0 = (int)Math.Max(0.0, dGx0);
+            int gx1 = (int)Math.Min(GridN - 1.0, dGx1);
+            int gz0 = (int)Math.Max(0.0, dGz0);
+            int gz1 = (int)Math.Min(GridN - 1.0, dGz1);
+
+            for (int gz = gz0; gz <= gz1; gz++)
+            {
+                double dz = rayZ[gz] - a.Z;
+                int rowBase = gz * GridN;
+                for (int gx = gx0; gx <= gx1; gx++)
+                {
+                    double dx = rayX[gx] - a.X;
+                    double u = (dx * e2z - e2x * dz) * invDet;
+                    if (u < -1e-5 || u > 1.0 + 1e-5) continue;
+                    double v = (e1x * dz - dx * e1z) * invDet;
+                    if (v < -1e-5 || u + v > 1.0 + 1e-5) continue;
+
+                    double hitY = a.Y + u * e1y + v * e2y;
+                    if (!double.IsFinite(hitY)) continue;
+
+                    int cell = rowBase + gx;
+                    var list = hitsPerRay[cell];
+                    if (list is null)
+                        hitsPerRay[cell] = list = new List<LocalRayVerticalHit>(8);
+                    list.Add(new LocalRayVerticalHit(hitY, ny, twoSided));
+                }
+            }
+        }
+
+        // 3. Per-ray playable floor & lowest inner ceiling evaluation.
+        var floorSamples = new List<double>(CellCount);
+        var ceilingSamples = new List<double>(CellCount);
+        int bothHitCells = 0;
+
+        double nearBandLo = anchorY - 5.0;
+        double nearBandHi = anchorY + 5.0;
+        double upBandLo = anchorY - 25.0;
+        double upBandHi = anchorY + 15.0;
+        double anyBandLo = anchorY - 30.0;
+        double anyBandHi = anchorY + 20.0;
+
+        for (int cell = 0; cell < CellCount; cell++)
+        {
+            var hits = hitsPerRay[cell];
+            if (hits is null || hits.Count == 0)
+                continue;
+
+            double bestNearFloor = double.NaN;
+            double bestNearDist = double.PositiveInfinity;
+            double bestUpFloor = double.NaN;
+            double bestUpDist = double.PositiveInfinity;
+            double lowestAnyFloor = double.PositiveInfinity;
+
+            for (int i = 0; i < hits.Count; i++)
+            {
+                var h = hits[i];
+                if (h.Y >= anyBandLo && h.Y <= anyBandHi && h.Y < lowestAnyFloor)
+                    lowestAnyFloor = h.Y;
+
+                bool isUpward = h.Ny > 0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25);
+                if (!isUpward || h.Y < upBandLo || h.Y > upBandHi)
+                    continue;
+
+                double dist = Math.Abs(h.Y - anchorY);
+                if (h.Y >= nearBandLo && h.Y <= nearBandHi && dist < bestNearDist)
+                {
+                    bestNearDist = dist;
+                    bestNearFloor = h.Y;
+                }
+                if (dist < bestUpDist)
+                {
+                    bestUpDist = dist;
+                    bestUpFloor = h.Y;
+                }
+            }
+
+            double rayFloorY = double.NaN;
+            double chosenUp = double.IsFinite(bestNearFloor) ? bestNearFloor : bestUpFloor;
+            if (double.IsFinite(chosenUp))
+            {
+                double slabTop = Math.Min(upBandHi, chosenUp + 3.0);
+                double topOfFloor = chosenUp;
+                for (int i = 0; i < hits.Count; i++)
+                {
+                    var h = hits[i];
+                    if (h.Y >= chosenUp && h.Y <= slabTop && h.Y > topOfFloor)
+                        topOfFloor = h.Y;
+                }
+                rayFloorY = topOfFloor;
+            }
+            else if (double.IsFinite(lowestAnyFloor))
+            {
+                rayFloorY = lowestAnyFloor;
+            }
+
+            if (!double.IsFinite(rayFloorY))
+                continue;
+
+            double minCeilY = rayFloorY + 12.0;
+            double maxCeilY = rayFloorY + 250.0;
+            double lowestInnerCeil = double.PositiveInfinity;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                var h = hits[i];
+                if (h.Y < minCeilY || h.Y >= maxCeilY)
+                    continue;
+                if ((h.Ny < -0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25)) && h.Y < lowestInnerCeil)
+                    lowestInnerCeil = h.Y;
+            }
+
+            if (double.IsFinite(lowestInnerCeil))
+            {
+                floorSamples.Add(rayFloorY);
+                ceilingSamples.Add(lowestInnerCeil);
+                bothHitCells++;
+            }
+        }
+
+        if (bothHitCells < 15) // >= 60% of 25 vertical rays
+            return (null, null);
+
+        double medianFloorY = ComputeMedianDouble(floorSamples);
+        double medianCeilingY = ComputeMedianDouble(ceilingSamples);
+        if (!double.IsFinite(medianFloorY) || !double.IsFinite(medianCeilingY)
+            || medianCeilingY - medianFloorY < 12.0)
+        {
+            return (null, null);
+        }
+
+        // 4. Local 4-side perimeter wall enclosure check around (coreMidX, coreMidZ).
+        double wallMinY = medianFloorY + 4.0;
+        double wallMaxY = medianCeilingY - 2.0;
+        double perpXLim = Math.Max(playHalfD * 2.5, 120.0);
+        double perpZLim = Math.Max(playHalfW * 2.5, 120.0);
+
+        int wallSidesMask = 0; // bit 0: -X, bit 1: +X, bit 2: -Z, bit 3: +Z
+        Span<double> minWallDist = stackalloc double[4];
+        minWallDist.Fill(double.PositiveInfinity);
+
+        for (int f = 0; f < faces.Count; f++)
+        {
+            var face = faces[f];
+            if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
+                continue;
+            Vector3 a = GetPosition(face.A);
+            Vector3 b = GetPosition(face.B);
+            Vector3 c = GetPosition(face.C);
+            if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c))
+                continue;
+
+            double triMinY = Math.Min(a.Y, Math.Min(b.Y, c.Y));
+            double triMaxY = Math.Max(a.Y, Math.Max(b.Y, c.Y));
+            if (triMaxY < wallMinY || triMinY > wallMaxY)
+                continue;
+
+            double cy = ((double)a.Y + b.Y + c.Y) / 3.0;
+            if (cy < medianFloorY + 1.0 || cy > medianCeilingY + 20.0)
+                continue;
+
+            double e1x = (double)b.X - a.X, e1y = (double)b.Y - a.Y, e1z = (double)b.Z - a.Z;
+            double e2x = (double)c.X - a.X, e2y = (double)c.Y - a.Y, e2z = (double)c.Z - a.Z;
+            double nx = e1y * e2z - e1z * e2y;
+            double nyRaw = e1z * e2x - e1x * e2z;
+            double nz = e1x * e2y - e1y * e2x;
+            double lenSq = nx * nx + nyRaw * nyRaw + nz * nz;
+            if (!double.IsFinite(lenSq) || lenSq <= 1e-12)
+                continue;
+
+            double invLen = 1.0 / Math.Sqrt(lenSq);
+            double ny = nyRaw * invLen;
+            if (Math.Abs(ny) >= 0.35)
+                continue;
+
+            double cx = ((double)a.X + b.X + c.X) / 3.0;
+            double cz = ((double)a.Z + b.Z + c.Z) / 3.0;
+            double dx = cx - coreMidX;
+            double dz = cz - coreMidZ;
+            double absNx = Math.Abs(nx * invLen);
+            double absNz = Math.Abs(nz * invLen);
+            double normDx = Math.Abs(dx) / Math.Max(playHalfW, 1.0);
+            double normDz = Math.Abs(dz) / Math.Max(playHalfD, 1.0);
+
+            if (absNx >= absNz || normDx >= normDz)
+            {
+                double absDx = Math.Abs(dx);
+                if (Math.Abs(dz) <= perpXLim && absDx >= 2.0 && absDx <= 200.0)
+                {
+                    if (dx < 0.0 && cx <= playMinX)
+                    {
+                        wallSidesMask |= 1;
+                        if (absDx < minWallDist[0]) minWallDist[0] = absDx;
+                    }
+                    else if (dx > 0.0 && cx >= playMaxX)
+                    {
+                        wallSidesMask |= 2;
+                        if (absDx < minWallDist[1]) minWallDist[1] = absDx;
+                    }
+                }
+            }
+
+            if (absNz >= absNx || normDz >= normDx)
+            {
+                double absDz = Math.Abs(dz);
+                if (Math.Abs(dx) <= perpZLim && absDz >= 2.0 && absDz <= 200.0)
+                {
+                    if (dz < 0.0 && cz <= playMinZ)
+                    {
+                        wallSidesMask |= 4;
+                        if (absDz < minWallDist[2]) minWallDist[2] = absDz;
+                    }
+                    else if (dz > 0.0 && cz >= playMaxZ)
+                    {
+                        wallSidesMask |= 8;
+                        if (absDz < minWallDist[3]) minWallDist[3] = absDz;
+                    }
+                }
+            }
+        }
+
+        int wallSides = BitOperations.PopCount((uint)wallSidesMask);
+        if (wallSides < 3)
+            return (null, null);
+
+        // When disambiguating inside an outer spherical/hemispherical skydome shell,
+        // verify the ceiling and at least 3 enclosing walls lie strictly inside the shell.
+        if (outerShellRadius > 0.0)
+        {
+            if (medianCeilingY >= bounds.Max.Y - 0.15 * bounds.Height)
+                return (null, null);
+            int innerSides = 0;
+            double innerWallLimit = 0.70 * outerShellRadius;
+            for (int s = 0; s < 4; s++)
+            {
+                if (minWallDist[s] < innerWallLimit)
+                    innerSides++;
+            }
+            if (innerSides < 3)
+                return (null, null);
+        }
+
+        return (true, new PmaClassifySignal(
+            "geometry",
+            "indoor-enclosure",
+            "environment-indoor",
+            0,
+            FormattableString.Invariant($"local interior ceiling ({bothHitCells}/{CellCount} cells, floor {medianFloorY:F1}, ceiling {medianCeilingY:F1}) with surrounding walls ({wallSides}/4 sides)")));
     }
 
     // ----------------------------------------------------------------------
@@ -2612,10 +3190,32 @@ static class PmaClassifier
         return false;
     }
 
-    private static int CountAnimatedBoneTracks(PmmModel model)
+    private static Quaternion NormalizeOrIdentity(Quaternion q)
+    {
+        if (!IsFinite(q))
+            return Quaternion.Identity;
+        float lenSq = q.LengthSquared();
+        return float.IsFinite(lenSq) && lenSq > 1e-12f ? Quaternion.Normalize(q) : Quaternion.Identity;
+    }
+
+    private static bool BonePoseDiffers(PmmBoneKeyframe first, PmmBoneKeyframe other)
+    {
+        Vector3 p0 = IsFinite(first.Translation) ? first.Translation : Vector3.Zero;
+        Vector3 pk = IsFinite(other.Translation) ? other.Translation : Vector3.Zero;
+        float distSq = Vector3.DistanceSquared(p0, pk);
+        if (!float.IsFinite(distSq) || distSq > 1e-8f)
+            return true;
+
+        Quaternion q0 = NormalizeOrIdentity(first.Rotation);
+        Quaternion qk = NormalizeOrIdentity(other.Rotation);
+        float dot = MathF.Abs(Quaternion.Dot(q0, qk));
+        return !float.IsFinite(dot) || 1f - dot > 1e-6f;
+    }
+
+    private static (int AnimatedTracks, int EffectiveAnimatedKeyframes) AnalyzeAnimatedBoneTracks(PmmModel model)
     {
         if (model.BoneKeyframes.Count == 0)
-            return 0;
+            return (0, 0);
 
         var extraById = new Dictionary<int, PmmBoneKeyframe>(model.BoneKeyframes.Count);
         foreach (var key in model.BoneKeyframes)
@@ -2624,14 +3224,18 @@ static class PmaClassifier
                 extraById.TryAdd(key.ObjectIndex, key);
         }
 
-        var animatedTracks = new HashSet<int>();
+        int animatedTracks = 0;
+        int effectiveKeyframes = 0;
         var visited = new HashSet<int>();
         for (int track = 0; track < model.InitialBoneKeyframes.Count; track++)
         {
-            int nextId = model.InitialBoneKeyframes[track].NextIndex;
+            var firstKey = model.InitialBoneKeyframes[track];
+            int nextId = firstKey.NextIndex;
             if (nextId == 0)
                 continue;
-            bool hasAdditional = false;
+
+            int extraCount = 0;
+            bool trackDiffers = false;
             int steps = 0;
             while (nextId != 0 && steps <= model.BoneKeyframes.Count)
             {
@@ -2639,24 +3243,51 @@ static class PmaClassifier
                     break;
                 if (!visited.Add(nextId))
                     break;
-                hasAdditional = true;
+                extraCount++;
+                if (!trackDiffers && BonePoseDiffers(firstKey, nextKey))
+                    trackDiffers = true;
                 nextId = nextKey.NextIndex;
                 steps++;
             }
-            if (hasAdditional)
-                animatedTracks.Add(track);
+
+            if (trackDiffers)
+            {
+                animatedTracks++;
+                effectiveKeyframes += extraCount;
+            }
         }
 
-        if (animatedTracks.Count > 0)
-            return animatedTracks.Count;
+        if (visited.Count > 0)
+            return (animatedTracks, effectiveKeyframes);
 
-        var fallbackRoots = new HashSet<int>();
+        var fallbackTracks = new Dictionary<int, (int Count, bool Differs)>();
         foreach (var key in model.BoneKeyframes)
         {
-            if (key.PreviousIndex >= 0 && !extraById.ContainsKey(key.PreviousIndex))
-                fallbackRoots.Add(key.PreviousIndex);
+            int rootIdx = key.PreviousIndex >= 0 && !extraById.ContainsKey(key.PreviousIndex)
+                ? key.PreviousIndex
+                : -1;
+            PmmBoneKeyframe? basis = (uint)rootIdx < (uint)model.InitialBoneKeyframes.Count
+                ? model.InitialBoneKeyframes[rootIdx]
+                : null;
+            bool differs = basis is not null
+                ? BonePoseDiffers(basis, key)
+                : ((IsFinite(key.Translation) ? Vector3.DistanceSquared(Vector3.Zero, key.Translation) : float.PositiveInfinity) > 1e-8f
+                    || 1f - MathF.Abs(Quaternion.Dot(Quaternion.Identity, NormalizeOrIdentity(key.Rotation))) > 1e-6f);
+
+            fallbackTracks.TryGetValue(rootIdx, out var acc);
+            fallbackTracks[rootIdx] = (acc.Count + 1, acc.Differs || differs);
         }
-        return fallbackRoots.Count > 0 ? fallbackRoots.Count : 1;
+
+        foreach (var (_, acc) in fallbackTracks)
+        {
+            if (acc.Differs)
+            {
+                animatedTracks++;
+                effectiveKeyframes += acc.Count;
+            }
+        }
+
+        return (animatedTracks, effectiveKeyframes);
     }
 
     // ----------------------------------------------------------------------

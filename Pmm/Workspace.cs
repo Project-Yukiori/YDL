@@ -25,9 +25,13 @@ static class Workspace
             file.Position = 0;
         }
         using var reader = new StreamReader(file);
+        return DeserializeJson<T>(reader.ReadToEnd(), emptyMessage);
+    }
+    internal static T DeserializeJson<T>(string json, string emptyMessage = "empty JSON input")
+    {
         try
         {
-            var value = JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json);
+            var value = JsonSerializer.Deserialize<T>(json, Json);
             if (value is null) throw new InvalidDataException(emptyMessage);
             return value;
         }
@@ -36,6 +40,12 @@ static class Workspace
             if (!j.Data.Contains("YdlDtoType")) j.Data["YdlDtoType"] = typeof(T);
             throw;
         }
+    }
+    internal static T DeserializeElement<T>(JsonElement element, string emptyMessage = "empty JSON input")
+    {
+        var value = DeserializeWithType<T>(element, Json);
+        if (value is null) throw new InvalidDataException(emptyMessage);
+        return value;
     }
     internal static T? DeserializeWithType<T>(ref Utf8JsonReader reader, JsonSerializerOptions options)
     {
@@ -106,52 +116,74 @@ static class Workspace
         Plan.Validate(current, book.Scope);
         var scope = book.Scope;
         if (book.History == null) throw new InvalidDataException("invalid history");
-        for (int i=0;i<book.History.Length;i++)
+        for (int i = 0; i < book.History.Length; i++)
         {
-            var step=book.History[i];
-            if (step==null) throw new InvalidDataException("invalid history step");
-            if (step.Keys is {} splice)
+            var step = book.History[i];
+            if (step == null) throw new InvalidDataException("invalid history step");
+            if (step.Pipeline is { } pipe)
             {
-                var prior=book with { History=book.History[..i] };
-                var res=Splice.ApplyWithScope(current,scope,Hash(Encode(prior)),splice.Splice);
-                current=res.Scene;
-                scope=res.Scope;
-                Require(Hash(current.Bytes)==splice.Output,"splice replay differs");
+                Require(pipe.Steps is { Length: >= 1 and <= 32 } && !string.IsNullOrEmpty(pipe.Output),
+                    "invalid pipeline step");
+                var runningBook = book with { History = book.History[..i] };
+                foreach (var sub in pipe.Steps)
+                {
+                    if (sub == null) throw new InvalidDataException("invalid pipeline step");
+                    Require(sub.Pipeline == null &&
+                        sub.Clip == null && sub.Transfer == null && sub.Detach == null && sub.Grip == null &&
+                        (sub.Keys != null || sub.Bake != null || sub.Timing != null || sub.Edits != null),
+                        "unsupported pipeline sub-step");
+                    ReplayStep(sub, runningBook, ref current, ref scope);
+                    runningBook = runningBook with { History = [.. runningBook.History, sub] };
+                }
+                Require(Hash(current.Bytes) == pipe.Output, "replayed pipeline output mismatch");
             }
-            else if (step.Detach is {} detach)
+            else
             {
-                var prior=book with { History=book.History[..i] };
-                Require(detach.Detach.Revision==Hash(Encode(prior)),"stale detach history");
-                current=detach.Replay(current,scope);
+                var prior = book with { History = book.History[..i] };
+                ReplayStep(step, prior, ref current, ref scope);
             }
-            else if (step.Grip is {} grip)
-            {
-                var prior=book with { History=book.History[..i] };
-                current=Grip.Apply(current,scope,Hash(Encode(prior)),grip.Grip).Scene;
-                Require(Hash(current.Bytes)==grip.Output,"grip replay differs");
-            }
-            else if (step.Bake is {} bake)
-            {
-                if (bake.Bake==null || bake.Edits==null || bake.Edits.Length==0 ||
-                    bake.Edits.Any(e=>e==null || string.IsNullOrEmpty(e.Track) || string.IsNullOrEmpty(e.Action) || e.Values==null) ||
-                    string.IsNullOrEmpty(bake.Output))
-                    throw new InvalidDataException("invalid bake step");
-                var prior=book with { History=book.History[..i] };
-                var (baked,_,addedKeys)=Splice.Bake(current,scope,Hash(Encode(prior)),bake.Bake);
-                Require(addedKeys>0,"invalid bake step");
-                current=baked.Rebuild(Plan.Apply(baked,scope,bake.Edits).Data);
-                Require(Hash(current.Bytes)==bake.Output,"bake replay differs");
-            }
-            else if (step.Transfer is {} keys) current = keys.Apply(current,scope).Scene;
-            else if (step.Timing is { } timing)
-            {
-                var result = Retime.Apply(current, scope, timing);
-                current = result.Updated;
-                scope = result.Scope;
-            }
-            else current = current.Rebuild(Plan.Apply(current, scope, step.Edits!).Data);
         }
         return (book, current, scope, Hash(Encode(book)));
+    }
+
+    static void ReplayStep(Step step, Book prior, ref Template current, ref Scope scope)
+    {
+        if (step.Keys is { } splice)
+        {
+            var res = Splice.ApplyWithScope(current, scope, Hash(Encode(prior)), splice.Splice);
+            current = res.Scene;
+            scope = res.Scope;
+            Require(Hash(current.Bytes) == splice.Output, "splice replay differs");
+        }
+        else if (step.Detach is { } detach)
+        {
+            Require(detach.Detach.Revision == Hash(Encode(prior)), "stale detach history");
+            current = detach.Replay(current, scope);
+        }
+        else if (step.Grip is { } grip)
+        {
+            current = Grip.Apply(current, scope, Hash(Encode(prior)), grip.Grip).Scene;
+            Require(Hash(current.Bytes) == grip.Output, "grip replay differs");
+        }
+        else if (step.Bake is { } bake)
+        {
+            if (bake.Bake == null || bake.Edits == null || bake.Edits.Length == 0 ||
+                bake.Edits.Any(e => e == null || string.IsNullOrEmpty(e.Track) || string.IsNullOrEmpty(e.Action) || e.Values == null) ||
+                string.IsNullOrEmpty(bake.Output))
+                throw new InvalidDataException("invalid bake step");
+            var (baked, _, addedKeys) = Splice.Bake(current, scope, Hash(Encode(prior)), bake.Bake);
+            Require(addedKeys > 0, "invalid bake step");
+            current = baked.Rebuild(Plan.Apply(baked, scope, bake.Edits).Data);
+            Require(Hash(current.Bytes) == bake.Output, "bake replay differs");
+        }
+        else if (step.Transfer is { } keys) current = keys.Apply(current, scope).Scene;
+        else if (step.Timing is { } timing)
+        {
+            var result = Retime.Apply(current, scope, timing);
+            current = result.Updated;
+            scope = result.Scope;
+        }
+        else current = current.Rebuild(Plan.Apply(current, scope, step.Edits!).Data);
     }
 
     public static void Compare(Template source, byte[] proposal, string output, string list, Stage? stage=null, CliReport? report=null)

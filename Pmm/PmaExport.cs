@@ -544,23 +544,29 @@ static class PmaExport
         if (!TryComputeIndoorRoomBounds(edit.Composition.Objects, pmxByObjectId, purposesByObjectId, out var min, out var max))
             return 0;
 
-        Vector3 size = max - min;
-        bool alongX = size.X >= size.Z;
-        float longMin = alongX ? min.X : min.Z;
-        float longMax = alongX ? max.X : max.Z;
-        float longSpan = alongX ? size.X : size.Z;
-        float shortMin = alongX ? min.Z : min.X;
-        float shortMax = alongX ? max.Z : max.X;
-        float shortSpan = alongX ? size.Z : size.X;
-
         var interior = AnalyzeIndoorInterior(
             edit.Composition.Objects,
             pmxByObjectId,
             purposesByObjectId,
             min,
             max,
-            alongX,
             focusPositions);
+
+        float effMinX = interior.EffectiveRoomMinX;
+        float effMaxX = interior.EffectiveRoomMaxX;
+        float effMinZ = interior.EffectiveRoomMinZ;
+        float effMaxZ = interior.EffectiveRoomMaxZ;
+        float effSizeX = MathF.Max(effMaxX - effMinX, 1f);
+        float effSizeZ = MathF.Max(effMaxZ - effMinZ, 1f);
+
+        bool alongX = effSizeX >= effSizeZ;
+        float longMin = alongX ? effMinX : effMinZ;
+        float longMax = alongX ? effMaxX : effMaxZ;
+        float longSpan = alongX ? effSizeX : effSizeZ;
+        float shortMin = alongX ? effMinZ : effMinX;
+        float shortMax = alongX ? effMaxZ : effMaxX;
+        float shortSpan = alongX ? effSizeZ : effSizeX;
+        float focusLongSpan = alongX ? interior.FocusSpanX : interior.FocusSpanZ;
 
         float effectiveFloorY = interior.EffectiveFloorY;
         float effectiveCeilingY = interior.EffectiveCeilingY;
@@ -589,7 +595,7 @@ static class PmaExport
             float maxHalf = 0.5f * longSpan * ((n - 1f) / n);
             float desiredHalf = MathF.Min(
                 maxHalf,
-                MathF.Max(interior.FocusLongSpan * 0.5f + roomHeight, shortSpan * 0.75f * (n - 1f) * 0.5f));
+                MathF.Max(focusLongSpan * 0.5f + roomHeight, shortSpan * 0.75f * (n - 1f) * 0.5f));
             float safeMin = longMin + longSpan * 0.10f;
             float safeMax = longMax - longSpan * 0.10f;
             float clampedHalf = MathF.Min(desiredHalf, 0.5f * MathF.Max(safeMax - safeMin, 0f));
@@ -636,7 +642,7 @@ static class PmaExport
         var areaSize = new Vector2(
             Math.Clamp(shortSpan * 0.35f, 4f, 24f),
             Math.Clamp((longSpan / n) * 0.4f, 4f, 24f));
-        float diag = MathF.Sqrt(size.X * size.X + roomHeight * roomHeight + size.Z * size.Z);
+        float diag = MathF.Sqrt(effSizeX * effSizeX + roomHeight * roomHeight + effSizeZ * effSizeZ);
         float range = Math.Clamp(MathF.Max(diag * 0.9f, roomHeight * 2.2f), 40f, 450f);
         float intensity = Math.Clamp(1.35f / MathF.Sqrt(n), 0.85f, 1.35f);
 
@@ -673,10 +679,15 @@ static class PmaExport
     private readonly record struct IndoorInteriorAnalysis(
         float EffectiveFloorY,
         float EffectiveCeilingY,
+        float EffectiveRoomMinX,
+        float EffectiveRoomMaxX,
+        float EffectiveRoomMinZ,
+        float EffectiveRoomMaxZ,
         bool HasFocus,
         float FocusCenterX,
         float FocusCenterZ,
-        float FocusLongSpan);
+        float FocusSpanX,
+        float FocusSpanZ);
 
     private readonly record struct RayVerticalHit(double Y, double Ny, bool TwoSided);
 
@@ -705,7 +716,7 @@ static class PmaExport
             if (pmxByObjectId.TryGetValue(obj.Id, out var pmx) && pmx.Vertices.Count > 0)
             {
                 double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-                double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+                double maxX = double.NegativeInfinity, maxZ = double.NegativeInfinity;
                 bool anyV = false;
                 var verts = pmx.Vertices;
                 for (int v = 0; v < verts.Count; v++)
@@ -717,7 +728,6 @@ static class PmaExport
                     if (p.Y < minY) minY = p.Y;
                     if (p.Z < minZ) minZ = p.Z;
                     if (p.X > maxX) maxX = p.X;
-                    if (p.Y > maxY) maxY = p.Y;
                     if (p.Z > maxZ) maxZ = p.Z;
                     anyV = true;
                 }
@@ -725,7 +735,7 @@ static class PmaExport
                 {
                     restCenter = new Vector3(
                         (float)(0.5 * (minX + maxX)),
-                        (float)(0.5 * (minY + maxY)),
+                        (float)minY,
                         (float)(0.5 * (minZ + maxZ)));
                 }
             }
@@ -859,28 +869,32 @@ static class PmaExport
         IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId,
         Vector3 min,
         Vector3 max,
-        bool alongX,
         IReadOnlyList<Vector3>? focusPositions)
     {
         Vector3 size = max - min;
         float roomMidX = 0.5f * (min.X + max.X);
         float roomMidZ = 0.5f * (min.Z + max.Z);
+        bool isLargeHoriz = size.X > 200f || size.Z > 200f;
+        bool isLargeStage = isLargeHoriz || size.Y > 200f;
+        bool originInXZ = min.X <= 0f && max.X >= 0f && min.Z <= 0f && max.Z >= 0f;
+        bool originInY = min.Y <= 0f && max.Y >= 0f;
 
         bool hasFocus = false;
         float focusCenterX = roomMidX;
         float focusCenterZ = roomMidZ;
-        float focusLongSpan = 0f;
+        float focusSpanX = 0f;
+        float focusSpanZ = 0f;
 
-        double sampleMinX = roomMidX - 0.25 * size.X;
-        double sampleMaxX = roomMidX + 0.25 * size.X;
-        double sampleMinZ = roomMidZ - 0.25 * size.Z;
-        double sampleMaxZ = roomMidZ + 0.25 * size.Z;
+        double anchorX = isLargeStage && originInXZ ? 0.0 : roomMidX;
+        double anchorZ = isLargeStage && originInXZ ? 0.0 : roomMidZ;
+        double anchorY = isLargeStage && originInY ? 0.0 : min.Y;
 
         if (focusPositions is { Count: > 0 })
         {
             double sumX = 0, sumZ = 0;
             double fMinX = double.PositiveInfinity, fMaxX = double.NegativeInfinity;
             double fMinZ = double.PositiveInfinity, fMaxZ = double.NegativeInfinity;
+            double fMinY = double.PositiveInfinity;
             int validCount = 0;
             for (int i = 0; i < focusPositions.Count; i++)
             {
@@ -893,6 +907,7 @@ static class PmaExport
                 if (fp.X > fMaxX) fMaxX = fp.X;
                 if (fp.Z < fMinZ) fMinZ = fp.Z;
                 if (fp.Z > fMaxZ) fMaxZ = fp.Z;
+                if (float.IsFinite(fp.Y) && fp.Y < fMinY) fMinY = fp.Y;
                 validCount++;
             }
 
@@ -901,37 +916,82 @@ static class PmaExport
                 hasFocus = true;
                 focusCenterX = (float)(sumX / validCount);
                 focusCenterZ = (float)(sumZ / validCount);
-                focusLongSpan = alongX ? (float)(fMaxX - fMinX) : (float)(fMaxZ - fMinZ);
-
-                double maxHalfX = size.X * 0.40;
-                double maxHalfZ = size.Z * 0.40;
-                double halfSpanX = Math.Clamp(Math.Max((fMaxX - fMinX) * 0.6, Math.Min(size.X * 0.25, 30.0)), Math.Min(2.0, maxHalfX), maxHalfX);
-                double halfSpanZ = Math.Clamp(Math.Max((fMaxZ - fMinZ) * 0.6, Math.Min(size.Z * 0.25, 30.0)), Math.Min(2.0, maxHalfZ), maxHalfZ);
-                double marginX = size.X * 0.05;
-                double marginZ = size.Z * 0.05;
-                sampleMinX = Math.Clamp(focusCenterX - halfSpanX, min.X + marginX, max.X - marginX);
-                sampleMaxX = Math.Clamp(focusCenterX + halfSpanX, min.X + marginX, max.X - marginX);
-                sampleMinZ = Math.Clamp(focusCenterZ - halfSpanZ, min.Z + marginZ, max.Z - marginZ);
-                sampleMaxZ = Math.Clamp(focusCenterZ + halfSpanZ, min.Z + marginZ, max.Z - marginZ);
-                if (sampleMaxX - sampleMinX < 1e-3)
-                {
-                    sampleMinX = roomMidX - 0.25 * size.X;
-                    sampleMaxX = roomMidX + 0.25 * size.X;
-                }
-                if (sampleMaxZ - sampleMinZ < 1e-3)
-                {
-                    sampleMinZ = roomMidZ - 0.25 * size.Z;
-                    sampleMaxZ = roomMidZ + 0.25 * size.Z;
-                }
+                focusSpanX = (float)(fMaxX - fMinX);
+                focusSpanZ = (float)(fMaxZ - fMinZ);
+                anchorX = focusCenterX;
+                anchorZ = focusCenterZ;
+                if (double.IsFinite(fMinY))
+                    anchorY = Math.Clamp(fMinY, min.Y, max.Y);
             }
         }
 
-        const int GridN = 5;
+        // Never let a giant skybox margin (e.g. 5% of 5956 = 298u) push the local probe box away from anchor.
+        double marginX = Math.Min(size.X * 0.05, 2.0);
+        double marginZ = Math.Min(size.Z * 0.05, 2.0);
+        double halfSpanX;
+        double halfSpanZ;
+        if (isLargeHoriz)
+        {
+            double rawHalfX = hasFocus ? Math.Max(focusSpanX * 0.6, 12.0) : 20.0;
+            double rawHalfZ = hasFocus ? Math.Max(focusSpanZ * 0.6, 12.0) : 20.0;
+            halfSpanX = Math.Clamp(rawHalfX, 12.0, 35.0);
+            halfSpanZ = Math.Clamp(rawHalfZ, 12.0, 35.0);
+        }
+        else if (hasFocus)
+        {
+            double maxHalfX = size.X * 0.40;
+            double maxHalfZ = size.Z * 0.40;
+            halfSpanX = Math.Clamp(Math.Max(focusSpanX * 0.6, Math.Min(size.X * 0.25, 30.0)), Math.Min(2.0, maxHalfX), maxHalfX);
+            halfSpanZ = Math.Clamp(Math.Max(focusSpanZ * 0.6, Math.Min(size.Z * 0.25, 30.0)), Math.Min(2.0, maxHalfZ), maxHalfZ);
+        }
+        else
+        {
+            halfSpanX = 0.25 * size.X;
+            halfSpanZ = 0.25 * size.Z;
+        }
+
+        double clampLoX = min.X + marginX;
+        double clampHiX = max.X - marginX;
+        double clampLoZ = min.Z + marginZ;
+        double clampHiZ = max.Z - marginZ;
+        double sampleMinX = clampLoX < clampHiX ? Math.Clamp(anchorX - halfSpanX, clampLoX, clampHiX) : min.X;
+        double sampleMaxX = clampLoX < clampHiX ? Math.Clamp(anchorX + halfSpanX, clampLoX, clampHiX) : max.X;
+        double sampleMinZ = clampLoZ < clampHiZ ? Math.Clamp(anchorZ - halfSpanZ, clampLoZ, clampHiZ) : min.Z;
+        double sampleMaxZ = clampLoZ < clampHiZ ? Math.Clamp(anchorZ + halfSpanZ, clampLoZ, clampHiZ) : max.Z;
+        if (sampleMaxX - sampleMinX < 1e-3)
+        {
+            double fallbackHalfX = Math.Min(0.25 * size.X, 35.0);
+            sampleMinX = Math.Max(min.X, anchorX - fallbackHalfX);
+            sampleMaxX = Math.Min(max.X, anchorX + fallbackHalfX);
+        }
+        if (sampleMaxZ - sampleMinZ < 1e-3)
+        {
+            double fallbackHalfZ = Math.Min(0.25 * size.Z, 35.0);
+            sampleMinZ = Math.Max(min.Z, anchorZ - fallbackHalfZ);
+            sampleMaxZ = Math.Min(max.Z, anchorZ + fallbackHalfZ);
+        }
+
+        const int GridN = 7;
         const int CellCount = GridN * GridN;
         double stepX = (sampleMaxX - sampleMinX) / GridN;
         double stepZ = (sampleMaxZ - sampleMinZ) / GridN;
         if (stepX <= 1e-6 || stepZ <= 1e-6)
-            return new IndoorInteriorAnalysis(min.Y, max.Y, hasFocus, focusCenterX, focusCenterZ, focusLongSpan);
+        {
+            return new IndoorInteriorAnalysis(
+                min.Y, max.Y,
+                min.X, max.X, min.Z, max.Z,
+                hasFocus, focusCenterX, focusCenterZ, focusSpanX, focusSpanZ);
+        }
+
+        var indoorMeshes = new List<(PmxModel Pmx, Matrix4x4 World, bool HasWorld)>();
+        foreach (var obj in objects)
+        {
+            if (!purposesByObjectId.TryGetValue(obj.Id, out var purpose)) continue;
+            if (purpose.Role != ModelRole.Environment || purpose.EnvironmentIndoor != true) continue;
+            if (!pmxByObjectId.TryGetValue(obj.Id, out var pmx)) continue;
+            if (pmx.Faces.Count == 0 || pmx.Vertices.Count == 0) continue;
+            indoorMeshes.Add((pmx, obj.World, obj.World != Matrix4x4.Identity));
+        }
 
         Span<double> rayX = stackalloc double[GridN];
         Span<double> rayZ = stackalloc double[GridN];
@@ -947,15 +1007,9 @@ static class PmaExport
 
         var hitsPerRay = new List<RayVerticalHit>?[CellCount];
 
-        foreach (var obj in objects)
+        for (int m = 0; m < indoorMeshes.Count; m++)
         {
-            if (!purposesByObjectId.TryGetValue(obj.Id, out var purpose)) continue;
-            if (purpose.Role != ModelRole.Environment || purpose.EnvironmentIndoor != true) continue;
-            if (!pmxByObjectId.TryGetValue(obj.Id, out var pmx)) continue;
-            if (pmx.Faces.Count == 0 || pmx.Vertices.Count == 0) continue;
-
-            Matrix4x4 world = obj.World;
-            bool hasWorld = world != Matrix4x4.Identity;
+            var (pmx, world, hasWorld) = indoorMeshes[m];
             var vertices = pmx.Vertices;
             int vertexCount = vertices.Count;
             var faces = pmx.Faces;
@@ -1065,9 +1119,24 @@ static class PmaExport
             }
         }
 
+        double localNearLo = anchorY - 5.0;
+        double localNearHi = anchorY + 5.0;
+        double localFloorMin = anchorY - 25.0;
+        double localFloorMax = anchorY + 12.0;
+        double localAnyMin = anchorY - 30.0;
+        double localAnyMax = anchorY + 20.0;
         double floorBandMax = min.Y + Math.Max(8.0, size.Y * 0.25);
-        var floorSamples = new List<double>(CellCount);
-        var ceilingSamples = new List<double>(CellCount);
+
+        // Keep paired local (floor+ceiling), unpaired local, and global fallback samples strictly separated
+        // so rays outside a compact room inside a giant skybox never pollute effectiveFloorY with skybox bottom hits.
+        var pairedFloorSamples = new List<double>(CellCount);
+        var pairedCeilingSamples = new List<double>(CellCount);
+        var localFloorSamples = new List<double>(CellCount);
+        var localCeilingSamples = new List<double>(CellCount);
+        var elevatedPairedFloors = new List<double>(CellCount);
+        var elevatedPairedCeilings = new List<double>(CellCount);
+        var globalFloorSamples = new List<double>(CellCount);
+        var globalCeilingSamples = new List<double>(CellCount);
 
         for (int cell = 0; cell < CellCount; cell++)
         {
@@ -1075,62 +1144,220 @@ static class PmaExport
             if (hits is null || hits.Count == 0)
                 continue;
 
-            // Find lowest floor hit near bottom region (preferring upward-facing/two-sided hits),
-            // then take the highest hit within a thin floor slab (+3 units) to clear undersides (e.g. -1.4 -> 0.02).
-            double lowestUpwardFloor = double.PositiveInfinity;
-            double lowestAnyFloor = double.PositiveInfinity;
+            double bestNearFloor = double.NaN;
+            double bestNearDist = double.PositiveInfinity;
+            double bestLocalUpFloor = double.NaN;
+            double bestLocalUpDist = double.PositiveInfinity;
+            double lowestLocalAnyFloor = double.PositiveInfinity;
+            double lowestGlobalUpFloor = double.PositiveInfinity;
+            double lowestGlobalAnyFloor = double.PositiveInfinity;
+
             for (int i = 0; i < hits.Count; i++)
             {
                 var h = hits[i];
-                if (h.Y > floorBandMax) continue;
-                if (h.Y < lowestAnyFloor) lowestAnyFloor = h.Y;
-                if ((h.Ny > 0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25)) && h.Y < lowestUpwardFloor)
-                    lowestUpwardFloor = h.Y;
+                bool isUpward = h.Ny > 0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25);
+
+                if (h.Y >= localAnyMin && h.Y <= localAnyMax && h.Y < lowestLocalAnyFloor)
+                    lowestLocalAnyFloor = h.Y;
+
+                if (isUpward && h.Y >= localFloorMin && h.Y <= localFloorMax)
+                {
+                    double dist = Math.Abs(h.Y - anchorY);
+                    if (h.Y >= localNearLo && h.Y <= localNearHi && dist < bestNearDist)
+                    {
+                        bestNearDist = dist;
+                        bestNearFloor = h.Y;
+                    }
+                    if (dist < bestLocalUpDist)
+                    {
+                        bestLocalUpDist = dist;
+                        bestLocalUpFloor = h.Y;
+                    }
+                }
+
+                if (!isLargeStage && h.Y <= floorBandMax)
+                {
+                    if (h.Y < lowestGlobalAnyFloor) lowestGlobalAnyFloor = h.Y;
+                    if (isUpward && h.Y < lowestGlobalUpFloor) lowestGlobalUpFloor = h.Y;
+                }
             }
 
-            double baseFloor = double.IsFinite(lowestUpwardFloor) ? lowestUpwardFloor : lowestAnyFloor;
-            double rayFloorY = min.Y;
-            if (double.IsFinite(baseFloor))
+            // Local floor hit (strictly within local band around anchorY; never falls back to outer skybox bottom).
+            double localBaseFloor = double.NaN;
+            double localSlabCap = localFloorMax;
+            if (double.IsFinite(bestNearFloor))
             {
-                double slabTop = Math.Min(floorBandMax, baseFloor + 3.0);
-                double topOfFloor = baseFloor;
+                localBaseFloor = bestNearFloor;
+            }
+            else if (double.IsFinite(bestLocalUpFloor))
+            {
+                localBaseFloor = bestLocalUpFloor;
+            }
+            else if (double.IsFinite(lowestLocalAnyFloor))
+            {
+                localBaseFloor = lowestLocalAnyFloor;
+                localSlabCap = localAnyMax;
+            }
+
+            double localRayFloorY = double.NaN;
+            if (double.IsFinite(localBaseFloor))
+            {
+                double slabTop = Math.Min(localSlabCap, localBaseFloor + 3.0);
+                double topOfFloor = localBaseFloor;
                 for (int i = 0; i < hits.Count; i++)
                 {
                     var h = hits[i];
-                    if (h.Y >= baseFloor && h.Y <= slabTop && h.Y > topOfFloor)
+                    if (h.Y >= localBaseFloor && h.Y <= slabTop && h.Y > topOfFloor)
                         topOfFloor = h.Y;
                 }
-                rayFloorY = topOfFloor;
-                floorSamples.Add(rayFloorY);
+                localRayFloorY = topOfFloor;
+                localFloorSamples.Add(localRayFloorY);
+            }
+
+            // Global floor fallback candidate (compact stages only; never pull outer skybox bottom on large stages).
+            double globalRayFloorY = double.NaN;
+            if (!isLargeStage)
+            {
+                double globalBaseFloor = double.IsFinite(lowestGlobalUpFloor) ? lowestGlobalUpFloor : lowestGlobalAnyFloor;
+                if (double.IsFinite(globalBaseFloor))
+                {
+                    double slabTop = Math.Min(floorBandMax, globalBaseFloor + 3.0);
+                    double topOfFloor = globalBaseFloor;
+                    for (int i = 0; i < hits.Count; i++)
+                    {
+                        var h = hits[i];
+                        if (h.Y >= globalBaseFloor && h.Y <= slabTop && h.Y > topOfFloor)
+                            topOfFloor = h.Y;
+                    }
+                    globalRayFloorY = topOfFloor;
+                    globalFloorSamples.Add(globalRayFloorY);
+                }
             }
 
             // Cast upward strictly above head height (floorY + 12) to find the LOWEST inner ceiling hit,
-            // ignoring outer roof shells / spires / domes above the inner ceiling.
-            double minCeilingY = rayFloorY + 12.0;
-            double lowestDownwardCeiling = double.PositiveInfinity;
-            double lowestAnyCeiling = double.PositiveInfinity;
+            // preferring hits strictly below floorY + 250 so outer skybox domes are ignored.
+            double refFloorY = double.IsFinite(localRayFloorY)
+                ? localRayFloorY
+                : (isLargeStage ? anchorY : (double.IsFinite(globalRayFloorY) ? globalRayFloorY : min.Y));
+            double minCeilingY = refFloorY + 12.0;
+            double maxLocalCeilingY = refFloorY + 250.0;
+            double lowestLocalDownCeiling = double.PositiveInfinity;
+            double lowestLocalAnyCeiling = double.PositiveInfinity;
+            double lowestGlobalDownCeiling = double.PositiveInfinity;
+            double lowestGlobalAnyCeiling = double.PositiveInfinity;
+
             for (int i = 0; i < hits.Count; i++)
             {
                 var h = hits[i];
                 if (h.Y < minCeilingY) continue;
-                if (h.Y < lowestAnyCeiling) lowestAnyCeiling = h.Y;
-                if ((h.Ny < -0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25)) && h.Y < lowestDownwardCeiling)
-                    lowestDownwardCeiling = h.Y;
+                bool isDownward = h.Ny < -0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25);
+
+                if (h.Y < maxLocalCeilingY)
+                {
+                    if (h.Y < lowestLocalAnyCeiling) lowestLocalAnyCeiling = h.Y;
+                    if (isDownward && h.Y < lowestLocalDownCeiling) lowestLocalDownCeiling = h.Y;
+                }
+                if (!isLargeStage)
+                {
+                    if (h.Y < lowestGlobalAnyCeiling) lowestGlobalAnyCeiling = h.Y;
+                    if (isDownward && h.Y < lowestGlobalDownCeiling) lowestGlobalDownCeiling = h.Y;
+                }
             }
 
-            double ceilingHit = double.IsFinite(lowestDownwardCeiling) ? lowestDownwardCeiling : lowestAnyCeiling;
-            if (double.IsFinite(ceilingHit))
-                ceilingSamples.Add(ceilingHit);
+            double localCeilingHit = double.IsFinite(lowestLocalDownCeiling) ? lowestLocalDownCeiling
+                : double.IsFinite(lowestLocalAnyCeiling) ? lowestLocalAnyCeiling
+                : double.NaN;
+            if (double.IsFinite(localCeilingHit))
+            {
+                localCeilingSamples.Add(localCeilingHit);
+                if (double.IsFinite(localRayFloorY))
+                {
+                    pairedFloorSamples.Add(localRayFloorY);
+                    pairedCeilingSamples.Add(localCeilingHit);
+                }
+            }
+
+            if (!isLargeStage)
+            {
+                double globalCeilingHit = double.IsFinite(lowestGlobalDownCeiling) ? lowestGlobalDownCeiling
+                    : double.IsFinite(lowestGlobalAnyCeiling) ? lowestGlobalAnyCeiling
+                    : double.NaN;
+                if (double.IsFinite(globalCeilingHit))
+                    globalCeilingSamples.Add(globalCeilingHit);
+            }
+            else if (!double.IsFinite(localRayFloorY))
+            {
+                // Elevated local room fallback (e.g. room at Y in [25, 50] with no character at anchorY = 0):
+                // find lowest upward/two-sided floor in [anchorY - 50, anchorY + 120] paired with a valid inner ceiling.
+                double elevMinY = anchorY - 50.0;
+                double elevMaxY = anchorY + 120.0;
+                double elevBase = double.PositiveInfinity;
+                for (int i = 0; i < hits.Count; i++)
+                {
+                    var h = hits[i];
+                    if (h.Y < elevMinY || h.Y > elevMaxY) continue;
+                    if ((h.Ny > 0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25)) && h.Y < elevBase)
+                        elevBase = h.Y;
+                }
+                if (double.IsFinite(elevBase))
+                {
+                    double elevSlabTop = Math.Min(elevMaxY, elevBase + 3.0);
+                    double elevFloor = elevBase;
+                    for (int i = 0; i < hits.Count; i++)
+                    {
+                        var h = hits[i];
+                        if (h.Y >= elevBase && h.Y <= elevSlabTop && h.Y > elevFloor)
+                            elevFloor = h.Y;
+                    }
+                    double elevCeilMin = elevFloor + 12.0;
+                    double elevCeilMax = elevFloor + 250.0;
+                    double elevCeil = double.PositiveInfinity;
+                    for (int i = 0; i < hits.Count; i++)
+                    {
+                        var h = hits[i];
+                        if (h.Y < elevCeilMin || h.Y >= elevCeilMax) continue;
+                        if ((h.Ny < -0.25 || (h.TwoSided && Math.Abs(h.Ny) > 0.25)) && h.Y < elevCeil)
+                            elevCeil = h.Y;
+                    }
+                    if (double.IsFinite(elevCeil))
+                    {
+                        elevatedPairedFloors.Add(elevFloor);
+                        elevatedPairedCeilings.Add(elevCeil);
+                    }
+                }
+            }
         }
 
-        float effectiveFloorY = floorSamples.Count > 0 ? ComputeMedian(floorSamples) : min.Y;
-        float effectiveCeilingY = ceilingSamples.Count > 0 ? ComputeMedian(ceilingSamples) : max.Y;
+        bool useElevatedPair = isLargeStage
+            && pairedFloorSamples.Count == 0
+            && localFloorSamples.Count == 0
+            && elevatedPairedFloors.Count > 0;
+
+        float effectiveFloorY = pairedFloorSamples.Count > 0 ? ComputeMedian(pairedFloorSamples)
+            : localFloorSamples.Count > 0 ? ComputeMedian(localFloorSamples)
+            : useElevatedPair ? ComputeMedian(elevatedPairedFloors)
+            : (!isLargeStage && globalFloorSamples.Count > 0) ? ComputeMedian(globalFloorSamples)
+            : (isLargeStage ? (float)Math.Clamp(anchorY, min.Y, max.Y) : min.Y);
+
+        float effectiveCeilingY = pairedCeilingSamples.Count > 0 ? ComputeMedian(pairedCeilingSamples)
+            : useElevatedPair ? ComputeMedian(elevatedPairedCeilings)
+            : localCeilingSamples.Count > 0 ? ComputeMedian(localCeilingSamples)
+            : (!isLargeStage && globalCeilingSamples.Count > 0) ? ComputeMedian(globalCeilingSamples)
+            : (isLargeStage ? MathF.Min(max.Y, effectiveFloorY + 60f) : max.Y);
 
         if (!float.IsFinite(effectiveFloorY) || !float.IsFinite(effectiveCeilingY)
             || effectiveCeilingY <= effectiveFloorY + 1f)
         {
-            effectiveFloorY = min.Y;
-            effectiveCeilingY = max.Y;
+            if (isLargeStage && size.Y > 250f)
+            {
+                effectiveFloorY = (float)Math.Clamp(anchorY, min.Y, Math.Max(min.Y, max.Y - 1f));
+                effectiveCeilingY = MathF.Min(max.Y, effectiveFloorY + 60f);
+            }
+            else
+            {
+                effectiveFloorY = min.Y;
+                effectiveCeilingY = max.Y;
+            }
         }
         else
         {
@@ -1140,7 +1367,401 @@ static class PmaExport
             effectiveCeilingY = Math.Clamp(effectiveCeilingY, ceilMin, max.Y);
         }
 
-        return new IndoorInteriorAnalysis(effectiveFloorY, effectiveCeilingY, hasFocus, focusCenterX, focusCenterZ, focusLongSpan);
+        // Pass 2: Measure local inner room wall extents on -X, +X, -Z, +Z around (anchorX, anchorZ)
+        // so lighting placement, area size, and range match the playable interior rather than an outer skybox.
+        var (effMinX, effMaxX, effMinZ, effMaxZ) = MeasureLocalInnerRoomWalls(
+            indoorMeshes,
+            min,
+            max,
+            anchorX,
+            anchorZ,
+            effectiveFloorY,
+            effectiveCeilingY);
+
+        return new IndoorInteriorAnalysis(
+            effectiveFloorY,
+            effectiveCeilingY,
+            effMinX,
+            effMaxX,
+            effMinZ,
+            effMaxZ,
+            hasFocus,
+            focusCenterX,
+            focusCenterZ,
+            focusSpanX,
+            focusSpanZ);
+    }
+
+    private static (float MinX, float MaxX, float MinZ, float MaxZ) MeasureLocalInnerRoomWalls(
+        List<(PmxModel Pmx, Matrix4x4 World, bool HasWorld)> indoorMeshes,
+        Vector3 min,
+        Vector3 max,
+        double anchorX,
+        double anchorZ,
+        float effectiveFloorY,
+        float effectiveCeilingY)
+    {
+        Vector3 size = max - min;
+        bool largeX = size.X > 200f;
+        bool largeZ = size.Z > 200f;
+
+        float defaultMinX = largeX ? (float)Math.Max(min.X, anchorX - 60.0) : min.X;
+        float defaultMaxX = largeX ? (float)Math.Min(max.X, anchorX + 60.0) : max.X;
+        float defaultMinZ = largeZ ? (float)Math.Max(min.Z, anchorZ - 60.0) : min.Z;
+        float defaultMaxZ = largeZ ? (float)Math.Min(max.Z, anchorZ + 60.0) : max.Z;
+
+        double roomH = (double)effectiveCeilingY - effectiveFloorY;
+        if (indoorMeshes.Count == 0 || !double.IsFinite(roomH) || roomH < 1.0)
+            return (defaultMinX, defaultMaxX, defaultMinZ, defaultMaxZ);
+
+        double wallBandLo = effectiveFloorY + Math.Min(4.0, 0.20 * roomH);
+        double wallBandHi = effectiveCeilingY - Math.Min(2.0, 0.15 * roomH);
+        if (wallBandHi <= wallBandLo + 0.1)
+        {
+            wallBandLo = effectiveFloorY + 0.20 * roomH;
+            wallBandHi = effectiveCeilingY - 0.15 * roomH;
+        }
+
+        const int HeightCount = 5;
+        const int OffsetCount = 5;
+        const int RayCount = HeightCount * OffsetCount;
+        const double MinWallDist = 2.0;
+        const double MaxWallDist = 260.0;
+
+        ReadOnlySpan<double> heightFracs = [0.20, 0.40, 0.60, 0.75, 0.88];
+        ReadOnlySpan<double> offsetFracs = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        Span<double> rayYs = stackalloc double[HeightCount];
+        for (int i = 0; i < HeightCount; i++)
+            rayYs[i] = wallBandLo + (wallBandHi - wallBandLo) * heightFracs[i];
+
+        double latMaxZ = Math.Clamp(Math.Min(size.Z * 0.25, 12.0), 0.5, 12.0);
+        double latMaxX = Math.Clamp(Math.Min(size.X * 0.25, 12.0), 0.5, 12.0);
+        double zLoClamp = min.Z + Math.Min(0.5, size.Z * 0.1);
+        double zHiClamp = max.Z - Math.Min(0.5, size.Z * 0.1);
+        double xLoClamp = min.X + Math.Min(0.5, size.X * 0.1);
+        double xHiClamp = max.X - Math.Min(0.5, size.X * 0.1);
+
+        Span<double> rayZsForX = stackalloc double[OffsetCount];
+        Span<double> rayXsForZ = stackalloc double[OffsetCount];
+        for (int i = 0; i < OffsetCount; i++)
+        {
+            rayZsForX[i] = zLoClamp < zHiClamp ? Math.Clamp(anchorZ + offsetFracs[i] * latMaxZ, zLoClamp, zHiClamp) : anchorZ;
+            rayXsForZ[i] = xLoClamp < xHiClamp ? Math.Clamp(anchorX + offsetFracs[i] * latMaxX, xLoClamp, xHiClamp) : anchorX;
+        }
+
+        double minRy = rayYs[0], maxRy = rayYs[HeightCount - 1];
+        double minRz = rayZsForX[0], maxRz = rayZsForX[OffsetCount - 1];
+        double minRx = rayXsForZ[0], maxRx = rayXsForZ[OffsetCount - 1];
+
+        double ceilYLo = effectiveCeilingY - 6.0;
+        double ceilYHi = effectiveCeilingY + 6.0;
+        double ceilMinFloorY = effectiveFloorY + Math.Min(8.0, 0.5 * roomH);
+        const double CeilCentroidRadius = 180.0;
+        const double CeilVertexRadius = 200.0;
+        var localCeilingTris = new List<(double MinX, double MaxX, double MinZ, double MaxZ)>();
+
+        Span<double> nearNegX = stackalloc double[RayCount];
+        Span<double> nearPosX = stackalloc double[RayCount];
+        Span<double> nearNegZ = stackalloc double[RayCount];
+        Span<double> nearPosZ = stackalloc double[RayCount];
+        Span<double> nearNegXAny = stackalloc double[RayCount];
+        Span<double> nearPosXAny = stackalloc double[RayCount];
+        Span<double> nearNegZAny = stackalloc double[RayCount];
+        Span<double> nearPosZAny = stackalloc double[RayCount];
+        nearNegX.Fill(double.PositiveInfinity);
+        nearPosX.Fill(double.PositiveInfinity);
+        nearNegZ.Fill(double.PositiveInfinity);
+        nearPosZ.Fill(double.PositiveInfinity);
+        nearNegXAny.Fill(double.PositiveInfinity);
+        nearPosXAny.Fill(double.PositiveInfinity);
+        nearNegZAny.Fill(double.PositiveInfinity);
+        nearPosZAny.Fill(double.PositiveInfinity);
+
+        for (int m = 0; m < indoorMeshes.Count; m++)
+        {
+            var (pmx, world, hasWorld) = indoorMeshes[m];
+            var vertices = pmx.Vertices;
+            int vertexCount = vertices.Count;
+            var faces = pmx.Faces;
+
+            int matIdx = 0;
+            int matFaceEnd = 0;
+            bool matTwoSided = false;
+
+            for (int f = 0; f < faces.Count; f++)
+            {
+                while (f >= matFaceEnd && matIdx < pmx.Materials.Count)
+                {
+                    var mat = pmx.Materials[matIdx++];
+                    matFaceEnd += Math.Max(0, mat.FaceVertexCount / 3);
+                    matTwoSided = (mat.DrawMode & PmxDrawModeFlags.BothFaces) != 0;
+                }
+                bool twoSided = f < matFaceEnd && matTwoSided;
+
+                var face = faces[f];
+                if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
+                    continue;
+                Vector3 a = vertices[face.A].Position;
+                Vector3 b = vertices[face.B].Position;
+                Vector3 c = vertices[face.C].Position;
+                if (!float.IsFinite(a.X) || !float.IsFinite(a.Y) || !float.IsFinite(a.Z)
+                    || !float.IsFinite(b.X) || !float.IsFinite(b.Y) || !float.IsFinite(b.Z)
+                    || !float.IsFinite(c.X) || !float.IsFinite(c.Y) || !float.IsFinite(c.Z))
+                {
+                    continue;
+                }
+
+                if (hasWorld)
+                {
+                    a = Vector3.Transform(a, world);
+                    b = Vector3.Transform(b, world);
+                    c = Vector3.Transform(c, world);
+                    if (!float.IsFinite(a.X) || !float.IsFinite(a.Y) || !float.IsFinite(a.Z)
+                        || !float.IsFinite(b.X) || !float.IsFinite(b.Y) || !float.IsFinite(b.Z)
+                        || !float.IsFinite(c.X) || !float.IsFinite(c.Y) || !float.IsFinite(c.Z))
+                    {
+                        continue;
+                    }
+                }
+
+                double triMinY = Math.Min(a.Y, Math.Min(b.Y, c.Y));
+                double triMaxY = Math.Max(a.Y, Math.Max(b.Y, c.Y));
+                bool inWallBand = triMaxY >= minRy - 1e-5 && triMinY <= maxRy + 1e-5;
+                bool inCeilBand = triMaxY >= ceilYLo && triMinY <= ceilYHi && triMinY >= ceilMinFloorY;
+                if (!inWallBand && !inCeilBand)
+                    continue;
+
+                double e1x = (double)b.X - a.X, e1y = (double)b.Y - a.Y, e1z = (double)b.Z - a.Z;
+                double e2x = (double)c.X - a.X, e2y = (double)c.Y - a.Y, e2z = (double)c.Z - a.Z;
+                double nxRaw = e1y * e2z - e1z * e2y;
+                double nyRaw = e1z * e2x - e1x * e2z;
+                double nzRaw = e1x * e2y - e1y * e2x;
+                double lenSq = nxRaw * nxRaw + nyRaw * nyRaw + nzRaw * nzRaw;
+                if (!double.IsFinite(lenSq) || lenSq <= 1e-12)
+                    continue;
+
+                double invLen = 1.0 / Math.Sqrt(lenSq);
+                double ny = nyRaw * invLen;
+
+                // Record local inner-ceiling face footprints to bound open panoramic window sides cleanly.
+                if (inCeilBand && (ny < -0.25 || (twoSided && Math.Abs(ny) > 0.25)))
+                {
+                    double cy = ((double)a.Y + b.Y + c.Y) / 3.0;
+                    if (cy >= ceilYLo && cy <= ceilYHi)
+                    {
+                        double cx = ((double)a.X + b.X + c.X) / 3.0;
+                        double cz = ((double)a.Z + b.Z + c.Z) / 3.0;
+                        if (Math.Abs(cx - anchorX) <= CeilCentroidRadius && Math.Abs(cz - anchorZ) <= CeilCentroidRadius)
+                        {
+                            double triMinX = Math.Min(a.X, Math.Min(b.X, c.X));
+                            double triMaxX = Math.Max(a.X, Math.Max(b.X, c.X));
+                            double triMinZ = Math.Min(a.Z, Math.Min(b.Z, c.Z));
+                            double triMaxZ = Math.Max(a.Z, Math.Max(b.Z, c.Z));
+                            if (Math.Max(Math.Abs(triMinX - anchorX), Math.Abs(triMaxX - anchorX)) <= CeilVertexRadius
+                                && Math.Max(Math.Abs(triMinZ - anchorZ), Math.Abs(triMaxZ - anchorZ)) <= CeilVertexRadius)
+                            {
+                                localCeilingTris.Add((triMinX, triMaxX, triMinZ, triMaxZ));
+                            }
+                        }
+                    }
+                }
+
+                if (!inWallBand || Math.Abs(ny) >= 0.35)
+                    continue;
+
+                double nx = nxRaw * invLen;
+                double nz = nzRaw * invLen;
+
+                // Horizontal X-rays (intersect YZ triangle; Cramer det = e1y*e2z - e2y*e1z = nxRaw)
+                if (Math.Abs(nx) > 0.35 && Math.Abs(nxRaw) > 1e-12)
+                {
+                    double triMinZ = Math.Min(a.Z, Math.Min(b.Z, c.Z));
+                    double triMaxZ = Math.Max(a.Z, Math.Max(b.Z, c.Z));
+                    if (triMaxZ >= minRz - 1e-5 && triMinZ <= maxRz + 1e-5)
+                    {
+                        double invDet = 1.0 / nxRaw;
+                        for (int yi = 0; yi < HeightCount; yi++)
+                        {
+                            double hy = rayYs[yi];
+                            if (hy < triMinY - 1e-5 || hy > triMaxY + 1e-5) continue;
+                            double dy = hy - a.Y;
+                            int rowBase = yi * OffsetCount;
+                            for (int oi = 0; oi < OffsetCount; oi++)
+                            {
+                                double rz = rayZsForX[oi];
+                                if (rz < triMinZ - 1e-5 || rz > triMaxZ + 1e-5) continue;
+                                double dz = rz - a.Z;
+                                double u = (dy * e2z - e2y * dz) * invDet;
+                                if (u < -1e-5 || u > 1.0 + 1e-5) continue;
+                                double v = (e1y * dz - dy * e1z) * invDet;
+                                if (v < -1e-5 || u + v > 1.0 + 1e-5) continue;
+
+                                double hitX = a.X + u * e1x + v * e2x;
+                                if (!double.IsFinite(hitX)) continue;
+                                double d = hitX - anchorX;
+                                int ri = rowBase + oi;
+                                if (d <= -MinWallDist && d >= -MaxWallDist)
+                                {
+                                    double ad = -d;
+                                    if (ad < nearNegXAny[ri]) nearNegXAny[ri] = ad;
+                                    if ((twoSided || nx > 0.35) && ad < nearNegX[ri]) nearNegX[ri] = ad;
+                                }
+                                else if (d >= MinWallDist && d <= MaxWallDist)
+                                {
+                                    if (d < nearPosXAny[ri]) nearPosXAny[ri] = d;
+                                    if ((twoSided || nx < -0.35) && d < nearPosX[ri]) nearPosX[ri] = d;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Horizontal Z-rays (intersect XY triangle; Cramer det = e1x*e2y - e2x*e1y = nzRaw)
+                if (Math.Abs(nz) > 0.35 && Math.Abs(nzRaw) > 1e-12)
+                {
+                    double triMinX = Math.Min(a.X, Math.Min(b.X, c.X));
+                    double triMaxX = Math.Max(a.X, Math.Max(b.X, c.X));
+                    if (triMaxX >= minRx - 1e-5 && triMinX <= maxRx + 1e-5)
+                    {
+                        double invDet = 1.0 / nzRaw;
+                        for (int yi = 0; yi < HeightCount; yi++)
+                        {
+                            double hy = rayYs[yi];
+                            if (hy < triMinY - 1e-5 || hy > triMaxY + 1e-5) continue;
+                            double dy = hy - a.Y;
+                            int rowBase = yi * OffsetCount;
+                            for (int oi = 0; oi < OffsetCount; oi++)
+                            {
+                                double rx = rayXsForZ[oi];
+                                if (rx < triMinX - 1e-5 || rx > triMaxX + 1e-5) continue;
+                                double dx = rx - a.X;
+                                double u = (dx * e2y - e2x * dy) * invDet;
+                                if (u < -1e-5 || u > 1.0 + 1e-5) continue;
+                                double v = (e1x * dy - dx * e1y) * invDet;
+                                if (v < -1e-5 || u + v > 1.0 + 1e-5) continue;
+
+                                double hitZ = a.Z + u * e1z + v * e2z;
+                                if (!double.IsFinite(hitZ)) continue;
+                                double d = hitZ - anchorZ;
+                                int ri = rowBase + oi;
+                                if (d <= -MinWallDist && d >= -MaxWallDist)
+                                {
+                                    double ad = -d;
+                                    if (ad < nearNegZAny[ri]) nearNegZAny[ri] = ad;
+                                    if ((twoSided || nz > 0.35) && ad < nearNegZ[ri]) nearNegZ[ri] = ad;
+                                }
+                                else if (d >= MinWallDist && d <= MaxWallDist)
+                                {
+                                    if (d < nearPosZAny[ri]) nearPosZAny[ri] = d;
+                                    if ((twoSided || nz < -0.35) && d < nearPosZ[ri]) nearPosZ[ri] = d;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        static double? DetectWallPlane(
+            ReadOnlySpan<double> preferred,
+            ReadOnlySpan<double> fallback,
+            double anchor,
+            double sign,
+            float boundMin,
+            float boundMax)
+        {
+            var samples = new List<double>(preferred.Length);
+            for (int i = 0; i < preferred.Length; i++)
+            {
+                if (double.IsFinite(preferred[i]))
+                    samples.Add(preferred[i]);
+            }
+            if (samples.Count < 3)
+            {
+                samples.Clear();
+                for (int i = 0; i < fallback.Length; i++)
+                {
+                    if (double.IsFinite(fallback[i]))
+                        samples.Add(fallback[i]);
+                }
+            }
+            if (samples.Count < 3)
+                return null;
+
+            double dist = ComputeMedian(samples);
+            double worldPlane = anchor + sign * dist;
+            return double.IsFinite(worldPlane) ? Math.Clamp(worldPlane, boundMin, boundMax) : null;
+        }
+
+        double? hitMinX = DetectWallPlane(nearNegX, nearNegXAny, anchorX, -1.0, min.X, max.X);
+        double? hitMaxX = DetectWallPlane(nearPosX, nearPosXAny, anchorX, +1.0, min.X, max.X);
+        double? hitMinZ = DetectWallPlane(nearNegZ, nearNegZAny, anchorZ, -1.0, min.Z, max.Z);
+        double? hitMaxZ = DetectWallPlane(nearPosZ, nearPosZAny, anchorZ, +1.0, min.Z, max.Z);
+
+        // Compute the inner-ceiling horizontal footprint strictly within any detected closed walls.
+        double ceilMinX = double.PositiveInfinity, ceilMaxX = double.NegativeInfinity;
+        double ceilMinZ = double.PositiveInfinity, ceilMaxZ = double.NegativeInfinity;
+        for (int i = 0; i < localCeilingTris.Count; i++)
+        {
+            var ct = localCeilingTris[i];
+            if (hitMinX is double wm && ct.MaxX <= wm + 0.5) continue;
+            if (hitMaxX is double wp && ct.MinX >= wp - 0.5) continue;
+            if (hitMinZ is double zm && ct.MaxZ <= zm + 0.5) continue;
+            if (hitMaxZ is double zp && ct.MinZ >= zp - 0.5) continue;
+            if (ct.MinX < ceilMinX) ceilMinX = ct.MinX;
+            if (ct.MaxX > ceilMaxX) ceilMaxX = ct.MaxX;
+            if (ct.MinZ < ceilMinZ) ceilMinZ = ct.MinZ;
+            if (ct.MaxZ > ceilMaxZ) ceilMaxZ = ct.MaxZ;
+        }
+
+        static float ResolveWallOrOpenSide(
+            double? detectedWall,
+            double? oppositeWall,
+            double ceilEdge,
+            double anchor,
+            double sign,
+            bool largeAxis,
+            float defaultPlane,
+            float boundMin,
+            float boundMax)
+        {
+            if (detectedWall is double w)
+                return (float)w;
+
+            // Open wall / panoramic window: bound to actual local inner-ceiling overhang first so lights
+            // never spill outside the room into mid-air; otherwise cap by opposite wall distance (<= 60u).
+            bool hasCeilEdge = double.IsFinite(ceilEdge) && (sign > 0.0 ? ceilEdge > anchor : ceilEdge < anchor);
+            if (hasCeilEdge)
+                return (float)Math.Clamp(ceilEdge, boundMin, boundMax);
+
+            if (oppositeWall is double opp && largeAxis)
+            {
+                double oppDist = Math.Abs(anchor - opp);
+                double capped = anchor + sign * Math.Min(oppDist, 60.0);
+                if (double.IsFinite(capped))
+                    return (float)Math.Clamp(capped, boundMin, boundMax);
+            }
+
+            return defaultPlane;
+        }
+
+        float effMinX = ResolveWallOrOpenSide(hitMinX, hitMaxX, ceilMinX, anchorX, -1.0, largeX, defaultMinX, min.X, max.X);
+        float effMaxX = ResolveWallOrOpenSide(hitMaxX, hitMinX, ceilMaxX, anchorX, +1.0, largeX, defaultMaxX, min.X, max.X);
+        float effMinZ = ResolveWallOrOpenSide(hitMinZ, hitMaxZ, ceilMinZ, anchorZ, -1.0, largeZ, defaultMinZ, min.Z, max.Z);
+        float effMaxZ = ResolveWallOrOpenSide(hitMaxZ, hitMinZ, ceilMaxZ, anchorZ, +1.0, largeZ, defaultMaxZ, min.Z, max.Z);
+
+        if (!float.IsFinite(effMinX) || !float.IsFinite(effMaxX) || effMaxX - effMinX < 4f)
+        {
+            effMinX = defaultMinX;
+            effMaxX = defaultMaxX;
+        }
+        if (!float.IsFinite(effMinZ) || !float.IsFinite(effMaxZ) || effMaxZ - effMinZ < 4f)
+        {
+            effMinZ = defaultMinZ;
+            effMaxZ = defaultMaxZ;
+        }
+
+        return (effMinX, effMaxX, effMinZ, effMaxZ);
     }
 
     private static float ComputeMedian(List<double> values)

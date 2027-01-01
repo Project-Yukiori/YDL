@@ -2319,29 +2319,39 @@ def suite_7_gap07():
     assert prev_7b["audit"]["peakError"] <= 1.5, prev_7b["audit"]
     cli("solve-apply", book_7b, req_7b, prev_7b["token"], d / "s7b_solved.ydlp")
 
-    # Negative 7B-1: targetWorld in contact mode rejected
+    # Negative 7B-1: targetWorld in protect probe rejected
     cli(
         "solve-preview",
         book_7b,
         save_json(
-            d / "neg7b_contact.json",
+            d / "neg7b_protect.json",
             dict(
                 revision=rev_7b,
                 actor=0,
                 start=0,
                 end=5,
-                mode="contact",
+                mode="gaze",
                 goal=dict(
                     source="m0/b1",
                     point=[0.0, 0.0, 0.0],
                     axis=[0.0, 0.0, 1.0],
                     targetPoint=[0.0, 0.0, 0.0],
-                    tolerance=1.0,
+                    tolerance=2.0,
                     targetWorld=[4.0, 15.0, 10.0],
                 ),
+                protect=[
+                    dict(
+                        source="m0/b1",
+                        point=[0.0, 0.0, 0.0],
+                        axis=[0.0, 0.0, 1.0],
+                        targetPoint=[0.0, 0.0, 0.0],
+                        tolerance=1.0,
+                        targetWorld=[4.0, 15.0, 10.0],
+                    )
+                ],
                 joints=[dict(track="m0/b1", pmxIndex=1, axis="Y", min=-80.0, max=80.0)],
                 iterations=20,
-                maxError=0.5,
+                maxError=1.5,
                 maxStep=45.0,
                 maxAcceleration=90.0,
             ),

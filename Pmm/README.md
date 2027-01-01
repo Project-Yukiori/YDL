@@ -1,6 +1,6 @@
 # 用已有 PMM 调整一段表演
 
-[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖全部 33 条 `Ydl.Pmm` 命令，包括新建工程（`init-pmm`）、导入导出、PMA 分类与导出、Modern V2 帧、视频与表情图谱渲染（`render-frames` / `render-video` / `render-morph-sheet`）、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查。
+[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖全部 35 条 `Ydl.Pmm` 命令，包括新建工程（`init-pmm`）、导入导出、原子事务流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、Modern V2 帧、视频与表情图谱渲染（`render-frames` / `render-video` / `render-morph-sheet`）、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查。
 
 [扩展骨骼与镜头通道](CHANNELS.md) 说明骨骼位移 `y`/`z`、曲线 `curveY`/`curveZ`/`curveRotation` 以及镜头旋转 `rotX`/`rotY`/`rotZ`、`fov`、`perspective`、`easeRotation`、`easeFov` 的原生字节编辑规则。
 
@@ -14,17 +14,21 @@
 
 [局部四元数精修](LOCAL_ROTATION.md) 可用普通补丁替换自由骨骼（含正交 `LocalAxis` 骨）内部键的完整局部旋转。
 
-[原生稀疏键编辑](KEYS.md) 支持骨骼、表情、`camera` 与 `mN/state` 状态轨（`outsideParents` 支持 `"-1"`/`"model"` 整模槽）的 `insert`/`delete`/`resample`/`append`/`upsert`（含多帧批量、激活态外部亲精确校验与仅含首帧轨道）、镜头单次与批量原子 `cut`（自动同步 `scope.cuts`，支持 `declareCut: false` 退出）、多角色 `scope.json`（`actors`）以及普通 `preview`/`apply` 的 `allowBoundary: true` 边界键 opt-in。
+[原生稀疏键编辑](KEYS.md) 支持骨骼、表情、`camera` 与 `mN/state` 状态轨（`outsideParents` 支持 `"-1"`/`"model"` 整模槽）的 `insert`/`delete`/`resample`/`append`/`upsert`（含多帧批量、激活态外部亲精确校验与仅含首帧轨道）、**声明式表情包络**（`action: "envelope"`，支持 4 点/5 点/平台保持与 `envelopes: [...]` 批量非重叠包络及防慢渗前保零锚点）、镜头单次与批量原子 `cut`（自动同步 `scope.cuts`，支持 `declareCut: false` 退出）、多角色 `scope.json`（`actors`）以及普通 `preview`/`apply` 的 `allowBoundary: true` 边界键 opt-in。
+
+**原子事务流水线（`pipeline-preview` / `pipeline-apply`）** 支持在单次原子事务中顺序编排多个写步骤（`steps: [{ kind: "splice"|"solve"|"retime", request }]`，自动串联修订与模型摘要）并附带只读诊断（`diagnostics: [{ kind: "observe"|"camera"|"blend", request }]`）：`pipeline-preview` 零写盘返回 `baseRevision`、`nextRevision`、域隔离 `approvalToken`、`stepCount`、`diagnosticCount` 与各步/诊断结果；任意步骤失败立即整体回滚并定位 `pipeline step N`；`pipeline-apply <project.ydlp> <pipeline.json> <approvalToken> <output.ydlp>` 将整批提交为单条 `PipelineStep` 历史记录，支持一次 `undo` 完整回退到基线版本，且全面支持 `--pmx` / `--pmx-map` 与 `--report-v1`。
+
+[微调接触与视线](SOLVE.md) 支持 `contact + targetWorld`、同角色自接触（自动排除求解链蒙皮三角面）、`LocalAxis` 骨零权重骨表情（单轴与同骨多轴）、可选 `allowSubordinateIk: true`（从属跟随 IK，默认以纯轨道 ID `ik coupled: m<actor>/b<slot>` 拒绝）以及 `snapToSurface: true`（自动吸附目标表面并返回顶层 `snappedTargetPoint`）。
 
 [本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，17 个工具、三级权限、域隔离令牌、受限渲染目录与严格去路径防泄露）。
 
-[Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类，含 `animated-prop-bones` 可动道具信号与导出预检）、支持真实托管 `BepuMmd` 运行时校验与 `--indoor-lights` 室内面光源合成的 `export-pma`（含 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--indoor-lights`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
+[Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类，含天空球安全局部室内围合判定、忽略常量重复键与超薄小薄板道具识别、以及 `animated-prop-bones` 可动道具信号与导出预检）、支持真实托管 `BepuMmd` 运行时校验与局部房间有效 `--indoor-lights` 室内面光源合成的 `export-pma`（含 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--indoor-lights`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
 
 [场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002、MMD 9.32 默认外部亲槽与可选 `outsideParentSubjects`、初帧姿态与骨骼/表情/状态/镜头关键帧预设及可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）、`render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表）和 `render-morph-sheet`（单会话强制无物理正面肖像表情图谱自动分页 `sheet-01.png`… 与 `morph-sheet.json`），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格、骨骼映射与 GI Toon 调色板保护及室内垂直射线自动补光。
 
 [表情安全分析与目录图谱](MORPH_SAFETY.md) 说明纯几何、模型无关的面部表情聚类与风险审计（零表情名黑名单：`Group` / PMX 2.1 `Flip` 静态并集编目 + `SelectFlipSlot` 精确时间线求值、`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`、去均值连通岛混合虹膜 `PUPIL_SCALE_RISK` / 巩膜纵向扩张 `EYE_WIDEN_RISK`（`[WIDEN]` / `EYE_WIDEN_CAUTION`） / `EYE_OVERLAY_OR_SWAP` / `SPARSE_HEAD_OVERLAY`、洁净短交叉淡变 `crossfadeTransitions` 自动降级、`observe.morphSafety`、`blend` 增量摘要与 `render-morph-sheet` 的 `morph-sheet.json` 图谱工作流）。
 
-Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、PMA 分类与导出、帧/视频/表情图谱渲染（`render-frames` / `render-video` / `render-morph-sheet`）、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 50 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
+Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、原子流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、帧/视频/表情图谱渲染（`render-frames` / `render-video` / `render-morph-sheet`）、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 52 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
 [从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 支持本地与 `--pmx`/`--pmx-map` 外部 PMX 工程，可预览并采用选定内部键的局部值。
 

@@ -14,7 +14,8 @@ static class LocalRotation
         return Quaternion.Normalize(q);
     }
 
-    public static Quaternion Target(Template scene, int actor, string track, Quaternion current, double[] values)
+    public static Quaternion Target(Template scene, int actor, string track, Quaternion current, double[] values,
+        int winStart = 0, int winEnd = int.MaxValue)
     {
         var model = scene.Models[actor].Model;
         int index = scene.Bound(track).PmxIndex;
@@ -29,7 +30,8 @@ static class LocalRotation
             Hinge.LocalBasis(bone, track);
         Require(!model.Bones.Any(b => b.IkLinks.Any(link => link.BoneIndex == index) ||
             (b.Flags.HasFlag(PmxBoneFlags.Ik) && b.IkTargetBoneIndex == index)), "IK controlled bone " + track);
-        Require(!model.Morphs.Any(m => m.BoneOffsets.Any(b => b.BoneIndex == index)), "bone morph " + track);
+        Require(!FkSolve.HasActiveBoneMorph(scene, actor, new HashSet<int> { index }, winStart, winEnd),
+            "bone morph " + track);
 
         var original = Unit(current);
         var next = Unit(new((float)values[0], (float)values[1], (float)values[2], (float)values[3]));

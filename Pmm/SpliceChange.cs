@@ -124,6 +124,64 @@ sealed class SpliceCurvesConverter : JsonConverter<SpliceCurves>
 
 record SpliceOutsideParent(int Model, int Bone);
 
+sealed class SpliceOutsideParentMapConverter : JsonConverter<Dictionary<string, SpliceOutsideParent?>>
+{
+    public override Dictionary<string, SpliceOutsideParent?> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new JsonException("outsideParents must be an object");
+        var map = new Dictionary<string, SpliceOutsideParent?>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject) return map;
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                throw new JsonException("expected outsideParents property name");
+            string key = reader.GetString()!;
+            if (map.ContainsKey(key))
+                throw new JsonException("duplicate outsideParents property");
+            if (!reader.Read())
+                throw new JsonException("unexpected end of JSON");
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                map.Add(key, null);
+            }
+            else if (reader.TokenType == JsonTokenType.StartObject)
+            {
+                var target = Workspace.DeserializeWithType<SpliceOutsideParent>(ref reader, options)
+                    ?? throw new JsonException("invalid outsideParent target");
+                map.Add(key, target);
+            }
+            else
+            {
+                throw new JsonException("outsideParent value must be an object or null");
+            }
+        }
+        throw new JsonException("unexpected end of JSON");
+    }
+
+    public override void Write(Utf8JsonWriter writer, Dictionary<string, SpliceOutsideParent?> value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        foreach (var (k, v) in value)
+        {
+            writer.WritePropertyName(k);
+            if (v is null) writer.WriteNullValue();
+            else JsonSerializer.Serialize(writer, v, options);
+        }
+        writer.WriteEndObject();
+    }
+}
+
+record SpliceEnvelopeSpec(
+    int Onset,
+    int Peak,
+    double Weight,
+    int Release,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HoldUntil = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Settle = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? SettleWeight = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? ReleaseTo = null);
+
 record SpliceCameraPose(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? LookAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? AngleDeg = null,
@@ -153,7 +211,7 @@ record SpliceKeySpec(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCurves? Curves = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Visible = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, bool>? Ik = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, SpliceOutsideParent?>? OutsideParents = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [property: JsonConverter(typeof(SpliceOutsideParentMapConverter))] Dictionary<string, SpliceOutsideParent?>? OutsideParents = null);
 
 record SpliceCutSpec(
     int Frame,
@@ -195,12 +253,20 @@ record SpliceOp(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCurves? Curves = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Visible = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, bool>? Ik = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, SpliceOutsideParent?>? OutsideParents = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [property: JsonConverter(typeof(SpliceOutsideParentMapConverter))] Dictionary<string, SpliceOutsideParent?>? OutsideParents = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCameraPose? From = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCameraPose? To = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceKeySpec[]? Keys = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceCutSpec[]? Cuts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DeclareCut = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DeclareCut = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HoldUntil = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Onset = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Peak = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Settle = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? SettleWeight = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Release = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? ReleaseTo = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SpliceEnvelopeSpec[]? Envelopes = null);
 
 record SpliceRequest(
     string Revision,
@@ -268,6 +334,10 @@ sealed record SpliceChange(
             c.Frame, null, null, null, null, null, null, null, null, null,
             c.LookAt, c.AngleDeg, c.AngleRad, c.Distance,
             c.Fov, c.Perspective, c.Curves, null, null, null);
+
+        public static Payload FromMorphKey(int frame, double weight) => new(
+            frame, null, null, null, null, null, null, null, null, weight,
+            null, null, null, null, null, null, null, null, null, null);
 
         public bool HasAnyField =>
             Value != null || Position != null || X != null || Y != null || Z != null ||
@@ -474,6 +544,8 @@ sealed record SpliceChange(
             kind = bone ? SplicePartitionKind.Bone : SplicePartitionKind.Morph;
             int slot = keys[0].ObjectIndex;
             Require(keys[0].Frame == 0 && track == $"m{trackActor}/{(bone ? "b" : "f")}{slot}", "unsupported initial key");
+            if (kind == SplicePartitionKind.Morph && t.IsAmbiguousMorph(track))
+                _ = t.Bound(track);
         }
         else
         {
@@ -481,7 +553,7 @@ sealed record SpliceChange(
         }
 
         string action = op.Action;
-        Require(action is "insert" or "delete" or "resample" or "append" or "upsert" or "cut", "unknown splice action");
+        Require(action is "insert" or "delete" or "resample" or "append" or "upsert" or "cut" or "envelope", "unknown splice action");
 
         // Preserve strict legacy constraint/outside-parent restrictions for insert/delete/resample.
         if (kind == SplicePartitionKind.Bone && action is "insert" or "delete" or "resample")
@@ -494,9 +566,15 @@ sealed record SpliceChange(
             Require(kind is SplicePartitionKind.Bone or SplicePartitionKind.Morph, "unsupported splice action for track");
         if (action == "cut")
             Require(kind == SplicePartitionKind.Camera, "cut requires camera track");
+        if (action == "envelope")
+            Require(kind == SplicePartitionKind.Morph, "envelope requires morph track");
 
+        bool hasInlineEnvelopeFields = op.HoldUntil != null || op.Onset != null || op.Peak != null ||
+            op.Settle != null || op.SettleWeight != null || op.Release != null || op.ReleaseTo != null;
+        bool hasEnvelopeFields = hasInlineEnvelopeFields || op.Envelopes != null;
         Require(action == "resample" || (op.End == null && op.Step == null && op.Limit == null), "unexpected sample options");
         Require(action == "cut" || (op.From == null && op.To == null && op.Cuts == null && op.DeclareCut == null), "unexpected cut options");
+        Require(action == "envelope" || !hasEnvelopeFields, "unexpected envelope options");
 
         var topPayload = Payload.FromOp(op);
         if (action == "cut" && op.Cuts != null)
@@ -513,6 +591,7 @@ sealed record SpliceChange(
 
         Payload[] specs = [];
         (int Frame, bool HasFrom, Payload From, Payload To)[] cutItems = [];
+        SpliceEnvelopeSpec[] envelopeItems = [];
         if (action is "insert" or "append" or "upsert")
         {
             if (op.Keys != null)
@@ -528,6 +607,68 @@ sealed record SpliceChange(
                 specs = [topPayload];
             }
             foreach (var spec in specs) ValidatePayloadForKind(spec, kind);
+        }
+        else if (action == "envelope")
+        {
+            Require(op.Frame == 0, "unexpected frame for envelope");
+            Require(!(topPayload with { Weight = null }).HasAnyField, "unexpected payload for envelope");
+            if (op.Envelopes != null)
+            {
+                Require(!hasInlineEnvelopeFields && op.Weight == null, "conflicting envelope fields");
+                Require(op.Envelopes.Length > 0 && op.Envelopes.All(e => e != null), "empty morph envelopes");
+                envelopeItems = op.Envelopes;
+            }
+            else
+            {
+                if (op.Onset is not int onset || op.Peak is not int peak ||
+                    op.Weight is not double weight || op.Release is not int release)
+                    throw new InvalidDataException("incomplete morph envelope");
+                envelopeItems =
+                [
+                    new SpliceEnvelopeSpec(
+                        onset,
+                        peak,
+                        weight,
+                        release,
+                        op.HoldUntil,
+                        op.Settle,
+                        op.SettleWeight,
+                        op.ReleaseTo)
+                ];
+            }
+
+            var expanded = new List<Payload>(envelopeItems.Length * 5);
+            int? prevRelease = null;
+            foreach (var env in envelopeItems)
+            {
+                int holdFrame = env.HoldUntil ?? env.Onset;
+                Require(holdFrame >= 0 && holdFrame <= env.Onset && env.Onset < env.Peak && env.Peak < env.Release,
+                    "invalid envelope frames");
+                if (env.Settle is int settleFrame)
+                    Require(settleFrame > env.Peak && settleFrame < env.Release, "invalid envelope frames");
+                else
+                    Require(env.SettleWeight == null, "settleWeight requires settle");
+                if (prevRelease.HasValue)
+                    Require(prevRelease.Value < holdFrame, "overlapping or unsorted morph envelopes");
+                prevRelease = env.Release;
+
+                double peakWeight = env.Weight;
+                double baseWeight = env.ReleaseTo ?? 0.0;
+                double settleWeight = env.SettleWeight ?? peakWeight;
+                Require(double.IsFinite(peakWeight) && peakWeight is >= 0 and <= 1 &&
+                    double.IsFinite(baseWeight) && baseWeight is >= 0 and <= 1 &&
+                    double.IsFinite(settleWeight) && settleWeight is >= 0 and <= 1,
+                    "invalid or lossy weight");
+
+                if (env.HoldUntil is int h && h < env.Onset)
+                    expanded.Add(Payload.FromMorphKey(h, baseWeight));
+                expanded.Add(Payload.FromMorphKey(env.Onset, baseWeight));
+                expanded.Add(Payload.FromMorphKey(env.Peak, peakWeight));
+                if (env.Settle is int s)
+                    expanded.Add(Payload.FromMorphKey(s, settleWeight));
+                expanded.Add(Payload.FromMorphKey(env.Release, baseWeight));
+            }
+            specs = expanded.ToArray();
         }
         else if (action == "cut")
         {
@@ -713,6 +854,58 @@ sealed record SpliceChange(
                 modifiedLeft = intervals[0].ModifiedLeft;
                 break;
             }
+            case "envelope":
+            {
+                reportFrame = envelopeItems[0].Peak;
+                var rawIntervals = new List<SpliceInterval>(envelopeItems.Length);
+                foreach (var env in envelopeItems)
+                {
+                    int firstFrame = env.HoldUntil ?? env.Onset;
+                    int lastFrame = env.Release;
+                    Require(firstFrame >= scope.Start && lastFrame < scope.End, "influence outside splice selection");
+                    var prevKey = keys.LastOrDefault(k => k.Frame < firstFrame);
+                    int eLeft;
+                    bool eModifiedLeft;
+                    if (prevKey != null) { eLeft = prevKey.Frame; eModifiedLeft = false; }
+                    else { eLeft = 0; eModifiedLeft = true; }
+                    var nextKey = keys.FirstOrDefault(k => k.Frame > lastFrame);
+                    int eRight;
+                    bool eTail;
+                    if (nextKey != null) { eRight = nextKey.Frame; eTail = false; }
+                    else { eRight = Math.Max(last, lastFrame); eTail = true; }
+                    Require(eLeft >= scope.Start && (eTail ? eRight < scope.End : eRight <= scope.End),
+                        "influence outside splice selection");
+                    foreach (var g in scope.Locks)
+                    {
+                        bool safe = g.Track != track || g.End <= eLeft || (!eTail && g.Start > eRight);
+                        Require(safe, "manual lock in splice neighborhood");
+                    }
+                    rawIntervals.Add(new(eLeft, eRight, eTail, eModifiedLeft));
+                }
+                var merged = new List<SpliceInterval>(rawIntervals.Count);
+                foreach (var iv in rawIntervals)
+                {
+                    if (merged.Count > 0 && iv.Left <= merged[^1].Right)
+                    {
+                        var prev = merged[^1];
+                        merged[^1] = new(
+                            prev.Left,
+                            Math.Max(prev.Right, iv.Right),
+                            prev.Tail || iv.Tail,
+                            prev.ModifiedLeft || (iv.Left == prev.Left && iv.ModifiedLeft));
+                    }
+                    else
+                    {
+                        merged.Add(iv);
+                    }
+                }
+                intervals = merged.ToArray();
+                left = intervals[0].Left;
+                right = intervals[^1].Right;
+                tail = intervals[^1].Tail;
+                modifiedLeft = intervals[0].ModifiedLeft;
+                break;
+            }
             default:
                 throw new InvalidDataException("unknown splice action");
         }
@@ -721,7 +914,7 @@ sealed record SpliceChange(
         {
             foreach (var iv in intervals)
             {
-                long count = 2L * (iv.Right - iv.Left) + 1;
+                long count = 2L * ((long)iv.Right - iv.Left) + 1;
                 Require(count <= budget, "sample budget");
                 budget -= count;
             }
@@ -1065,13 +1258,18 @@ sealed record SpliceChange(
             {
                 var iv = multi[idx];
                 intervalMeasures[idx] = Original.Check(curve, iv.Left, iv.Right, last, iv.Tail, Op.Limit, iv.ModifiedLeft);
-                totalSamples += 2L * (iv.Right - iv.Left) + 1;
+                totalSamples += 2L * ((long)iv.Right - iv.Left) + 1;
                 long hStart = iv.Left * 2L, hEnd = iv.Right * 2L;
                 for (long h = hStart; h <= hEnd; h++)
                 {
                     double f = h * 0.5;
                     if (f > last) break;
-                    var d = Original.ReadCamera(f).Difference(curve.ReadCamera(f));
+                    var d = Kind switch
+                    {
+                        SplicePartitionKind.Camera => Original.ReadCamera(f).Difference(curve.ReadCamera(f)),
+                        SplicePartitionKind.State => new CurveLimit(0, 0, 0),
+                        _ => Original.Read(f).Difference(curve.Read(f))
+                    };
                     peak = new(Math.Max(peak.Degrees, d.Degrees), Math.Max(peak.Position, d.Position), Math.Max(peak.Weight, d.Weight));
                 }
             }

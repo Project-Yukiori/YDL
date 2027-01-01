@@ -169,10 +169,15 @@ static class FkAudit
 
     internal static bool MeetsGoal(SolveRequest r, ContactFrame current, double error)
     {
+        if (error > r.MaxError) return false;
+        if (r.Mode != "contact") return true;
         double tolerance = r.Goal.Tolerance ?? 0.0;
+        if (r.Goal.TargetWorld != null)
+            return r.Goal.Vertex == null ||
+                (current.Vertex != null && (current.Vertex.Value - current.Target).Length() <= tolerance);
         bool missedVertex = r.Goal.Vertex != null && (current.VertexHit?.NearSurface != true ||
-            current.Vertex == null || (current.Vertex.Value-current.Target).Length() > tolerance);
-        return error <= r.MaxError && (r.Mode != "contact" || current.AnchorHit?.NearSurface == true && !missedVertex);
+            current.Vertex == null || (current.Vertex.Value - current.Target).Length() > tolerance);
+        return current.AnchorHit?.NearSurface == true && !missedVertex;
     }
 
     sealed record AuditReport(
@@ -195,13 +200,16 @@ static class FkAudit
         CheckDetailed(before, after, r, joints, original, trials, contactFrame).Report;
 
     internal static AuditOutcome CheckDetailed(Template before, Template after, SolveRequest r, FkSolve.Joint[] joints,
-        Dictionary<int,ContactFrame> original, List<object> trials, int? contactFrame = null)
+        Dictionary<int,ContactFrame> original, List<object> trials, int? contactFrame = null,
+        IReadOnlySet<int>? subordinateIkSubtree = null, IReadOnlySet<int>? selfExcludedBones = null)
     {
         using var a = before.Playback(Observation.ForPlayback(before.Doc), bonesOnly:true);
         using var b = after.Playback(Observation.ForPlayback(after.Doc), bonesOnly:true);
         Require(a.DurationFrames == b.DurationFrames, "changed duration");
-        var probe = FkSolve.Probe(after,r,r.Goal,gazeOnly:r.Mode=="gaze");
-        var guards = (r.Protect ?? []).Select(p => (p, left:FkSolve.Probe(before,r,p), right:FkSolve.Probe(after,r,p))).ToArray();
+        var probe = FkSolve.Probe(after, r, r.Goal, gazeOnly: r.Mode == "gaze", selfExcludedBones: selfExcludedBones);
+        var guards = (r.Protect ?? []).Select(p => (p,
+            left: FkSolve.Probe(before, r, p, selfExcludedBones: selfExcludedBones),
+            right: FkSolve.Probe(after, r, p, selfExcludedBones: selfExcludedBones))).ToArray();
         var review = new List<object>();
         var changed = new SortedSet<string>();
         var outside = new List<double>();
@@ -212,6 +220,7 @@ static class FkAudit
         int boneCount = model.Bones.Count;
         bool InChain(int i)
         {
+            if (subordinateIkSubtree != null && subordinateIkSubtree.Contains(i)) return true;
             int steps = 0;
             while ((uint)i < (uint)boneCount && steps++ <= boneCount)
             {
@@ -254,7 +263,7 @@ static class FkAudit
             var old = original[(int)t];
             var current = probe.Sample(b);
             Require(current.Target == old.Target, "moving target changed by candidate");
-            if (r.Mode == "contact")
+            if (r.Mode == "contact" && r.Goal.TargetWorld == null)
                 maxDegenerateTargetFaces = Math.Max(maxDegenerateTargetFaces, Math.Max(old.Degenerate, current.Degenerate));
             double error = FkSolve.Residual(r,current);
             peakError = Math.Max(peakError,error);

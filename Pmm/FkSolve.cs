@@ -15,7 +15,9 @@ record SolveRequest(string Revision, int Actor, int Start, int End, string Mode,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool AllowMultiAxisNeighbors = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string[]? AllowAppendFollowers = null);
+    string[]? AllowAppendFollowers = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    bool? AllowSubordinateIk = null);
 sealed class SolveFailure(string message, object evidence) : Exception(message)
 {
     public object Evidence { get; } = evidence;
@@ -43,7 +45,16 @@ static class FkSolve
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         int? DegenerateTargetFaces = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string[]? Warnings = null);
+        string[]? Warnings = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        float[]? SnappedTargetPoint = null);
+
+    internal sealed record RigAnalysis(
+        HashSet<int> Affected,
+        HashSet<int> Descendants,
+        HashSet<int> AllowedFollowerSubtree,
+        HashSet<int> SubordinateIkSubtree,
+        HashSet<int> SelfExcludedBones);
 
     internal static string DegenerateTargetWarning(int count) =>
         $"Skipped {count} degenerate target triangle(s); contact distance evaluated over valid triangles only (interior penetration unproven).";
@@ -279,14 +290,88 @@ static class FkSolve
             if (lo > hi) continue;
             if (!float.IsFinite(a.Weight) || !float.IsFinite(b.Weight)) return true;
             if (a.Weight == 0f && b.Weight == 0f) continue;
-            if (lo < hi) return true;
+            if (lo < hi || (lo > a.Frame && lo < b.Frame)) return true;
             if (lo == a.Frame && a.Weight != 0f) return true;
             if (lo == b.Frame && b.Weight != 0f) return true;
         }
         return false;
     }
 
-    internal static void RequireIndependent(Template scene, SolveRequest r, Scope? scope = null)
+    internal static bool HasActiveBoneMorph(Template scene, int actor, IReadOnlySet<int> checkedBones, int winStart, int winEnd)
+    {
+        var model = scene.Models[actor].Model;
+        int morphCount = model.Morphs.Count;
+        if (morphCount == 0 || checkedBones.Count == 0) return false;
+        bool anyBoneMorphHitsScope = false;
+        for (int mi = 0; mi < morphCount; mi++)
+        {
+            var morph = model.Morphs[mi];
+            if (morph.Type == PmxMorphType.Bone && morph.BoneOffsets.Any(o => checkedBones.Contains(o.BoneIndex)))
+            {
+                anyBoneMorphHitsScope = true;
+                break;
+            }
+        }
+        if (!anyBoneMorphHitsScope) return false;
+
+        var pmmModel = scene.Doc.Models.Single(m => m.Index == actor);
+        var activeMorph = new bool[morphCount];
+        var morphQueue = new Queue<int>();
+        for (int slot = 0; slot < pmmModel.MorphNames.Count; slot++)
+        {
+            string trackId = $"m{actor}/f{slot}";
+            if (!scene.TryBound(trackId, out var bound) || bound == null) continue;
+            int pmxIdx = bound.PmxIndex;
+            if ((uint)pmxIdx >= (uint)morphCount || activeMorph[pmxIdx]) continue;
+            bool isActive = scene.Tracks.TryGetValue(trackId, out var rawKeys) &&
+                IsMorphTrackNonZeroInWindow(rawKeys, winStart, winEnd);
+            if (!isActive && slot < pmmModel.MorphStates.Count)
+            {
+                float sw = pmmModel.MorphStates[slot].Weight;
+                if (!float.IsFinite(sw) || sw != 0f)
+                    isActive = true;
+            }
+            if (isActive)
+            {
+                activeMorph[pmxIdx] = true;
+                morphQueue.Enqueue(pmxIdx);
+            }
+        }
+        while (morphQueue.Count > 0)
+        {
+            int u = morphQueue.Dequeue();
+            var morph = model.Morphs[u];
+            var childOffsets = morph.Type switch
+            {
+                PmxMorphType.Group => morph.GroupOffsets,
+                PmxMorphType.Flip => morph.FlipOffsets,
+                _ => null
+            };
+            if (childOffsets == null) continue;
+            foreach (var offset in childOffsets)
+            {
+                int child = offset.MorphIndex;
+                if ((uint)child < (uint)morphCount && !activeMorph[child])
+                {
+                    activeMorph[child] = true;
+                    morphQueue.Enqueue(child);
+                }
+            }
+        }
+        for (int mi = 0; mi < morphCount; mi++)
+        {
+            var morph = model.Morphs[mi];
+            if (morph.Type == PmxMorphType.Bone && activeMorph[mi] &&
+                morph.BoneOffsets.Any(o => checkedBones.Contains(o.BoneIndex)))
+                return true;
+        }
+        return false;
+    }
+
+    internal static void RequireIndependent(Template scene, SolveRequest r, Scope? scope = null) =>
+        _ = AnalyzeRig(scene, r, scope);
+
+    internal static RigAnalysis AnalyzeRig(Template scene, SolveRequest r, Scope? scope = null)
     {
         Require(scene.Doc.Settings.PhysicsSimulationMode == 0, "unsupported outside parents or physics");
         var model = scene.Models[r.Actor].Model;
@@ -420,40 +505,25 @@ static class FkSolve
                 "invalid append follower");
             allowedFollowerPmx.Add(pmxIdx);
         }
-        var allowedFollowerSubtree = new HashSet<int>();
-        if (allowedFollowerPmx.Count > 0)
+        var lockedPmx = new HashSet<int>();
+        if (scope != null)
         {
-            for (int i = 0; i < boneCount; i++)
-                if (HitsAny(i, allowedFollowerPmx)) allowedFollowerSubtree.Add(i);
-
-            if (scope != null)
+            var overlappingLocks = scope.Locks
+                .Where(g => g.Start < r.End && r.Start < g.End)
+                .Select(g => g.Track)
+                .ToHashSet(StringComparer.Ordinal);
+            if (overlappingLocks.Count > 0)
             {
-                var overlappingLocks = scope.Locks
-                    .Where(g => g.Start < r.End && r.Start < g.End)
-                    .Select(g => g.Track)
-                    .ToHashSet(StringComparer.Ordinal);
-                if (overlappingLocks.Count > 0)
+                for (int slot = 0; slot < pmmModel.BoneNames.Count; slot++)
                 {
-                    for (int slot = 0; slot < pmmModel.BoneNames.Count; slot++)
-                    {
-                        string trackId = $"m{r.Actor}/b{slot}";
-                        if (overlappingLocks.Contains(trackId) &&
-                            allowedFollowerSubtree.Contains(scene.Bound(trackId).PmxIndex))
-                            throw new InvalidDataException("invalid append follower");
-                    }
+                    string trackId = $"m{r.Actor}/b{slot}";
+                    if (overlappingLocks.Contains(trackId))
+                        lockedPmx.Add(scene.Bound(trackId).PmxIndex);
                 }
             }
         }
 
-        var unauthorizedExternal = new List<int>();
-        for (int b = 0; b < boneCount; b++)
-        {
-            var bone = model.Bones[b];
-            if (HasActiveAppend(bone, b) && localChanged.Contains(bone.AppendBoneIndex) &&
-                !descendants.Contains(b) && !allowedFollowerSubtree.Contains(b))
-                unauthorizedExternal.Add(b);
-        }
-        if (unauthorizedExternal.Count > 0)
+        string FormatBoneTokenList(IEnumerable<int> indices)
         {
             var pmxToUniqueSlot = new Dictionary<int, int>();
             var duplicatePmx = new HashSet<int>();
@@ -468,12 +538,33 @@ static class FkSolve
             }
             string FormatToken(int pmxIdx) =>
                 pmxToUniqueSlot.TryGetValue(pmxIdx, out int slot) ? $"m{r.Actor}/b{slot}" : $"pmx#{pmxIdx}";
-            var tokens = unauthorizedExternal.Select(FormatToken).OrderBy(t => t, StringComparer.Ordinal).ToArray();
-            string joined = tokens.Length <= 8
+            var tokens = indices.Distinct().Select(FormatToken).OrderBy(t => t, StringComparer.Ordinal).ToArray();
+            return tokens.Length <= 8
                 ? string.Join(", ", tokens)
                 : string.Join(", ", tokens.Take(8)) + ", ...";
-            throw new InvalidDataException($"requires independent FK rig (external append dependent: {joined})");
         }
+
+        var allowedFollowerSubtree = new HashSet<int>();
+        if (allowedFollowerPmx.Count > 0)
+        {
+            for (int i = 0; i < boneCount; i++)
+                if (HitsAny(i, allowedFollowerPmx)) allowedFollowerSubtree.Add(i);
+
+            foreach (int locked in lockedPmx)
+                if (allowedFollowerSubtree.Contains(locked))
+                    throw new InvalidDataException("invalid append follower");
+        }
+
+        var unauthorizedExternal = new List<int>();
+        for (int b = 0; b < boneCount; b++)
+        {
+            var bone = model.Bones[b];
+            if (HasActiveAppend(bone, b) && localChanged.Contains(bone.AppendBoneIndex) &&
+                !descendants.Contains(b) && !allowedFollowerSubtree.Contains(b))
+                unauthorizedExternal.Add(b);
+        }
+        if (unauthorizedExternal.Count > 0)
+            throw new InvalidDataException($"requires independent FK rig (external append dependent: {FormatBoneTokenList(unauthorizedExternal)})");
 
         // Expand closure through passive upstream/intermediate append sources (and their parent ancestors)
         // so that IK, DeformAfterPhysics, DeformOuterParent, append cycles, coupled intermediate appends,
@@ -543,83 +634,239 @@ static class FkSolve
             }
         }
 
-        for (int c = 0; c < boneCount; c++)
+        bool Touches(int idx, HashSet<int> extra) => (uint)idx < (uint)boneCount &&
+            (evalClosure.Contains(idx) || descendants.Contains(idx) || affected.Contains(idx) ||
+             allowedFollowerSubtree.Contains(idx) || extra.Contains(idx));
+
+        var ikDrivenBy = new Dictionary<int, HashSet<int>>();
+        for (int k = 0; k < boneCount; k++)
         {
+            var kb = model.Bones[k];
+            if ((kb.Flags & PmxBoneFlags.Ik) == 0) continue;
+            void AddIkDriver(int driven)
+            {
+                if ((uint)driven >= (uint)boneCount) return;
+                if (!ikDrivenBy.TryGetValue(driven, out var set))
+                    ikDrivenBy[driven] = set = [];
+                set.Add(k);
+            }
+            AddIkDriver(kb.IkTargetBoneIndex);
+            foreach (var link in kb.IkLinks)
+                AddIkDriver(link.BoneIndex);
+        }
+        bool IsDrivenByOtherIk(int idx, int selfIk) =>
+            ikDrivenBy.TryGetValue(idx, out var drivers) && drivers.Any(d => d != selfIk);
+        bool IsAnyIkControlled(int idx) =>
+            (uint)idx < (uint)boneCount && ((model.Bones[idx].Flags & PmxBoneFlags.Ik) != 0 || ikDrivenBy.ContainsKey(idx));
+
+        bool TryValidateSubordinateIk(int c, out HashSet<int> ikSubtree, out HashSet<int> ikUpstream)
+        {
+            var subtree = new HashSet<int>();
+            var upstream = new HashSet<int>();
+            ikSubtree = subtree;
+            ikUpstream = upstream;
             var bone = model.Bones[c];
-            if ((bone.Flags & PmxBoneFlags.Ik) == 0) continue;
-            bool Touches(int idx) => (uint)idx < (uint)boneCount &&
-                (evalClosure.Contains(idx) || descendants.Contains(idx) || affected.Contains(idx) ||
-                 allowedFollowerSubtree.Contains(idx));
-            if (Touches(c) || Touches(bone.IkTargetBoneIndex) || bone.IkLinks.Any(link => Touches(link.BoneIndex)))
-                throw new InvalidDataException("requires independent FK rig (ik coupled)");
+            if (!descendants.Contains(c) || evalClosure.Contains(c))
+                return false;
+            if ((bone.Flags & (PmxBoneFlags.DeformAfterPhysics | PmxBoneFlags.DeformOuterParent)) != 0)
+                return false;
+            if ((uint)bone.IkTargetBoneIndex >= (uint)boneCount || evalClosure.Contains(bone.IkTargetBoneIndex))
+                return false;
+            var linkSet = new HashSet<int>();
+            foreach (var link in bone.IkLinks)
+            {
+                if ((uint)link.BoneIndex >= (uint)boneCount || evalClosure.Contains(link.BoneIndex))
+                    return false;
+                linkSet.Add(link.BoneIndex);
+            }
+
+            // Step A: Build subtree = {c, IkTargetBoneIndex} U IkLinks, growing via children and append followers.
+            subtree.Add(c);
+            subtree.Add(bone.IkTargetBoneIndex);
+            foreach (int li in linkSet)
+                subtree.Add(li);
+
+            bool ikGrew;
+            do
+            {
+                ikGrew = false;
+                for (int i = 0; i < boneCount; i++)
+                {
+                    if (subtree.Contains(i)) continue;
+                    var ib = model.Bones[i];
+                    if (HitsAny(i, subtree) || (HasActiveAppend(ib, i) && subtree.Contains(ib.AppendBoneIndex)))
+                    {
+                        subtree.Add(i);
+                        ikGrew = true;
+                    }
+                }
+            } while (ikGrew);
+
+            bool HasValidAcyclicAppendChain(int startBone)
+            {
+                var chainSeen = new HashSet<int> { startBone };
+                int cur = startBone;
+                while ((model.Bones[cur].Flags & AppendFlags) != 0)
+                {
+                    var cb = model.Bones[cur];
+                    if (IsNoOpAppendGrant(cb, cur)) break;
+                    int src = cb.AppendBoneIndex;
+                    if ((uint)src >= (uint)boneCount ||
+                        !float.IsFinite(cb.AppendWeight) || MathF.Abs(cb.AppendWeight) > 1000f ||
+                        !chainSeen.Add(src))
+                        return false;
+                    cur = src;
+                }
+                return true;
+            }
+
+            // Verify acyclicity of combined (ParentIndex U AppendBoneIndex U {link -> c}) graph inside subtree.
+            var color = new Dictionary<int, byte>(subtree.Count);
+            bool HasSubtreeCycle(int node)
+            {
+                color[node] = 1;
+                var nb = model.Bones[node];
+                int parent = nb.ParentIndex;
+                if ((uint)parent < (uint)boneCount && subtree.Contains(parent))
+                {
+                    if (color.TryGetValue(parent, out byte pc) ? pc == 1 : HasSubtreeCycle(parent))
+                        return true;
+                }
+                if (HasActiveAppend(nb, node))
+                {
+                    int src = nb.AppendBoneIndex;
+                    if ((uint)src < (uint)boneCount && subtree.Contains(src))
+                    {
+                        if (color.TryGetValue(src, out byte sc) ? sc == 1 : HasSubtreeCycle(src))
+                            return true;
+                    }
+                }
+                if (linkSet.Contains(node) && subtree.Contains(c))
+                {
+                    if (color.TryGetValue(c, out byte cc) ? cc == 1 : HasSubtreeCycle(c))
+                        return true;
+                }
+                color[node] = 2;
+                return false;
+            }
+            foreach (int u in subtree)
+                if (!color.ContainsKey(u) && HasSubtreeCycle(u))
+                    return false;
+
+            var upstreamQueue = new Queue<int>();
+            void EnqueueUpstream(int idx)
+            {
+                if ((uint)idx < (uint)boneCount && !evalClosure.Contains(idx) && upstream.Add(idx))
+                    upstreamQueue.Enqueue(idx);
+            }
+
+            // Step B: Validate every u in subtree and seed upstreamQueue from both ParentIndex and AppendBoneIndex.
+            foreach (int u in subtree)
+            {
+                if (evalClosure.Contains(u) || lockedPmx.Contains(u))
+                    return false;
+                var ub = model.Bones[u];
+                if ((ub.Flags & (PmxBoneFlags.DeformAfterPhysics | PmxBoneFlags.DeformOuterParent)) != 0)
+                    return false;
+                if (IsDrivenByOtherIk(u, c))
+                    return false;
+                if (u != c && (ub.Flags & PmxBoneFlags.Ik) != 0)
+                    return false;
+                bool isCore = u == c || u == bone.IkTargetBoneIndex || linkSet.Contains(u);
+                if (HasActiveAppend(ub, u))
+                {
+                    if (!HasValidAcyclicAppendChain(u))
+                        return false;
+                    int src = ub.AppendBoneIndex;
+                    if (isCore && (subtree.Contains(src) || IsAnyIkControlled(src)))
+                        return false;
+                    if (!isCore && (IsDrivenByOtherIk(src, c) || (model.Bones[src].Flags & PmxBoneFlags.Ik) != 0))
+                        return false;
+                    if (!subtree.Contains(src) && !evalClosure.Contains(src))
+                        EnqueueUpstream(src);
+                }
+                int p = ub.ParentIndex;
+                if (u == c && subtree.Contains(p))
+                    return false;
+                if ((uint)p < (uint)boneCount && !subtree.Contains(p) && !evalClosure.Contains(p))
+                    EnqueueUpstream(p);
+            }
+
+            // Step C: Unified transitive upstream BFS over BOTH ParentIndex and AppendBoneIndex.
+            while (upstreamQueue.Count > 0)
+            {
+                int w = upstreamQueue.Dequeue();
+                if (evalClosure.Contains(w)) continue;
+                if (subtree.Contains(w)) return false;
+                var wb = model.Bones[w];
+                if ((wb.Flags & (PmxBoneFlags.DeformAfterPhysics | PmxBoneFlags.DeformOuterParent | PmxBoneFlags.Ik)) != 0)
+                    return false;
+                if (IsAnyIkControlled(w))
+                    return false;
+
+                int p = wb.ParentIndex;
+                if ((uint)p < (uint)boneCount)
+                {
+                    if (subtree.Contains(p)) return false;
+                    EnqueueUpstream(p);
+                }
+                if (HasActiveAppend(wb, w))
+                {
+                    if (!HasValidAcyclicAppendChain(w))
+                        return false;
+                    int src = wb.AppendBoneIndex;
+                    if (subtree.Contains(src) || IsAnyIkControlled(src))
+                        return false;
+                    EnqueueUpstream(src);
+                }
+            }
+
+            return true;
         }
 
-        int morphCount = model.Morphs.Count;
-        if (morphCount > 0)
+        var subordinateIkSubtree = new HashSet<int>();
+        var subordinateIkUpstream = new HashSet<int>();
+        var validSubordinateIks = new HashSet<int>();
+        var rejectedIks = new HashSet<int>();
+        bool checkAgain;
+        do
         {
-            var morphCheckedBones = new HashSet<int>(evalClosure);
-            morphCheckedBones.UnionWith(affected);
-            morphCheckedBones.UnionWith(allowedFollowerSubtree);
-            bool anyBoneMorphHitsScope = false;
-            for (int mi = 0; mi < morphCount; mi++)
+            checkAgain = false;
+            for (int c = 0; c < boneCount; c++)
             {
-                var morph = model.Morphs[mi];
-                if (morph.Type == PmxMorphType.Bone && morph.BoneOffsets.Any(o => morphCheckedBones.Contains(o.BoneIndex)))
+                var bone = model.Bones[c];
+                if ((bone.Flags & PmxBoneFlags.Ik) == 0) continue;
+                if (validSubordinateIks.Contains(c) || rejectedIks.Contains(c)) continue;
+                if (!Touches(c, subordinateIkSubtree) &&
+                    !Touches(bone.IkTargetBoneIndex, subordinateIkSubtree) &&
+                    !bone.IkLinks.Any(link => Touches(link.BoneIndex, subordinateIkSubtree)))
+                    continue;
+                if (r.AllowSubordinateIk == true && TryValidateSubordinateIk(c, out var ikSubtree, out var ikUpstream))
                 {
-                    anyBoneMorphHitsScope = true;
-                    break;
+                    validSubordinateIks.Add(c);
+                    subordinateIkUpstream.UnionWith(ikUpstream);
+                    int beforeCount = subordinateIkSubtree.Count;
+                    subordinateIkSubtree.UnionWith(ikSubtree);
+                    if (subordinateIkSubtree.Count > beforeCount)
+                        checkAgain = true;
+                }
+                else
+                {
+                    rejectedIks.Add(c);
                 }
             }
-            if (anyBoneMorphHitsScope)
-            {
-                int winStart = Math.Max(0, r.Start - 1);
-                int winEnd = r.End;
-                var activeMorph = new bool[morphCount];
-                var morphQueue = new Queue<int>();
-                for (int slot = 0; slot < pmmModel.MorphNames.Count; slot++)
-                {
-                    string trackId = $"m{r.Actor}/f{slot}";
-                    if (!scene.TryBound(trackId, out var bound) || bound == null) continue;
-                    int pmxIdx = bound.PmxIndex;
-                    if ((uint)pmxIdx < (uint)morphCount &&
-                        scene.Tracks.TryGetValue(trackId, out var rawKeys) &&
-                        IsMorphTrackNonZeroInWindow(rawKeys, winStart, winEnd) &&
-                        !activeMorph[pmxIdx])
-                    {
-                        activeMorph[pmxIdx] = true;
-                        morphQueue.Enqueue(pmxIdx);
-                    }
-                }
-                while (morphQueue.Count > 0)
-                {
-                    int u = morphQueue.Dequeue();
-                    var morph = model.Morphs[u];
-                    var childOffsets = morph.Type switch
-                    {
-                        PmxMorphType.Group => morph.GroupOffsets,
-                        PmxMorphType.Flip => morph.FlipOffsets,
-                        _ => null
-                    };
-                    if (childOffsets == null) continue;
-                    foreach (var offset in childOffsets)
-                    {
-                        int child = offset.MorphIndex;
-                        if ((uint)child < (uint)morphCount && !activeMorph[child])
-                        {
-                            activeMorph[child] = true;
-                            morphQueue.Enqueue(child);
-                        }
-                    }
-                }
-                for (int mi = 0; mi < morphCount; mi++)
-                {
-                    var morph = model.Morphs[mi];
-                    if (morph.Type == PmxMorphType.Bone && activeMorph[mi] &&
-                        morph.BoneOffsets.Any(o => morphCheckedBones.Contains(o.BoneIndex)))
-                        throw new InvalidDataException("requires independent FK rig (bone morph coupled)");
-                }
-            }
-        }
+        } while (checkAgain);
+
+        if (rejectedIks.Count > 0)
+            throw new InvalidDataException($"requires independent FK rig (ik coupled: {FormatBoneTokenList(rejectedIks)})");
+
+        var morphCheckedBones = new HashSet<int>(evalClosure);
+        morphCheckedBones.UnionWith(affected);
+        morphCheckedBones.UnionWith(allowedFollowerSubtree);
+        morphCheckedBones.UnionWith(subordinateIkSubtree);
+        morphCheckedBones.UnionWith(subordinateIkUpstream);
+        if (HasActiveBoneMorph(scene, r.Actor, morphCheckedBones, Math.Max(0, r.Start - 1), r.End))
+            throw new InvalidDataException("requires independent FK rig (bone morph coupled)");
 
         int opWindowStart = Math.Max(0, r.Start - 1), opWindowEnd = r.End;
         for (int s = 0; s < pmmModel.OutsideParentSubjectBoneIndices.Count; s++)
@@ -629,7 +876,8 @@ static class FkSolve
             Require(subj >= 0 && (uint)subj < (uint)pmmModel.BoneNames.Count, "unsupported outside parents or physics");
             int pmxIdx = scene.Bound($"m{r.Actor}/b{subj}").PmxIndex;
             Require(!evalClosure.Contains(pmxIdx) && !descendants.Contains(pmxIdx) &&
-                !affected.Contains(pmxIdx) && !allowedFollowerSubtree.Contains(pmxIdx),
+                !affected.Contains(pmxIdx) && !allowedFollowerSubtree.Contains(pmxIdx) &&
+                !subordinateIkSubtree.Contains(pmxIdx) && !subordinateIkUpstream.Contains(pmxIdx),
                 "unsupported outside parents or physics");
         }
 
@@ -639,16 +887,41 @@ static class FkSolve
             Require(op.BoneIndex >= 0 && (uint)op.BoneIndex < (uint)pmmModel.BoneNames.Count,
                 "unsupported outside parents or physics");
             int pmxIdx = scene.Bound($"m{r.Actor}/b{op.BoneIndex}").PmxIndex;
-            Require(!affected.Contains(pmxIdx) && !allowedFollowerSubtree.Contains(pmxIdx),
+            Require(!affected.Contains(pmxIdx) && !allowedFollowerSubtree.Contains(pmxIdx) &&
+                !subordinateIkSubtree.Contains(pmxIdx) && !subordinateIkUpstream.Contains(pmxIdx),
                 "unsupported outside parents or physics");
         }
 
         foreach (var m in scene.Doc.Models)
             foreach (var op in OutsideParentsInWindow(m, opWindowStart, opWindowEnd))
                 CheckOutsideParent(op);
+
+        var selfExcludedBones = new HashSet<int>(affected);
+        selfExcludedBones.UnionWith(descendants);
+        selfExcludedBones.UnionWith(allowedFollowerSubtree);
+        selfExcludedBones.UnionWith(subordinateIkSubtree);
+
+        bool TryGetSameActorTargetBone(string? targetBone, out int targetPmx)
+        {
+            targetPmx = -1;
+            if (string.IsNullOrEmpty(targetBone) || !targetBone.StartsWith($"m{r.Actor}/", StringComparison.Ordinal))
+                return false;
+            Require(scene.Tracks.TryGetValue(targetBone, out var keys) && keys.Length > 0 && keys[0] is PmmBoneKeyframe,
+                "unknown target bone");
+            targetPmx = scene.Bound(targetBone).PmxIndex;
+            return true;
+        }
+
+        if (TryGetSameActorTargetBone(r.Goal.TargetBone, out int goalTargetPmx))
+            Require(!selfExcludedBones.Contains(goalTargetPmx), "self-contact target moves with solved chain");
+        foreach (var p in r.Protect ?? [])
+            if (TryGetSameActorTargetBone(p.TargetBone, out int protectTargetPmx))
+                Require(!selfExcludedBones.Contains(protectTargetPmx), "self-contact target moves with solved chain");
+
+        return new RigAnalysis(affected, descendants, allowedFollowerSubtree, subordinateIkSubtree, selfExcludedBones);
     }
 
-    static GroupSpec[] ValidateStructure(Template scene, Scope scope, SolveRequest r)
+    static (GroupSpec[] Specs, RigAnalysis Rig) ValidateStructure(Template scene, Scope scope, SolveRequest r)
     {
         Require(scope.AllowsActor(r.Actor) && r.Start >= scope.Start && r.End <= scope.End &&
             r.End-r.Start >= 3 && r.Start >= 0 && r.End > r.Start, "invalid solve window or actor");
@@ -660,6 +933,10 @@ static class FkSolve
             throw new InvalidDataException("invalid distal chain");
         Require(r.Joints.Length is >= 1 and <= 6 &&
             r.Joints.Select(j => j.Track).Distinct().Count() is >= 1 and <= 4, "invalid distal chain");
+        if (r.Goal.SnapToSurface == true)
+            Require(r.Mode == "contact" && r.Goal.TargetWorld == null, "snapToSurface requires a contact mesh target");
+        if (r.Goal.TargetPoint != null)
+            Require(r.Goal.TargetPoint.Length == 3 && r.Goal.TargetPoint.All(float.IsFinite), "invalid contact vector");
         if (r.Mode == "gaze")
         {
             Require(r.Joints.All(j => j.Track == r.Goal.Source) && r.Joints.Length <= 3 &&
@@ -670,13 +947,15 @@ static class FkSolve
         }
         else
         {
-            Require(r.Goal.TargetWorld == null, "targetWorld is only supported in gaze mode");
-            Require(r.Goal.TargetPoint != null, "invalid contact vector");
+            if (r.Goal.TargetWorld == null && r.Goal.SnapToSurface != true)
+                Require(r.Goal.TargetPoint != null, "invalid contact vector");
             if (r.Goal.Tolerance is not double tol)
                 throw new InvalidDataException("missing contact tolerance");
             Require(tol >= 0 && double.IsFinite(tol), "invalid contact tolerance");
             Require(r.MaxError <= tol, "contact error exceeds contact band");
         }
+        int targetKinds = (r.Goal.TargetBone != null ? 1 : 0) + (r.Goal.Accessory != null ? 1 : 0) + (r.Goal.TargetWorld != null ? 1 : 0);
+        Require(targetKinds == 1, "select one contact target");
         if (r.Goal.TargetWorld is { } tw)
         {
             Require(r.Goal.TargetBone == null && r.Goal.Accessory == null, "select one contact target");
@@ -687,6 +966,7 @@ static class FkSolve
         {
             if (p == null) throw new InvalidDataException("invalid protected probe");
             Require(p.TargetWorld == null, "targetWorld is only supported in gaze mode");
+            Require(p.SnapToSurface != true, "snapToSurface requires a contact mesh target");
         }
 
         var model = scene.Models[r.Actor].Model;
@@ -780,7 +1060,7 @@ static class FkSolve
             }
         }
 
-        RequireIndependent(scene, r, scope);
+        var rig = AnalyzeRig(scene, r, scope);
 
         var specs = new GroupSpec[rawGroups.Count];
         for (int g = 0; g < rawGroups.Count; g++)
@@ -792,12 +1072,15 @@ static class FkSolve
                 : MultiAxis.Axes(scene, r.Actor, track, limArr.Select(l => l.Axis).ToArray());
             specs[g] = new(track, pmxIndex, limArr, axes, indices.ToArray());
         }
-        return specs;
+        return (specs, rig);
     }
 
-    internal static Joint[] Bind(Template scene, Scope scope, SolveRequest r)
+    internal static Joint[] Bind(Template scene, Scope scope, SolveRequest r) =>
+        BindWithRig(scene, scope, r).Joints;
+
+    static (Joint[] Joints, RigAnalysis Rig) BindWithRig(Template scene, Scope scope, SolveRequest r)
     {
-        var specs = ValidateStructure(scene, scope, r);
+        var (specs, rig) = ValidateStructure(scene, scope, r);
         var joints = new Joint[r.Joints.Length];
         foreach (var spec in specs)
         {
@@ -822,15 +1105,16 @@ static class FkSolve
             for (int k = 0; k < spec.Limits.Length; k++)
                 joints[spec.JointIndices[k]] = new(spec.Limits[k], spec.Axes[k], group.Read, keys, group, k);
         }
-        return joints;
+        return (joints, rig);
     }
 
-    internal static Contact Probe(Template scene, SolveRequest r, ContactRequest goal, bool gazeOnly = false)
+    internal static Contact Probe(Template scene, SolveRequest r, ContactRequest goal, bool gazeOnly = false,
+        IReadOnlySet<int>? selfExcludedBones = null)
     {
         Require(!string.IsNullOrEmpty(goal.Source) &&
             goal.Source.StartsWith($"m{r.Actor}/b", StringComparison.Ordinal) &&
             scene.Tracks.ContainsKey(goal.Source), "unknown solve source");
-        return new(scene, new(r.Actor, [goal.Source], r.Start, r.End), goal, gazeOnly);
+        return new(scene, new(r.Actor, [goal.Source], r.Start, r.End), goal, gazeOnly, selfExcludedBones);
     }
 
     internal static double Residual(SolveRequest r, ContactFrame measurement) =>
@@ -847,7 +1131,7 @@ static class FkSolve
         int addedKeys = 0;
         if (r.BakeSparse == true)
         {
-            var specs = ValidateStructure(scene, scope, r);
+            var (specs, _) = ValidateStructure(scene, scope, r);
             var bakeTracks = new List<BakeTrack>();
             int bakeStart = Math.Max(1, r.Start);
             foreach (var spec in specs)
@@ -869,29 +1153,68 @@ static class FkSolve
             }
         }
 
-        var joints = Bind(workScene, scope, r);
-        var probe = Probe(workScene, r, r.Goal, gazeOnly: r.Mode == "gaze");
-        var directed = r.PoseIntent == null ? null : new DirectedFk(workScene, scope, r, joints, r.PoseIntent);
+        var (joints, rig) = BindWithRig(workScene, scope, r);
         var edits = new List<Edit>();
         var trials = new List<object>();
-        var original = new Dictionary<int,ContactFrame>();
+        var original = new Dictionary<int, ContactFrame>();
         int maxDegenerateTargetFaces = 0;
+        float[]? snappedTargetPoint = null;
+        ContactRequest effectiveGoal = r.Goal;
+        SolveRequest effectiveRequest = r;
+        DirectedFk? directed = null;
         var doc = Observation.ForPlayback(workScene.Doc);
-        using (var playback = workScene.Playback(doc, bonesOnly:true))
+        using (var playback = workScene.Playback(doc, bonesOnly: true))
         {
-            Require(r.End-1 <= playback.DurationFrames, "solve exceeds playback");
-            for (int f = r.Start+1; f < r.End-1; f++)
+            Require(r.End - 1 <= playback.DurationFrames, "solve exceeds playback");
+            if (r.Goal.SnapToSurface == true)
+            {
+                Vector3 seedLocal = r.Goal.TargetPoint != null
+                    ? new Vector3(r.Goal.TargetPoint)
+                    : Vector3.Zero;
+                var snapGoal = r.Goal with { TargetPoint = [seedLocal.X, seedLocal.Y, seedLocal.Z], SnapToSurface = null };
+                var snapGeom = new ContactGeometry(workScene, new(r.Actor, [r.Goal.Source], r.Start, r.End), snapGoal,
+                    gazeOnly: false, selfExcludedBones: rig.SelfExcludedBones);
+                playback.Seek(r.Start);
+                if (r.Goal.Accessory is int snapProp)
+                {
+                    var snapPose = Yukiori.Application.MotionEditing.PmmTrackSampling.AccessoryAt(workScene.Doc, snapProp, r.Start);
+                    Require(snapPose.ParentModelIndex != r.Actor, "goal depends on solving actor");
+                }
+                var (targetWorld, mesh) = snapGeom.Target(playback);
+                Require(mesh != null && mesh.ValidFaces > 0, "missing or degenerate target geometry");
+                if (mesh!.Degenerate > maxDegenerateTargetFaces)
+                    maxDegenerateTargetFaces = mesh.Degenerate;
+                Require(Matrix4x4.Invert(targetWorld, out var invTargetWorld), "singular contact target");
+                var seedWorld = ContactPoint.From(Vector3.Transform(seedLocal, targetWorld));
+                var hit = mesh.Probe(seedWorld, r.Goal.Tolerance ?? 0.0);
+                Require(hit != null, "missing or degenerate target geometry");
+                var closestWorld = new Vector3((float)hit!.Closest.X, (float)hit.Closest.Y, (float)hit.Closest.Z);
+                var snappedLocal = Vector3.Transform(closestWorld, invTargetWorld);
+                Require(float.IsFinite(snappedLocal.X) && float.IsFinite(snappedLocal.Y) && float.IsFinite(snappedLocal.Z),
+                    "nonfinite contact data");
+                snappedTargetPoint = [snappedLocal.X, snappedLocal.Y, snappedLocal.Z];
+                effectiveGoal = r.Goal with { TargetPoint = snappedTargetPoint, SnapToSurface = null };
+                effectiveRequest = r with { Goal = effectiveGoal };
+            }
+
+            var probe = Probe(workScene, effectiveRequest, effectiveGoal, gazeOnly: r.Mode == "gaze",
+                selfExcludedBones: rig.SelfExcludedBones);
+            directed = effectiveRequest.PoseIntent == null
+                ? null
+                : new DirectedFk(workScene, scope, effectiveRequest, joints, effectiveRequest.PoseIntent, rig.SelfExcludedBones);
+
+            for (int f = r.Start + 1; f < r.End - 1; f++)
             {
                 playback.Seek(f);
                 var measurement = probe.Sample(playback);
                 original.Add(f, measurement);
-                double initial = Residual(r, measurement);
-                if (r.Goal.Accessory is int prop)
+                double initial = Residual(effectiveRequest, measurement);
+                if (effectiveGoal.Accessory is int prop)
                 {
                     var pose = Yukiori.Application.MotionEditing.PmmTrackSampling.AccessoryAt(workScene.Doc, prop, f);
                     Require(pose.ParentModelIndex != r.Actor, "goal depends on solving actor");
                 }
-                if (r.Mode == "contact")
+                if (r.Mode == "contact" && effectiveGoal.TargetWorld == null)
                 {
                     Require(measurement.Faces > 0, "missing or degenerate target geometry");
                     if (measurement.Degenerate > maxDegenerateTargetFaces)
@@ -904,10 +1227,10 @@ static class FkSolve
                 var pivots = Pivots(joints, playback, f);
                 if (directed != null)
                 {
-                    directed.Propose(playback,measurement,pivots,trials);
+                    directed.Propose(playback, measurement, pivots, trials);
                     continue;
                 }
-                var result = FkSearch.Find(measurement, pivots, r);
+                var result = FkSearch.Find(measurement, pivots, effectiveRequest);
                 trials.Add(new { frame = f, result });
                 edits.AddRange(BuildEdits(joints, f, result.Angles));
             }
@@ -916,9 +1239,9 @@ static class FkSolve
 
         if (edits.Count == 0)
         {
-            var worst = original.Values.MaxBy(m => Residual(r,m))!;
-            throw new SolveFailure(Residual(r,worst) > r.MaxError ? "target not reached" : "no FK change",
-                new { worst.Frame, bestMeasured = Residual(r,worst), limits = r.Joints, trials });
+            var worst = original.Values.MaxBy(m => Residual(effectiveRequest, m))!;
+            throw new SolveFailure(Residual(effectiveRequest, worst) > r.MaxError ? "target not reached" : "no FK change",
+                new { worst.Frame, bestMeasured = Residual(effectiveRequest, worst), limits = r.Joints, trials });
         }
         (byte[] Data, List<object> Changes) applied;
         try { applied = Plan.Apply(workScene, scope, edits.ToArray()); }
@@ -928,12 +1251,13 @@ static class FkSolve
         }
         var (data, changes) = applied;
         var candidate = workScene.Rebuild(data);
-        var audit = FkAudit.CheckDetailed(workScene, candidate, r, joints, original, trials);
+        var audit = FkAudit.CheckDetailed(workScene, candidate, effectiveRequest, joints, original, trials,
+            subordinateIkSubtree: rig.SubordinateIkSubtree, selfExcludedBones: rig.SelfExcludedBones);
         directed?.Verify(candidate, trials);
         var step = addedKeys > 0
             ? new Step(null, null, Bake: new BakeStep(bakeKeys!, edits.ToArray(), Hash(data)))
             : new Step(edits.ToArray(), null);
-        var next = book with { History = [..book.History, step] };
+        var next = book with { History = [.. book.History, step] };
         string nextRevision = Hash(Encode(next));
         string token = Hash(Encode(new { revision, request = r, nextRevision }));
         string pmIn = Hash(scene.Bytes), pmOut = Hash(data);
@@ -946,7 +1270,8 @@ static class FkSolve
             pmIn, pmOut,
             addedKeys > 0 ? bakeReport : null,
             degenerateFaces > 0 ? degenerateFaces : null,
-            warnings);
+            warnings,
+            snappedTargetPoint);
         var summary = new
         {
             revision, token, nextRevision, actor = r.Actor, mode = r.Mode,

@@ -8,7 +8,8 @@ record ContactRequest(string Source, float[] Point, float[] Axis,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float[]? TargetPoint = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Tolerance = null,
     string? TargetBone = null, int? Accessory = null, int? Vertex = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? TargetWorld = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? TargetWorld = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SnapToSurface = null);
 
 record ContactFrame(int Frame, ContactPoint Anchor, ContactPoint Target, ContactPoint Axis,
     ContactPoint Offset, ContactPoint LocalOffset, double Range, double? GazeDegrees,
@@ -24,10 +25,12 @@ sealed class Contact
     readonly double tolerance;
     readonly List<ContactFrame> frames = new(), selected = new();
 
-    public Contact(Template scene, ObservationRequest window, ContactRequest request, bool gazeOnly = false)
+    public Contact(Template scene, ObservationRequest window, ContactRequest request, bool gazeOnly = false,
+        IReadOnlySet<int>? selfExcludedBones = null)
     {
         this.window = window;
         this.request = request;
+        Require(request.SnapToSurface != true, "snapToSurface requires a contact mesh target");
         if (string.IsNullOrEmpty(request.Source) || !window.Tracks.Contains(request.Source) ||
             !scene.Tracks.TryGetValue(request.Source, out var sourceTrack) ||
             sourceTrack.Length == 0 || sourceTrack[0] is not PmmBoneKeyframe)
@@ -61,7 +64,7 @@ sealed class Contact
         }
         if (request.Vertex is int index)
             Require((uint)index < scene.Models[window.Actor].Model.Vertices.Count, "invalid source vertex");
-        geometry = new(scene, window, request, gazeOnly);
+        geometry = new(scene, window, request, gazeOnly, selfExcludedBones);
     }
 
     public ContactFrame Sample(PmmProjectPlayback playback)

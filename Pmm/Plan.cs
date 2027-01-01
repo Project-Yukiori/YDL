@@ -18,6 +18,8 @@ record Scope(int Actor, int Start, int End, string[] Tracks, Guard[] Locks,
 
 sealed class ScopeConverter : JsonConverter<Scope>
 {
+    sealed record ScopeLocksHolder(Guard[] Locks);
+
     static int ReadInt(ref Utf8JsonReader reader)
     {
         if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out int value))
@@ -57,13 +59,26 @@ sealed class ScopeConverter : JsonConverter<Scope>
         if (reader.TokenType != JsonTokenType.StartArray)
             throw new JsonException("expected lock array");
         var list = new List<Guard>();
+        int idx = 0;
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndArray) return list.ToArray();
             if (reader.TokenType != JsonTokenType.StartObject) throw new JsonException("expected lock object");
-            var guard = Workspace.DeserializeWithType<Guard>(ref reader, options)
-                ?? throw new JsonException("null lock");
-            list.Add(guard);
+            try
+            {
+                var guard = Workspace.DeserializeWithType<Guard>(ref reader, options)
+                    ?? throw new JsonException("null lock");
+                list.Add(guard);
+                idx++;
+            }
+            catch (JsonException j) when (Program.IsUnmappedPropertyException(j))
+            {
+                var wrapped = new JsonException(
+                    "The JSON property could not be mapped to any .NET member contained in type 'Guard'.",
+                    $"$.locks[{idx}].x", j.LineNumber, j.BytePositionInLine);
+                wrapped.Data["YdlDtoType"] = typeof(ScopeLocksHolder);
+                throw wrapped;
+            }
         }
         throw new JsonException("unexpected end of JSON array");
     }
@@ -158,19 +173,31 @@ record Edit(string Track, int Frame, string Action, double[] Values,
 record Book(string Format, string TemplateName, int Page, string Original, Dictionary<string, string> Files, Scope Scope, Step[] History,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AllowMissingDependencies = null);
 
+record PipelineStep(Step[] Steps, string Output);
+
 // Older sidecars use one edit array per step. Keep its wire representation and revision hash.
 [JsonConverter(typeof(StepConverter))]
 record Step(Edit[]? Edits, RetimeRequest? Timing, TransferKeys? Transfer = null, Reuse? Clip = null,
-    SpliceStep? Keys = null, DetachStep? Detach = null, GripStep? Grip = null, BakeStep? Bake = null);
+    SpliceStep? Keys = null, DetachStep? Detach = null, GripStep? Grip = null, BakeStep? Bake = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PipelineStep? Pipeline = null);
 
 sealed class StepConverter : JsonConverter<Step>
 {
+    sealed record PipelineStepEnvelope(PipelineStep Pipeline);
+
     public override Step Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
     {
         if (reader.TokenType == JsonTokenType.StartObject)
         {
             using var doc = JsonDocument.ParseValue(ref reader);
             var root = doc.RootElement;
+            if (root.TryGetProperty("pipeline",out _))
+            {
+                var env = Workspace.DeserializeWithType<PipelineStepEnvelope>(root, options)
+                    ?? throw new JsonException("invalid pipeline step");
+                if (env.Pipeline == null) throw new JsonException("invalid pipeline step");
+                return new(null,null,Pipeline:env.Pipeline);
+            }
             if (root.TryGetProperty("splice",out _))
                 return new(null,null,Keys:Workspace.DeserializeWithType<SpliceStep>(root, options)!);
             if (root.TryGetProperty("detach",out _))
@@ -195,7 +222,8 @@ sealed class StepConverter : JsonConverter<Step>
 
     public override void Write(Utf8JsonWriter writer, Step step, JsonSerializerOptions options)
     {
-        if (step.Keys != null) JsonSerializer.Serialize(writer,step.Keys,options);
+        if (step.Pipeline != null) JsonSerializer.Serialize(writer,new PipelineStepEnvelope(step.Pipeline),options);
+        else if (step.Keys != null) JsonSerializer.Serialize(writer,step.Keys,options);
         else if (step.Detach != null) JsonSerializer.Serialize(writer,step.Detach,options);
         else if (step.Grip != null) JsonSerializer.Serialize(writer,step.Grip,options);
         else if (step.Bake != null) JsonSerializer.Serialize(writer,step.Bake,options);
@@ -491,7 +519,9 @@ static class Plan
             {
                 case (PmmBoneKeyframe b, "localQuaternion"):
                     int trackActor = ActorOf(e.Track);
-                    var target = LocalRotation.Target(t, trackActor, e.Track, b.Rotation, v);
+                    int winStart = Math.Max(0, start - 1);
+                    int winEnd = tailHold ? int.MaxValue : Math.Max(end, b.Frame);
+                    var target = LocalRotation.Target(t, trackActor, e.Track, b.Rotation, v, winStart, winEnd);
                     if (i > 0) arcs.Add((trackActor, (PmmBoneKeyframe)keys[i - 1], b));
                     if (i + 1 < keys.Length) arcs.Add((trackActor, b, (PmmBoneKeyframe)keys[i + 1]));
                     before = LocalRotation.Components(b.Rotation);

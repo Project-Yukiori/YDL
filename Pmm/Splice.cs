@@ -217,7 +217,7 @@ static class Splice
             var updated=scene.Doc.Models.Single(m=>m.Index==a);
             Require(updated.LastFrame==newEnd,"project end would change");
         }
-        bool allowGrow=ops.Any(o=>o.Action is "append" or "upsert" or "cut");
+        bool allowGrow=ops.Any(o=>o.Action is "append" or "upsert" or "cut" or "envelope");
         Require(allowGrow ? newLast>=last : newLast==last,"project end would change");
         VerifyCopy(source.Bytes,scene.Bytes,patches);
         foreach (var part in parts) part.Verify(scene.Doc,source.Bytes,scene.Bytes);

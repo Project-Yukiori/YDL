@@ -14,16 +14,19 @@ sealed class DirectedFk
     readonly FkSolve.Joint[] joints;
     readonly PoseIntentRequest intent;
     readonly PoseIntent original;
+    readonly IReadOnlySet<int>? selfExcludedBones;
     readonly List<Candidate[]> rows = [];
     readonly List<PoseIntent.Measurement> baseline = [];
 
-    public DirectedFk(Template scene, Scope scope, SolveRequest request, FkSolve.Joint[] joints, PoseIntentRequest intent)
+    public DirectedFk(Template scene, Scope scope, SolveRequest request, FkSolve.Joint[] joints, PoseIntentRequest intent,
+        IReadOnlySet<int>? selfExcludedBones = null)
     {
         source = scene;
         this.scope = scope;
         this.request = request;
         this.joints = joints;
         this.intent = intent;
+        this.selfExcludedBones = selfExcludedBones;
         Require(request.Mode == "contact" && intent.Source == request.Goal.Source &&
             intent.Point.SequenceEqual(request.Goal.Point), "pose requires the contact anchor");
         Require(intent.Axis != null && intent.Limits?.FacingDegrees is >= 0 and <= 180,
@@ -73,17 +76,17 @@ sealed class DirectedFk
             var reader = Bind(scene);
             var measured = reader.Sample(p);
             var checks = reader.Add(measured,false);
-            var hit = FkSolve.Probe(scene,request,request.Goal).Sample(p);
+            var hit = FkSolve.Probe(scene, request, request.Goal, selfExcludedBones: selfExcludedBones).Sample(p);
             bool ok = checks.Values.All(x => x == true) && measured.Target == m.Target &&
                 measured.FacingFrame == m.FacingFrame && hit.Target == contact.Target &&
-                FkAudit.MeetsGoal(request,hit,hit.Range);
+                FkAudit.MeetsGoal(request, hit, hit.Range);
             string? protection = null;
             if (ok)
             {
                 foreach (var spec in request.Protect ?? [])
                 {
-                    var old = FkSolve.Probe(source,request,spec).Sample(playback);
-                    var current = FkSolve.Probe(scene,request,spec).Sample(p);
+                    var old = FkSolve.Probe(source, request, spec, selfExcludedBones: selfExcludedBones).Sample(playback);
+                    var current = FkSolve.Probe(scene, request, spec, selfExcludedBones: selfExcludedBones).Sample(p);
                     try { FkAudit.Watch(old,current,spec); }
                     catch (SolveFailure failure)
                     {

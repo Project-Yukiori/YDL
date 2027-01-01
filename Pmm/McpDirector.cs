@@ -146,7 +146,7 @@ internal sealed class McpDirector : IMcpBridge
 
         Add<PatchPreviewArgs>("patch_preview", "Evaluate native PMM edits in memory and emit a domain-separated director approval token. No file is created.");
         Add<RetimePreviewArgs>("retime_preview", "Evaluate timeline retiming and optional contact/surface protection in memory. No file is created.");
-        Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving in memory and emit a domain-separated director approval token. No file is created.");
+        Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving (contact, gaze, targetWorld, self-contact, snapToSurface, optional subordinate IK) in memory and emit a domain-separated director approval token. No file is created.");
         Add<RenderFramesMcpArgs>("render_frames", "Render PNG frames (and optional contact sheet) into a confined new subdirectory under ydl-renders/ in the project directory.", false);
         Add<RenderMorphSheetMcpArgs>("render_morph_sheet", "Render a single-actor facial morph contact sheet with physicsMode off, auto front-portrait framing, Unicode f<idx> labels, and auto-pagination into a confined new subdirectory under ydl-renders/ in the project directory.", false);
         if (args.Length == 3) return;
@@ -180,9 +180,9 @@ internal sealed class McpDirector : IMcpBridge
             Arg(e != null && e.Track != null && e.Action != null && e.Values != null);
     }
 
-    static void ValidateContact(ContactRequest? c) =>
+    static void ValidateContact(ContactRequest? c, bool allowSnapToSurface = false) =>
         Arg(c != null && c.Source != null && c.Point != null && c.Axis != null &&
-            (c.TargetPoint != null || c.TargetWorld != null));
+            (c.TargetPoint != null || c.TargetWorld != null || (allowSnapToSurface && c.SnapToSurface == true)));
 
     static void ValidatePoseReference(PoseReference? r) =>
         Arg(r != null && r.Frame != null && r.Point != null);
@@ -293,12 +293,12 @@ internal sealed class McpDirector : IMcpBridge
     static void ValidateSolve(SolveRequest? req)
     {
         Arg(req != null && req.Revision != null && req.Mode != null && req.Joints != null);
-        ValidateContact(req!.Goal);
+        ValidateContact(req!.Goal, allowSnapToSurface: true);
         foreach (var j in req.Joints)
             Arg(j != null && j.Track != null && j.Axis != null);
         if (req.Protect != null)
             foreach (var p in req.Protect)
-                ValidateContact(p);
+                ValidateContact(p, allowSnapToSurface: false);
         if (req.PoseIntent != null) ValidatePoseIntent(req.PoseIntent);
         if (req.AllowAppendFollowers != null)
             Arg(req.AllowAppendFollowers.All(t => t != null));
@@ -981,7 +981,7 @@ internal sealed class McpDirector : IMcpBridge
     }
 
     static readonly Regex SafeIndependentFkRigRegex = new(
-        @"\Arequires independent FK rig \((?:unsupported bone flags|append cycle or feedback|coupled intermediate append|ik coupled|bone morph coupled|external append dependent: (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10})(?:, (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10}))*(?:(?:, | )?\.\.\.)?)\)\z",
+        @"\Arequires independent FK rig \((?:unsupported bone flags|append cycle or feedback|coupled intermediate append|ik coupled(?:: (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10})(?:, (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10}))*(?:(?:, | )?\.\.\.)?)?|bone morph coupled|external append dependent: (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10})(?:, (?:m[0-9]{1,10}/b[0-9]{1,10}|pmx#[0-9]{1,10}))*(?:(?:, | )?\.\.\.)?)\)\z",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(200));
 
@@ -1152,6 +1152,12 @@ internal sealed class McpDirector : IMcpBridge
             "invalid contact tolerance" => "invalid contact tolerance",
             "invalid contact vector" => "invalid contact vector",
             "targetWorld is only supported in gaze mode" => "targetWorld is only supported in gaze mode",
+            "snapToSurface requires a contact mesh target" => "snapToSurface requires a contact mesh target",
+            "self-contact target moves with solved chain" => "self-contact target moves with solved chain",
+            "singular contact target" => "singular contact target",
+            "select a different target actor" => "select a different target actor",
+            "unknown target bone" => "unknown target bone",
+            "unknown target accessory" => "unknown target accessory",
             "select one contact target" => "select one contact target",
             "degenerate PMX axis" => "degenerate PMX axis",
             "requires normalized single-axis FK keys" => "requires normalized single-axis FK keys",
