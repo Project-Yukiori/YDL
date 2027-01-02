@@ -77,7 +77,7 @@ dotnet $cli camera camera-result/orbit/take.ydlp camera-result/orbit/view.json
 - **请求参数**：
   - `minShotFrames`（默认 `60`）：单镜最短帧数下限，低于该值触发 `SHORT_CUT`；
   - `maxCutsPer1000Frames`（默认 `6.0`）：每千帧允许的最大切镜密度，超限触发 `HIGH_CUT_DENSITY`；
-  - `minOutOfFrameFrames`（默认 `5`）：角色世界包围盒连续出框触发 `ACTOR_OUT_OF_FRAME` 的最小帧数；
+  - `minOutOfFrameFrames`（默认 `5`）：角色世界包围盒连续出框触发 `ACTOR_OUT_OF_FRAME` 的最小帧数；出框与过小构图均只统计同镜头内帧号连续的实际样本，未采样帧会中断计数；
   - `microZoomMaxDelta`（默认 `4.0`）：同镜内小幅往返或无目的微缩放的距离变动阈值（触发 `MICRO_ZOOM`）；
   - `microJitterMaxDeg`（默认 `2.5`）：同镜内小幅抖动转角阈值（触发 `MICRO_JITTER`）；
   - `maxContinuousOrbitDeg`（默认 `180.0`）：单镜内连续绕主体旋转角度上限，超限触发 `EXCESSIVE_ORBIT_SPIN`；

@@ -72,7 +72,7 @@ dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
 若单轴求解的边界保护帧（`start`、`end - 1`）或窗外紧邻参考帧（`start - 1`、`end`）带有复合多轴旋转，或同骨多轴（如 2 轴 `[Y, X]` / 3 轴 `[Z, X, Y]`）求解紧接 `splice` 写入 `rotationDeg`（XYZ）过渡键的边界/保护帧，默认（`allowMultiAxisNeighbors: false`）会按严格流形校验直接拒绝（单轴报 `requires normalized single-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)`，2 轴离面边界键报 `requires normalized multi-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)`）；可在 `SolveRequest` 顶层显式开启可选字段 `"allowMultiAxisNeighbors": true`：
 
 - 单轴求解中，起止保护帧（`start` 与 `end - 1`）及其窗外邻帧（`start - 1` 与 `end`）均在有限单位四元数上执行 **swing-twist 投影**至当前求解轴用于连续性校验（对未打键的窗外邻帧同时核验其两侧原生键为有限单位四元数），同时**原样保留起止保护帧的存储字节不变**，而内部求解帧 `[start + 1, end - 2]` 仍严格保持单轴；此外，起止边界 `start -> start + 1` 与 `end - 2 -> end - 1` 的真实 3D 四元数测地步长仍受 `maxStep` 严格约束，避免离面大幅跳变被投影掩盖；
-- 同骨多轴求解中开启 `allowMultiAxisNeighbors: true` 时，在保持起止保护键字节不变的前提下，对 2 轴执行最近测地投影并校验边界真实 3D 步长不超过 `maxStep`，对 3 轴在万向锁附近连续求值并满足关节限位；
+- 同骨多轴求解中开启 `allowMultiAxisNeighbors: true` 时，在保持起止保护键字节不变的前提下，对 2 轴执行最近测地投影并校验边界真实 3D 步长不超过 `maxStep`，对 3 轴在万向锁附近连续求值并满足关节限位。内部键按时间顺序解码，首个内部键投影时没有参考角，后续投影只参考前一内部键；
 - 默认 `false` 时与原严格校验 100% 一致；非单位/非有限四元数仍拒绝，半圈或纯 180° 摆动歧义仍拒绝（`ambiguous rotation arc`）。标准 FK 求解与 `poseIntent` 求解均支持该开关。
 
 角度范围含两端。PMM 用单精度四元数存储旋转。仅当读回角度越过端点且四元数与该端点写入的值逐分量相等时，按端点角度检查。相邻的其他可表示值仍按实测角度检查。连续性检查对窗外邻帧优先读取原生键，没有键时直接采样同一局部轨道和插值曲线，避免父骨旋转影响单轴判断。

@@ -924,6 +924,15 @@ if renderer_mode != "cpu" and have_ff:
     assert cs_v is not None and cs_v["frameCount"] == 4, cs_v
     assert_valid_png(cs_video_png, expected_sha256=cs_v["sha256"])
 
+    # Start at zero and exceed one fixed-pose initialization batch.
+    warm_req = save_json(s4_dir / "warm.json", dict(
+        startFrame=0, endFrame=4, fps=30, width=640, height=360,
+        encoder="h264", style="mmd", physicsMode="bepu", preRollFrames=75))
+    warm = cli("render-video", bepu_indoor_pma, warm_req, s4_dir / "warm.mp4")
+    assert warm["simulationTicks"] == (75 + 4) * 4, warm
+    assert warm["completedFrames"] == warm["validation"]["frames"] == 5 and warm["validation"]["decoded"], warm
+    passed("Suite 4B: full pre-roll at frame zero without extra output frames")
+
     # Regression: render-video with physicsMode="off" (kinematic 5-frame H.264 clip)
     out_kinematic_mp4 = s4_dir / "take_kinematic.mp4"
     vid_kin_req = save_json(s4_dir / "vid_kinematic.json", dict(

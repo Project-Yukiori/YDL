@@ -719,7 +719,7 @@ def build_dbone_foot_pmx(name: str = "DBoneFootRig") -> bytes:
     return build_pmx(name=name, english_name=name, vertices=verts, faces=faces, bones=bones)
 
 
-def build_pendulum_cloth_pmx(name: str = "PendulumCloth") -> bytes:
+def build_pendulum_cloth_pmx(name: str = "PendulumCloth", *, bob_y: float = 10.5) -> bytes:
     """Horizontal dynamic pendulum cloth at y=10.5 extending +1.6u in +Z so gravity swings it downward
     during preRollFrames at start=0, separating preRollFrames=30 from preRollFrames=0."""
     verts: list[tuple[float, float, float, float, float, float, float, float, int]] = []
@@ -737,7 +737,7 @@ def build_pendulum_cloth_pmx(name: str = "PendulumCloth") -> bytes:
         ("振子布",   "pendulum",   (0.0, 10.5, 1.5),  1, 1, 0x1A, b""),  # 2
     ]
     add_box(-1.0, 1.0, 9.0, 13.0, -0.7, 0.7, 1)
-    add_box(-0.25, 0.25, 10.25, 10.75, 2.85, 3.35, 2)  # bob centered at (0, 10.5, 3.1)
+    add_box(-0.25, 0.25, bob_y - 0.25, bob_y + 0.25, 2.85, 3.35, 2)
     rigid_bodies = [
         ("TorsoStatic", 1, 0, 0xFFFD, 1, (1.0, 1.8, 0.7), (0.0, 11.0, 0.0), ZERO_V,
          1.0, 0.5, 0.5, 0.0, 0.5, 0),
@@ -1654,6 +1654,40 @@ def suite_3_physics():
     )
     passed("Suite 3e (R1): observe.physics preRollFrames=30 at start==0 measurably settles pendulum vs preRollFrames=0")
 
+    if os.environ.get("YDL_RENDERER") == "modern-v2":
+        # A static timeline lets us compare held pre-roll to normal playback from zero.
+        side = d / "side.pmm"
+        cli("init-pmm", save_json(d / "side.json", dict(
+            codepage=932, endFrame=10, seedEndFrameKeys=True, actors=[dict(path=pend_pmx.name)],
+            camera=dict(lookAt=[0, 10, 1], angleDeg=[0, 90, 0], distance=-12, fov=40))), side)
+        frames = [0, 2, 10]
+        poses = {}
+        for count in (0, 10, 300):
+            rendered = cli("render-frames", side, 932, save_json(d / f"warm_{count}.json", dict(
+                frames=frames, width=480, height=360, preRollFrames=count, physicsMode="bepu")),
+                d / f"warm_{count}", env=dict(os.environ))
+            assert [f["frame"] for f in rendered["frames"]] == frames
+            poses[count] = [f["sha256"] for f in rendered["frames"]]
+        assert len({poses[n][0] for n in poses}) == 3, poses
+        assert poses[10] == [poses[0][-1]] * 3, poses
+        assert len(set(poses[300])) == 1, poses
+        passed("Suite 3e: D3D12 pre-roll holds frame zero and preserves source frames")
+
+    # The mesh's rest offset below the origin is not floor penetration.
+    low_pmx = d / "low.pmx"
+    low_pmx.write_bytes(build_pendulum_cloth_pmx("Low", bob_y=-0.5))
+    low_pmm = d / "low.pmm"
+    cli("init-pmm", save_json(d / "low.json", dict(codepage=932, endFrame=10, seedEndFrameKeys=True,
+        actors=[dict(path=low_pmx.name)])), low_pmm)
+    low_book = import_book(d, low_pmm, "low", tracks=["m0/b0"], end=11)
+    low = cli("observe", low_book, save_json(d / "low_obs.json", dict(
+        actor=0, tracks=["m0/b0"], start=0, end=1,
+        physics=dict(preRollFrames=0, floorY=1.0, detail=True))), env=CPU_ENV)["physics"]
+    sample = low["samples"][0]
+    peak = next(i for i in low["intervals"] if i["code"] == "PHYSICS_FLOOR_PENETRATION")
+    assert peak["peakValue"] == sample["maxFloorPenetration"] == 1.0, (peak, sample)
+    passed("Suite 3e: floor interval peak excludes below-origin rest offset")
+
     # 3f (R1 regression): Non-colliding PMX rigid body group mask (group 0 mask=0xFFFD vs group 1 mask=0xFFFE)
     #     ribbon sagging into torso at calm rest -> 0 false PHYSICS_BODY_PENETRATION!
     mask_pmx = d / "noncolliding_mask.pmx"
@@ -2052,6 +2086,13 @@ def suite_5_camera_craft():
     assert cr_par["summary"]["outOfFrameIntervals"] >= 1, cr_par["summary"]
     assert cr_par["summary"]["parentedManualDrift"] is True, cr_par["summary"]
     passed("Suite 5b: camera.craft parented manual drift & out-of-frame detection")
+
+    for name, selection in (("step", dict(step=2)), ("gaps", dict(frames=[10, 11, 14, 15]))):
+        sparse = cli("camera", parent_book, save_json(d / f"sparse_{name}.json", dict(
+            actor=0, start=10, end=16, points=cam_points, craft={}, **selection)))["craft"]
+        assert sparse["metrics"]["outOfFrameSampleCount"] == (3 if name == "step" else 4), sparse
+        assert sparse["summary"]["outOfFrameIntervals"] == 0, sparse
+    passed("Suite 5b: sparse coverage never bridges unsampled frames")
 
     # 5c: Rapid <60f cuts, high cut density, micro-zoom, micro-jitter, and continuous 240 deg orbit spin
     chaos_pmm = d / "chaos_cam.pmm"

@@ -421,7 +421,7 @@ internal static class PhysicsAudit
                             if (effectiveDepth > floorPenDepth)
                             {
                                 RecordFinding(rec.Findings, CodeFloorPenetration, dv.MaterialIndex, dv.MaterialName,
-                                    dv.RigidBodyGroup, depth, dv.VertexIndex);
+                                    dv.RigidBodyGroup, effectiveDepth, dv.VertexIndex);
                             }
                         }
 

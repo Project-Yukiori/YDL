@@ -264,7 +264,7 @@ internal static class CameraCraftAudit
                 }
             }
 
-            if (state != runState || shotIdx != runShotIdx)
+            if (state != runState || shotIdx != runShotIdx || s.Frame != runLastFrame + 1)
             {
                 FlushCoverageRun();
                 runState = state;

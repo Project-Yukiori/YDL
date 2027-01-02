@@ -1122,6 +1122,23 @@ static class FkSolve
         return (specs, rig);
     }
 
+    internal static HashSet<int> DecodeMultiAxisInterior(Dictionary<int, PmmBoneKeyframe> keys,
+        int first, int end, Vector3[] axes, JointLimit[] limits, Dictionary<int, double[]> decodedAngles)
+    {
+        var strictKeys = new HashSet<int>();
+        double[]? previous = null;
+        for (int f = first; f < end; f++)
+        {
+            if (MultiAxis.TryStrictAngles(keys[f].Rotation, axes, limits, out var angles))
+                strictKeys.Add(f);
+            else
+                angles = MultiAxis.ProjectedNeighborAngles(keys[f].Rotation, axes, previous, limits);
+            decodedAngles[f] = angles;
+            previous = angles;
+        }
+        return strictKeys;
+    }
+
     internal static Joint[] Bind(Template scene, Scope scope, SolveRequest r) =>
         BindWithRig(scene, scope, r).Joints;
 
@@ -1169,32 +1186,7 @@ static class FkSolve
             }
             else
             {
-                strictKeys = new HashSet<int>();
-                for (int f = r.Start + 1; f < r.End - 1; f++)
-                {
-                    if (MultiAxis.TryStrictAngles(keys[f].Rotation, spec.Axes, spec.Limits, out var strictAng))
-                    {
-                        decodedAngles[f] = strictAng;
-                        strictKeys.Add(f);
-                    }
-                }
-                double[]? firstStrict = null;
-                for (int f = r.Start + 1; f < r.End - 1; f++)
-                {
-                    if (decodedAngles.TryGetValue(f, out var a)) { firstStrict = a; break; }
-                }
-                double[]? prevRef = firstStrict;
-                for (int f = r.Start + 1; f < r.End - 1; f++)
-                {
-                    if (decodedAngles.TryGetValue(f, out var existing))
-                    {
-                        prevRef = existing;
-                        continue;
-                    }
-                    var ang = MultiAxis.ProjectedNeighborAngles(keys[f].Rotation, spec.Axes, prevRef, spec.Limits);
-                    decodedAngles[f] = ang;
-                    prevRef = ang;
-                }
+                strictKeys = DecodeMultiAxisInterior(keys, r.Start + 1, r.End - 1, spec.Axes, spec.Limits, decodedAngles);
                 double[] startRef = decodedAngles[r.Start + 1];
                 double[] endRef = decodedAngles[r.End - 2];
                 decodedAngles[r.Start] = MultiAxis.ProjectedNeighborAngles(keys[r.Start].Rotation, spec.Axes, startRef, spec.Limits);

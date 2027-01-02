@@ -41,7 +41,7 @@
 
 - **`"bepu"`**（默认）：启用纯托管 .NET `BepuPhysics 2.4.0` 的 **`BepuMmd`** 刚体模拟运行时，不需要任何原生 C++ 动态库。`render-frames` 与 `render-video` 在输出中汇报 `"physicsBackend": "BepuMmd"`。仅支持硬件 D3D12 路径；在 `YDL_RENDERER=cpu` 下会被明确拒绝。
 - **`"off"`**：纯运动学求值，不启动刚体物理，输出中汇报 `"physicsBackend": "off"`。
-- **`preRollFrames`**（整数，默认 `0`，范围 `0..300`）：在首帧前预跑的物理安定帧数；当 `physicsMode == "off"` 且 `preRollFrames > 0` 时直接拒绝。
+- **`preRollFrames`**（整数，默认 `0`，范围 `0..300`）：按源时间轴每秒 30 帧预跑，视频从首个输出帧回推，单帧渲染从各目标帧分别回推。早于第 0 帧的部分保持第 0 帧姿态，每帧额外进行 4 个物理步，不移动镜头或输出时间戳。视频的 `simulationTicks` 包括这些步数；当 `physicsMode == "off"` 且 `preRollFrames > 0` 时直接拒绝。
 
 ### 3. 室内面光源自动合成（`--indoor-lights` / `indoorLights`）
 

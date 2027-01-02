@@ -336,6 +336,28 @@ static class FkPoseChecks
             Check(threwStrict && threwSample, $"3-axis gimbal singularity theta1={theta1} throws SolveFailure");
         }
 
+        // Changing a later regular key cannot choose an earlier gimbal branch.
+        {
+            Vector3[] axes = [x, y, z];
+            JointLimit[] limits = [new("test", 0, "X", -120, 120), new("test", 0, "Y", -120, 120),
+                new("test", 0, "Z", -120, 120)];
+            var singular = MultiAxis.Compose(axes, [0, 90, 0], Quaternion.Identity);
+            foreach (double tail in new[] { -30.0, 30.0 })
+            {
+                var keys = new Dictionary<int, PmmBoneKeyframe>
+                {
+                    [1] = new() { Rotation = singular },
+                    [2] = new() { Rotation = singular },
+                    [3] = new() { Rotation = MultiAxis.Compose(axes, [tail, 75, tail], Quaternion.Identity) }
+                };
+                var decoded = new Dictionary<int, double[]>();
+                var strict = FkSolve.DecodeMultiAxisInterior(keys, 1, 4, axes, limits, decoded);
+                Check(strict.SetEquals([3]) && decoded[1].SequenceEqual(decoded[2]) &&
+                    Math.Abs(decoded[1][0]) < 1e-6 && Math.Abs(decoded[1][2]) < 1e-6,
+                    $"leading singular keys ignore future strict rotation {tail}");
+            }
+        }
+
         // 6. Multi-axis boundary continuity in FkPosePath.Select (2-DOF and 3-DOF with outer neighbors).
         static FkPoseSearch.Candidate MultiKey(double[] angles) =>
             new(angles, 0, 0, angles.Count(a => a != 0), angles.Sum(Math.Abs), 120 - angles.Max(Math.Abs));

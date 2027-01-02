@@ -527,14 +527,14 @@ internal static class YukioriRender
                 {
                     foreach (int f in resolvedFrames)
                     {
-                        uint effectivePreRoll = (uint)Math.Min(opts.PreRollFrames, f);
+                        var preRoll = session.PlanRenderPreRoll(opts.PreRollFrames, f);
                         var plan = new OfflineFramePlan(
                             opts.Width,
                             opts.Height,
                             new OfflineFrameRate(30),
                             (uint)f,
                             (uint)f,
-                            effectivePreRoll,
+                            preRoll.MotionFrames,
                             includeEndFrame: true);
 
                         OfflineFrameRunner.RunProjectAsync(
@@ -543,6 +543,7 @@ internal static class YukioriRender
                             async (offlineFrame, token) =>
                             {
                                 using var lease = await CaptureCheckedAsync(renderer, offlineFrame, token).ConfigureAwait(false);
+                                preRoll.VerifySettled();
                                 SaveCapturedFrame(f, lease);
                             },
                             sceneInputRequests: sceneInputRequests,
@@ -873,14 +874,14 @@ internal static class YukioriRender
             byte bgG = (byte)Math.Clamp((int)MathF.Round(session.Settings.BackgroundGreen * 255f), 0, 255);
             byte bgB = (byte)Math.Clamp((int)MathF.Round(session.Settings.BackgroundBlue * 255f), 0, 255);
 
-            uint effectivePreRoll = (uint)Math.Min(preRollFrames, startFrame);
+            var preRoll = session.PlanRenderPreRoll(preRollFrames, startFrame);
             var plan = new OfflineFramePlan(
                 width,
                 height,
                 new OfflineFrameRate(fps),
                 (uint)startFrame,
                 (uint)endFrame,
-                effectivePreRoll,
+                preRoll.MotionFrames,
                 includeEndFrame: true);
 
             bool hasPaletteReceiver = HasPaletteReceiver(session);
@@ -976,6 +977,7 @@ internal static class YukioriRender
                 throw new InvalidDataException("video export failed");
             }
 
+            preRoll.VerifySettled();
             if (sink.Validation is not { Decoded: true } validation)
                 throw new InvalidDataException("FFmpeg output validation failed");
 
@@ -1048,7 +1050,7 @@ internal static class YukioriRender
                 StartFrame: startFrame,
                 EndFrame: endFrame,
                 CompletedFrames: exportResult.CompletedFrames,
-                SimulationTicks: exportResult.SimulationTicks,
+                SimulationTicks: exportResult.SimulationTicks + preRoll.HeldTicks,
                 IndoorLightsAdded: indoorLightsAdded,
                 ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 3),
                 Sha256: sha256,
