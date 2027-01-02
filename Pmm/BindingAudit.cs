@@ -8,10 +8,11 @@ static class BindingAudit
     public sealed record Row(string Id, PmmString Raw, IReadOnlyList<PmmNameCandidate> Meanings,
         Target[] Candidates, string? Previous, LocalAxisBasis? LocalAxis = null)
     {
+        public string DisplayName => Meanings is [var only] ? only.Value : Raw.Value;
         public string RawHex => Convert.ToHexString(Raw.RawBytes.ToArray());
         public object Readings => Meanings.Select(c => new { page = c.AnsiCodePage, name = c.Value });
-        public Template.Binding? Binding { get; } = Candidates is [var match] && Previous == null
-            ? new(Id, Raw.Value, match.Index, match.Name, LocalAxis) : null;
+        public Template.Binding? Binding => Candidates is [var match] && Previous == null
+            ? new(Id, DisplayName, match.Index, match.Name, LocalAxis) : null;
         public int DistinctCandidateNames => Candidates.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count();
         public bool IsAmbiguousEncoding => Candidates.Length > 1 && DistinctCandidateNames > 1;
         public bool IsDuplicateOnly => Binding == null && Candidates.Length > 0 && DistinctCandidateNames == 1;
@@ -19,7 +20,7 @@ static class BindingAudit
         // The first-error CLI contract predates the full report.
         public object Failure(int actor) => new
         {
-            actor, id = Id, name = Raw.Value, rawHex = RawHex, readings = Readings,
+            actor, id = Id, name = DisplayName, rawHex = RawHex, readings = Readings,
             candidates = Candidates.Select(c => new { name = c.Name, index = c.Index }), previous = Previous
         };
     }
@@ -82,7 +83,7 @@ static class BindingAudit
             if (issues.Count > 0) affected++;
             return new
             {
-                row.Id, name = row.Raw.Value, row.RawHex, row.Readings, issues, row.Previous,
+                row.Id, name = row.DisplayName, row.RawHex, row.Readings, issues, row.Previous,
                 binding = issues.Count == 0 ? row.Binding : null,
                 candidates = model == null ? Array.Empty<object>() : row.Candidates.Select(c => Describe(model, kind, c)).ToArray()
             };
@@ -102,7 +103,7 @@ static class BindingAudit
             var morphs = Table(m.Index, "f", m.MorphNames, pmx, pmx?.Morphs.Select(f => f.Name), out bool morphsOk, out int morphIssueCount);
             return new
             {
-                m.Index, name = m.Name.Value, record = ExternalPmx.Record(m), external = chosen != null,
+                m.Index, name = PmmText.Display(m.Name), record = ExternalPmx.Record(m), external = chosen != null,
                 status, sha256, modelName = pmx?.Name, unique = bonesOk && morphsOk, bones, morphs,
                 boneCount = bones.Length, boneIssueCount, morphCount = morphs.Length, morphIssueCount
             };

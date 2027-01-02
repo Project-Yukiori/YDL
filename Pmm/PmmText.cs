@@ -3,12 +3,13 @@ using Yukiori.Formats;
 using static Template;
 
 // The writer preserves raw fields, so a byte-exact round trip alone cannot certify decoded names.
-sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Invalid936, long? FirstDifference)
+sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Invalid936, long? FirstDifference,
+    int NameFallbacks = 0)
 {
     public object Summary() => new
     {
         status = Status, codePage = CodePage, invalid932 = Invalid932, invalid936 = Invalid936,
-        firstDifference = FirstDifference
+        firstDifference = FirstDifference, nameFallbacks = NameFallbacks
     };
 
     internal sealed class Failure(string message, PmmText detail) : Exception(message)
@@ -18,13 +19,7 @@ sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Inva
 
     static IEnumerable<PmmString> Fields(PmmDocument doc)
     {
-        foreach (var m in doc.Models)
-        {
-            yield return m.Name;
-            yield return m.EnglishName;
-            yield return m.Path;
-            foreach (var field in m.BoneNames.Concat(m.MorphNames)) yield return field;
-        }
+        foreach (var m in doc.Models) yield return m.Path;
         foreach (var name in doc.AccessoryNames) yield return name;
         foreach (var a in doc.Accessories)
         {
@@ -36,57 +31,90 @@ sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Inva
         yield return doc.Settings.ImagePath;
     }
 
-    static string? Decode(Encoding encoding, byte[] bytes, int length, long offset, ref long? invalid)
+    static string? Decode(Encoding encoding, byte[] bytes)
     {
-        if (invalid != null) return null;
-        try { return encoding.GetString(bytes, 0, length); }
-        catch (DecoderFallbackException)
-        {
-            invalid = offset;
-            return null;
-        }
+        try { return encoding.GetString(bytes); }
+        catch (DecoderFallbackException) { return null; }
     }
 
     public static (PmmDocument Doc, PmmText Encoding) Read(byte[] bytes, int? page)
     {
         Require(page is null or 932 or 936, "expected auto, 932 or 936");
         var doc = Parse(bytes, page ?? 932);
-        var evidence = Analyze(doc);
-        var status = evidence.Status;
-        int? valid = evidence.CodePage;
-        if (status == "invalid")
-            throw new Failure("invalid or mixed PMM text, neither 932 nor 936 decodes every field", evidence);
-        if (page == null && status == "ambiguous")
+        var evidence = Analyze(doc, page);
+        if (evidence.Status == "invalid")
+            throw new Failure("invalid PMM text or inconsistent resource encoding", evidence);
+        if (evidence.CodePage == null && evidence.Status != "equivalent")
             throw new Failure("ambiguous PMM text, verify the source and specify 932 or 936", evidence);
-        if (page != null && valid != null && page != valid)
-            throw new Failure($"invalid PMM text for {page}, check {valid} before continuing", evidence);
-        int selected = page ?? valid ?? 932;
+        int selected = evidence.CodePage ?? 932;
+        if (page != null && page != selected)
+            throw new Failure($"invalid PMM text for {page}, check {selected} before continuing", evidence);
         return (doc.AnsiCodePage == selected ? doc : Parse(bytes, selected), evidence with { CodePage = selected });
     }
 
-    internal static PmmText Analyze(PmmDocument doc)
+    // A display alias or a track may be stored in the alternate page by init-pmm.
+    // The displayed text is separate from the writer's byte-preserving PmmString.
+    internal static string Display(PmmString field)
     {
-        var jp = LegacyAnsiEncoding.Create(932);
-        var cn = LegacyAnsiEncoding.Create(936);
-        long? invalid932 = null, invalid936 = null, different = null;
-        foreach (var field in Fields(doc))
-        {
-            var raw = field.RawBytes.ToArray();
-            int nul = Array.IndexOf(raw, (byte)0);
-            int length = nul < 0 ? raw.Length : nul;
-            var a = Decode(jp, raw, length, field.Offset, ref invalid932);
-            var b = Decode(cn, raw, length, field.Offset, ref invalid936);
-            if (a != null && b != null && a != b) different ??= field.Offset;
-            if (invalid932 != null && invalid936 != null) break;
-        }
+        var candidates = Yukiori.Application.PmmNameResolver.DecodeCandidates(field);
+        return candidates is [var only] ? only.Value : field.Value;
+    }
 
-        string status = (invalid932, invalid936) switch
+    sealed class Probe
+    {
+        public long? Invalid932, Invalid936, Different;
+        public int Fallback932, Fallback936;
+        public bool Broken;
+        public bool Mixed => Invalid932 != null && Invalid936 != null;
+        public int? Unique => Mixed ? null : Invalid932 != null ? 936 : Invalid936 != null ? 932 : null;
+
+        public Probe(IEnumerable<PmmString> fields)
         {
-            (null, null) => different == null ? "equivalent" : "ambiguous",
-            (not null, not null) => "invalid",
-            _ => "unique"
+            var jp = LegacyAnsiEncoding.Create(932);
+            var cn = LegacyAnsiEncoding.Create(936);
+            foreach (var field in fields)
+            {
+                var raw = field.RawBytes.TakeWhile(b => b != 0).ToArray();
+                var a = Decode(jp, raw);
+                var b = Decode(cn, raw);
+                if (a == null) { Invalid932 ??= field.Offset; Fallback932++; }
+                if (b == null) { Invalid936 ??= field.Offset; Fallback936++; }
+                if (a == null && b == null) Broken = true;
+                if (a != null && b != null && a != b) Different ??= field.Offset;
+            }
+        }
+    }
+
+    internal static PmmText Analyze(PmmDocument doc, int? page)
+    {
+        var resources = new Probe(Fields(doc));
+        var names = new Probe(doc.Models.SelectMany(m => new[] { m.Name, m.EnglishName }));
+        var tracks = new Probe(doc.Models.SelectMany(m => m.BoneNames.Concat(m.MorphNames)));
+        long? difference = resources.Different ?? names.Different ?? tracks.Different;
+        PmmText Evidence(string status, int? selected, int fallbacks = 0) =>
+            new(status, selected, resources.Invalid932 ?? names.Invalid932 ?? tracks.Invalid932,
+                resources.Invalid936 ?? names.Invalid936 ?? tracks.Invalid936, difference, fallbacks);
+
+        if (resources.Mixed || names.Broken || tracks.Broken) return Evidence("invalid", null);
+
+        // A name cannot disambiguate two different resource paths. Never open either on auto.
+        bool ambiguous = resources.Unique == null && resources.Different != null;
+        int? required = resources.Unique ?? (ambiguous ? null : names.Unique);
+        int? selected = required ?? page;
+        bool mixed = names.Mixed || tracks.Mixed;
+        if (required == null && !ambiguous)
+        {
+            ambiguous = names.Different != null || (tracks.Unique == null && tracks.Different != null);
+            if (!ambiguous && !mixed) selected ??= tracks.Unique;
+        }
+        int fallbacks = selected switch
+        {
+            936 => names.Fallback936 + tracks.Fallback936,
+            932 => names.Fallback932 + tracks.Fallback932,
+            _ => 0
         };
-        int? valid = status == "unique" ? (invalid932 == null ? 932 : 936) : null;
-        return new(status, valid, invalid932, invalid936, different);
+        string status = ambiguous ? "ambiguous" : mixed || fallbacks > 0 ? "mixed"
+            : required != null || tracks.Unique != null ? "unique" : "equivalent";
+        return Evidence(status, selected, fallbacks);
     }
 }

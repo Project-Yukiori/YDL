@@ -72,7 +72,24 @@ def encoding():
     assert path.read_bytes() == broken
     path.write_bytes(broken[:-300])
     cli("assets", path, "auto", fail=True)
-    print("PASS readback encoding, ambiguous and damaged fields")
+    rig(out / "Mixed.pmx", [("测", "", (1, 1, 0), 0), ("ｱ", "", (2, 1, 0), 0)])
+    mixed = out / "mixed.pmm"
+    recipe = dict(codepage=936, actors=[dict(path="Mixed.pmx")], endFrame=20)
+    cli("init-pmm", request(recipe), mixed)
+    source = mixed.read_bytes()
+    assert cli("assets", mixed, "auto", fail=True)["encoding"]["status"] == "mixed"
+    bindings = cli("bindings", mixed, 936)
+    assert bindings["unique"] and bindings["encoding"]["nameFallbacks"] == 1
+    assert [b["name"] for b in bindings["actors"][0]["bones"][-2:]] == ["测", "ｱ"]
+    assert cli("inspect", mixed, 936)["encoding"]["status"] == "mixed"
+    scope = dict(actor=0, tracks=["m0/b0"], start=0, end=21, locks=[])
+    cli("import", mixed, 936, request(scope), out / "mixed.ydlp")
+    cli("export", out / "mixed.ydlp", out / "mixed-copy.pmm")
+    assert mixed.read_bytes() == source == (out / "mixed-copy.pmm").read_bytes()
+    damaged = out / "broken-track.pmm"
+    damaged.write_bytes(source.replace(bytes([1, 0xb1]), bytes([1, 0x81]), 1))
+    assert cli("bindings", damaged, 936, fail=True)["encoding"]["status"] == "invalid"
+    print("PASS readback encoding, ambiguous and damaged fields, mixed-name round trip")
 
 
 def readback():

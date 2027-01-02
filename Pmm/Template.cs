@@ -51,7 +51,7 @@ sealed class Template
     public Template Rebuild(byte[] data) => new(FileName, Doc.AnsiCodePage, data, selection, Files, AllowMissingDependencies);
 
     readonly PmmText? inputText;
-    public PmmText TextEvidence => inputText ?? (PmmText.Analyze(Doc) with { CodePage = Doc.AnsiCodePage });
+    public PmmText TextEvidence => inputText ?? (PmmText.Analyze(Doc, Doc.AnsiCodePage) with { CodePage = Doc.AnsiCodePage });
 
     public Template(string path, int? page, byte[]? data = null, ExternalPmx? selection = null,
         Dictionary<string, string>? expected = null, bool allowMissingDependencies = false)
@@ -180,7 +180,7 @@ sealed class Template
             return new
             {
                 id,
-                name = row.Raw.Value,
+                name = row.DisplayName,
                 ambiguous = true,
                 candidates = row.Candidates.Select(c => new { name = c.Name, index = c.Index }).ToArray()
             };
@@ -292,7 +292,7 @@ sealed class Template
         Doc.Models.Select(m => (object)new
         {
             m.Index,
-            name = m.Name.Value,
+            name = PmmText.Display(m.Name),
             bones = m.BoneNames.Select((n, i) => bindings[$"m{m.Index}/b{i}"]),
             morphs = m.MorphNames.Select((n, i) => InspectMorphRow(m.Index, i)),
             ikKeys = m.ModelKeyframes.Count + 1,

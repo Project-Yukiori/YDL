@@ -234,7 +234,7 @@ sealed class ExternalPmx
         {
             string? chosen = selection?.FileFor(m);
             var native = ModelTexturePath.Resolve(folder, m.Path.Value);
-            return new { m.Index, name = m.Name.Value, record = Record(m), file = Path.GetFileName(m.Path.Value),
+            return new { m.Index, name = PmmText.Display(m.Name), record = Record(m), file = Path.GetFileName(m.Path.Value),
                 native = Status(native), external = chosen != null, candidate = Candidate(chosen ?? native, chosen != null) };
         }).ToArray();
         if (summary) return new { encoding = encoding.Summary(), actors = actors.Select(a => new { index = a.Index, a.record, a.native, a.external }) };
