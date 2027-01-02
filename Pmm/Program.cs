@@ -446,7 +446,7 @@ catch (Exception ex)
     } : args is ["pma-classify" or "export-pma", ..] ? ex switch
     {
         IOException or UnauthorizedAccessException => "input or output file not found or inaccessible",
-        JsonException j when IsUnmappedPropertyException(j) => SafeExternalJsonError(j, "invalid JSON input"),
+        JsonException j when IsUnmappedPropertyException(j) || TryGetSafeUnmappedMessage(j, out _) => SafeExternalJsonError(j, "invalid JSON input"),
         _ => ex.Message
     } : args is ["init-pmm" or "render-frames" or "render-video" or "render-morph-sheet", ..] ? ex switch
     {
@@ -461,7 +461,7 @@ catch (Exception ex)
         JsonException j => SafeExternalJsonError(j, "invalid pipeline request JSON"),
         InvalidDataException or ArgumentException => ex.Message,
         _ => "pipeline failed"
-    } : ex is JsonException jsonEx && IsUnmappedPropertyException(jsonEx)
+    } : ex is JsonException jsonEx && (IsUnmappedPropertyException(jsonEx) || TryGetSafeUnmappedMessage(jsonEx, out _))
         ? SafeExternalJsonError(jsonEx, "invalid JSON input")
         : ex.Message;
     Console.Error.WriteLine(JsonSerializer.Serialize(new { error }));
@@ -572,6 +572,29 @@ partial class Program
         }
 
         return segments.Count == 0 ? "$" : "$" + string.Concat(segments.Select(s => s.Text));
+    }
+
+    internal const string SafeUnmappedMessageKey = "YdlSafeUnmappedMessage";
+
+    // Used ONLY with hardcoded compile-time constant schema diagnostics — never user input.
+    internal static JsonException SafeUnmappedProperty(string message)
+    {
+        var ex = new JsonException(message);
+        ex.Data[SafeUnmappedMessageKey] = message;
+        return ex;
+    }
+
+    internal static bool TryGetSafeUnmappedMessage(JsonException j, out string message)
+    {
+        if (j.Data.Contains(SafeUnmappedMessageKey)
+            && j.Data[SafeUnmappedMessageKey] is string safeMsg
+            && !string.IsNullOrWhiteSpace(safeMsg))
+        {
+            message = safeMsg;
+            return true;
+        }
+        message = "";
+        return false;
     }
 
     internal static bool IsUnmappedPropertyException(JsonException j)
@@ -764,9 +787,14 @@ partial class Program
 
     internal static string SafeExternalJsonError(JsonException j, string prefix)
     {
+        // Case B0 (checked first): Custom-converter unmapped property with hardcoded compile-time message
+        // (never echoes any unknown user key).
+        if (TryGetSafeUnmappedMessage(j, out string safeUnmapped))
+            return $"{prefix}: {safeUnmapped}";
+
         string msg = j.Message ?? "";
 
-        // Case B (checked first): Unmapped / unexpected JSON property (never echo the unknown property name,
+        // Case B: STJ built-in unmapped / unexpected JSON property (never echo the unknown property name,
         // even if the unknown key itself mimics other STJ error phrases).
         if (IsUnmappedPropertyException(j))
         {

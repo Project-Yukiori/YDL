@@ -42,17 +42,20 @@ sealed class DirectedFk
     IEnumerable<Edit> Edits(int f, Candidate choice) =>
         FkSolve.BuildEdits(joints, f, choice.Angles);
 
-    public void Propose(PmmProjectPlayback playback, ContactFrame contact, FkSearch.Pivot[] pivots, List<object> trials)
+    public void Propose(PmmProjectPlayback playback, ContactFrame contact, FkSearch.Pivot[] pivots, List<object> trials,
+        PmmProjectPlayback? searchPlayback = null)
     {
         var m = original.Sample(playback);
+        var searchM = searchPlayback != null ? original.Sample(searchPlayback) : m;
         int frame = m.Frame;
         baseline.Add(m);
-        if (m.Target == null || m.Desired == null || m.Axis == null || m.Target != contact.Target)
+        if (m.Target == null || m.Desired == null || m.Axis == null || m.Target != contact.Target ||
+            searchM.Axis == null || searchM.Desired == null)
             throw new SolveFailure("unknown pose direction or conflicting contact reference",new { frame,m.Target,contactTarget = contact.Target,m.Desired });
         double distanceLimit = Math.Min(request.MaxError, intent.Limits!.Position ?? request.MaxError);
         double angleLimit = intent.Limits.FacingDegrees!.Value;
-        var search = FkPoseSearch.Find(new(V(m.Anchor),V(m.Axis.Value)),
-            new(V(contact.Target),V(m.Desired.Value)),pivots,
+        var search = FkPoseSearch.Find(new(V(searchM.Anchor),V(searchM.Axis.Value)),
+            new(V(contact.Target),V(searchM.Desired.Value)),pivots,
             distanceLimit, angleLimit, request.Iterations);
         var feasible = new List<Candidate>();
         var considered = new List<object>();
@@ -125,20 +128,107 @@ sealed class DirectedFk
         rows.Add(feasible.ToArray());
     }
 
+    sealed record RampState(RampState? Prior, double[] Angles, Candidate? Choice, int ChangedBones, int Changes, double Travel, double Margin)
+    {
+        public bool BetterThan(RampState other) =>
+            ChangedBones != other.ChangedBones ? ChangedBones < other.ChangedBones :
+            Changes != other.Changes ? Changes < other.Changes :
+            Travel != other.Travel ? Travel < other.Travel :
+            Margin > other.Margin;
+    }
+
+    static bool ConnectRamp(RampState from, double[] to, double? step, double acceleration)
+    {
+        for (int i = 0; i < to.Length; i++)
+        {
+            double velocity = to[i] - from.Angles[i];
+            if (!double.IsFinite(velocity) || step is double bound && (Math.Abs(velocity) >= 180 || Math.Abs(velocity) > bound)) return false;
+            if (from.Prior is not null &&
+                Math.Abs(velocity - (from.Angles[i] - from.Prior.Angles[i])) > acceleration) return false;
+        }
+        return true;
+    }
+
+    Candidate[]? SelectWithRamps(Candidate[][] candidateRows, double[] first, double[] last,
+        int rampIn, int rampOut, double maxStep, double maxAcceleration, double[]? before, double[]? after)
+    {
+        static RampState Guard(RampState? prior, double[] angles) =>
+            new(prior, angles, null, 0, 0, 0, double.PositiveInfinity);
+        if (candidateRows.Length == 0) return null;
+
+        var initialFrontier = new List<RampState>();
+        RampState startGuard = Guard(before == null ? null : Guard(null, before), first);
+        foreach (var c0 in candidateRows[0])
+        {
+            RampState prev = startGuard;
+            bool ok = true;
+            for (int k = 1; k <= rampIn; k++)
+            {
+                double s = FkSolve.Smoothstep(k, rampIn);
+                var stepAngles = FkSolve.BlendAngles(joints, first, c0.Angles, s);
+                if (!ConnectRamp(prev, stepAngles, maxStep, maxAcceleration)) { ok = false; break; }
+                prev = Guard(prev, stepAngles);
+            }
+            if (!ok || !ConnectRamp(prev, c0.Angles, maxStep, maxAcceleration)) continue;
+            initialFrontier.Add(new RampState(prev, c0.Angles, c0,
+                c0.ChangedBones ?? c0.Changed, c0.Changed, c0.Travel, c0.Margin));
+        }
+        if (initialFrontier.Count == 0) return null;
+
+        IEnumerable<RampState> frontier = initialFrontier;
+        for (int r = 1; r < candidateRows.Length; r++)
+        {
+            var next = new Dictionary<(Candidate?, Candidate), RampState>();
+            foreach (var previous in frontier)
+            foreach (var candidate in candidateRows[r])
+            {
+                if (!ConnectRamp(previous, candidate.Angles, maxStep, maxAcceleration)) continue;
+                var key = (previous.Choice, candidate);
+                var state = new RampState(previous, candidate.Angles, candidate,
+                    previous.ChangedBones + (candidate.ChangedBones ?? candidate.Changed),
+                    previous.Changes + candidate.Changed,
+                    previous.Travel + candidate.Travel,
+                    Math.Min(previous.Margin, candidate.Margin));
+                if (!next.TryGetValue(key, out var old) || state.BetterThan(old)) next[key] = state;
+            }
+            if (next.Count == 0) return null;
+            frontier = next.Values;
+        }
+
+        RampState? best = null;
+        foreach (var end in frontier)
+        {
+            RampState cur = end;
+            bool ok = true;
+            for (int k = 1; k <= rampOut; k++)
+            {
+                double s = FkSolve.Smoothstep(k, rampOut);
+                var stepAngles = FkSolve.BlendAngles(joints, end.Angles, last, s);
+                if (!ConnectRamp(cur, stepAngles, maxStep, maxAcceleration)) { ok = false; break; }
+                cur = Guard(cur, stepAngles);
+            }
+            if (!ok || !ConnectRamp(cur, last, maxStep, maxAcceleration)) continue;
+            if (after != null && !ConnectRamp(Guard(cur, last), after, null, maxAcceleration)) continue;
+            if (best == null || end.BetterThan(best)) best = end;
+        }
+        if (best == null) return null;
+        var choices = new Candidate[candidateRows.Length];
+        var walk = best;
+        for (int i = candidateRows.Length - 1; i >= 0; i--)
+        {
+            choices[i] = walk!.Choice!;
+            walk = walk.Prior;
+        }
+        return choices;
+    }
+
     public IEnumerable<Edit> Select(List<object> trials, PmmProjectPlayback playback)
     {
-        double[] Values(int f)
-        {
-            var values = new double[joints.Length];
-            foreach (var g in FkSolve.Groups(joints))
-            {
-                var a = g.Angles(f);
-                for (int k = 0; k < g.JointIndices.Length; k++) values[g.JointIndices[k]] = a[k];
-            }
-            return values;
-        }
-        var startValues = Values(request.Start);
-        var endValues = Values(request.End - 1);
+        var (coreStart, coreEnd) = FkSolve.CoreRange(request);
+        int rampIn = request.RampInFrames ?? 0;
+        int rampOut = request.RampOutFrames ?? 0;
+        var startValues = FkSolve.FrameAngles(joints, request.Start);
+        var endValues = FkSolve.FrameAngles(joints, request.End - 1);
         var clip = new Lazy<MotionClip>(() => MmdBoneMotionAdapter.Convert(
             playback.Plan.Models.Single(m => m.Source.Index == request.Actor).Motion));
         double[]? before = request.Start > 0
@@ -147,16 +237,41 @@ sealed class DirectedFk
         double[]? after = request.End <= playback.DurationFrames
             ? FkAudit.Neighbors(source, joints, request.End, clip, request.AllowMultiAxisNeighbors, endValues)
             : null;
-        var selected = FkPosePath.Select(rows.ToArray(), startValues, endValues,
-            request.MaxStep, request.MaxAcceleration, before, after);
+        var selected = rampIn == 0 && rampOut == 0
+            ? FkPosePath.Select(rows.ToArray(), startValues, endValues,
+                request.MaxStep, request.MaxAcceleration, before, after)
+            : SelectWithRamps(rows.ToArray(), startValues, endValues, rampIn, rampOut,
+                request.MaxStep, request.MaxAcceleration, before, after);
         if (selected == null)
             throw new SolveFailure("no continuous path among pose candidates", new { request.MaxStep, request.MaxAcceleration, trials });
         trials.Add(new { selected, priority = "fewest changed keys, least angular travel, then largest minimum margin" });
-        return selected.SelectMany((choice, i) => Edits(request.Start + i + 1, choice));
+        var edits = new List<Edit>();
+        if (rampIn > 0)
+        {
+            for (int f = request.Start + 1; f < coreStart; f++)
+            {
+                double s = FkSolve.Smoothstep(f - request.Start, rampIn);
+                var blended = FkSolve.BlendAngles(joints, startValues, selected[0].Angles, s);
+                edits.AddRange(FkSolve.BuildEdits(joints, f, blended));
+            }
+        }
+        for (int i = 0; i < selected.Length; i++)
+            edits.AddRange(Edits(coreStart + i, selected[i]));
+        if (rampOut > 0)
+        {
+            for (int f = coreEnd + 1; f < request.End - 1; f++)
+            {
+                double s = FkSolve.Smoothstep(f - coreEnd, rampOut);
+                var blended = FkSolve.BlendAngles(joints, selected[^1].Angles, endValues, s);
+                edits.AddRange(FkSolve.BuildEdits(joints, f, blended));
+            }
+        }
+        return edits;
     }
 
     public void Verify(Template scene, List<object> trials)
     {
+        var (coreStart, coreEnd) = FkSolve.CoreRange(request);
         var reader = Bind(scene);
         var doc = Observation.ForPlayback(scene.Doc);
         using var p = scene.Playback(doc,bonesOnly:true);
@@ -168,10 +283,10 @@ sealed class DirectedFk
             independent.Seek(f);
             var m = reader.Sample(p);
             var checks = reader.Add(m,(scope.Cuts ?? []).Contains(f-1));
-            bool interior = f > request.Start && f < request.End-1;
-            bool violated = checks.Any(c => (interior || c.Key is "travel" or "world step" or "joint step") && c.Value != true);
+            bool isCore = f >= coreStart && f <= coreEnd;
+            bool violated = checks.Any(c => (isCore || c.Key is "travel" or "world step" or "joint step") && c.Value != true);
             if (violated || !Workspace.Encode(m).AsSpan().SequenceEqual(Workspace.Encode(reader.Sample(independent))) ||
-                interior && (m.Target != baseline[f-request.Start-1].Target || m.FacingFrame != baseline[f-request.Start-1].FacingFrame))
+                isCore && (m.Target != baseline[f-coreStart].Target || m.FacingFrame != baseline[f-coreStart].FacingFrame))
                 throw new SolveFailure("pose readback conflict",new { frame = f,checks, observed = reader.Report() });
         }
         trials.Add(new { poseIntent = reader.Report(), window = "interior targets, fixed guards included for steps" });

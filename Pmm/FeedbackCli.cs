@@ -74,7 +74,7 @@ static class FeedbackCli
             var j = ex as JsonException;
             int code = j!=null || where=="arguments" ? 2 : 1;
             object? evidence = ex switch { SolveFailure f=>f.Evidence, BindingFailure b=>b.Detail, _=>null };
-            bool unmapped = j != null && Program.IsUnmappedPropertyException(j);
+            bool unmapped = j != null && (Program.IsUnmappedPropertyException(j) || Program.TryGetSafeUnmappedMessage(j, out _));
             string message = selection == null
                 ? (unmapped ? Program.SafeExternalJsonError(j!, "invalid JSON input") : ex.Message)
                 : ex switch

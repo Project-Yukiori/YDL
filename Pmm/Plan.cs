@@ -100,7 +100,7 @@ sealed class ScopeConverter : JsonConverter<Scope>
                 throw new JsonException("expected property name");
             string name = reader.GetString()!;
             if (name is not ("actor" or "actors" or "start" or "end" or "tracks" or "locks" or "cuts" or "accessories" or "outsideParentSlots"))
-                throw new JsonException("unknown scope property (allowed: actor, actors, start, end, tracks, locks, cuts, accessories, outsideParentSlots)");
+                throw Program.SafeUnmappedProperty("unknown scope property (allowed: actor, actors, start, end, tracks, locks, cuts, accessories, outsideParentSlots)");
             if (!seen.Add(name))
                 throw new JsonException("duplicate scope property: " + name);
             if (!reader.Read())

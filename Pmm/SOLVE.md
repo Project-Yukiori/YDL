@@ -47,7 +47,7 @@ dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
 }
 ```
 
-- actor 必须与工程授权选区一致。半开窗 [start,end) 含首末两个不动的保护键，求解第 start+1 至 end−2 帧。例中只改第 4 帧。全部关节须在选区中；默认要求逐帧已有键，缺键时拒绝，也可显式开启 `bakeSparse: true` 在求解前安全烘焙稀疏轨。仍拒绝越界、内窗锁冲突、角色或 PMX 索引不符。
+- actor 必须与工程授权选区一致。半开窗 [start,end) 含首末两个不动的保护键，默认求解第 start+1 至 end−2 帧；也可在顶层指定可选非负整数 `rampInFrames` 与 `rampOutFrames`（均默认 `0`），将 `[start+1 .. start+rampInFrames]` 与 `[end−1−rampOutFrames .. end−2]` 作为平滑过渡段，仅在核心帧 `[start+1+rampInFrames .. end−2−rampOutFrames]` 上施加目标达标（`MeetsGoal`），同时在含过渡帧在内的全部内部帧上继续严格执行 `maxStep`、`maxAcceleration`、`protect` 回归校验与世界隔离审计。既支持对称过渡（如 `rampInFrames: 10, rampOutFrames: 10`），也支持非对称过渡（如末保护键已预摆至目标保持姿态时设 `rampInFrames: 10, rampOutFrames: 0`，将手部平滑抬上目标并直接保持进入下一拍）。负数或 `rampInFrames + rampOutFrames >= end - start - 2`（导致核心帧数为 0）一律拒绝（`invalid ramp frames` / `invalid solve window`）。全部关节须在选区中；默认要求逐帧已有键，缺键时拒绝，也可显式开启 `bakeSparse: true` 在求解前安全烘焙稀疏轨。仍拒绝越界、内窗锁冲突、角色或 PMX 索引不符。
 - goal 沿用 [接触观测](CONTACT.md)。`contact` 模式支持三选一互斥目标：
   1. 另一角色或**同角色自接触**的 `targetBone`（同角色自接触自动从目标 `ContactMesh` 排除求解关节及其后代蒙皮三角面，防止手部与自身三角面产生 0 距离假命中；若 `targetBone` 位于求解链或其后代内则拒绝并报 `self-contact target moves with solved chain`）；
   2. `.x` 附件的 `accessory`（仍不得以当前角色挂载的道具为目标）；
@@ -69,10 +69,11 @@ dotnet $cli undo $next $revision solve-result/rig/restored.ydlp
 
 对原生键，单轴旋转的 XYZ 必须能按写入器的规则逐分量精确重现，即归一化后的 PMX 轴乘同一个单精度标量。正负坐标轴的其他分量必须为零。斜轴也不接受固定误差带，其他工具生成的近似共线键可能被拒绝。稀疏邻帧先核两侧存在的原生键，再用引擎插值估计角度，插值结果只用于连续性检查，不写回。
 
-若单轴求解窗外紧邻的参考帧（`start - 1` 或 `end`）带有复合多轴旋转，默认（`allowMultiAxisNeighbors: false`）会按严格单轴校验直接拒绝；可在 `SolveRequest` 顶层显式开启可选字段 `"allowMultiAxisNeighbors": true`：
+若单轴求解的边界保护帧（`start`、`end - 1`）或窗外紧邻参考帧（`start - 1`、`end`）带有复合多轴旋转，或同骨多轴（如 2 轴 `[Y, X]` / 3 轴 `[Z, X, Y]`）求解紧接 `splice` 写入 `rotationDeg`（XYZ）过渡键的边界/保护帧，默认（`allowMultiAxisNeighbors: false`）会按严格流形校验直接拒绝（单轴报 `requires normalized single-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)`，2 轴离面边界键报 `requires normalized multi-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)`）；可在 `SolveRequest` 顶层显式开启可选字段 `"allowMultiAxisNeighbors": true`：
 
-- 求解窗 `[start, end)` 内所有键（含起止保护键与写回结果）仍**严格保持单轴**，默认 `false` 时与原行为 100% 一致；
-- 仅对窗外边界邻帧（`start - 1` 与 `end`）放宽为在有限单位四元数上执行 **swing-twist 投影**计算边界角速度/角加速度（对 `start - 1` 以 `start` 保护键角为参考，对 `end` 以 `end - 1` 保护键角为参考，自动对齐半球并将投影扭转角折叠至参考角 `±180°` 内；未打键的邻帧同时核验其两侧原生键为有限单位四元数）。非单位/非有限四元数仍拒绝（`requires normalized single-axis FK keys`），半圈或纯 180° 摆动歧义仍拒绝（`ambiguous rotation arc`）。标准 FK 求解与 `poseIntent` 求解均支持该开关。
+- 单轴求解中，起止保护帧（`start` 与 `end - 1`）及其窗外邻帧（`start - 1` 与 `end`）均在有限单位四元数上执行 **swing-twist 投影**至当前求解轴用于连续性校验（对未打键的窗外邻帧同时核验其两侧原生键为有限单位四元数），同时**原样保留起止保护帧的存储字节不变**，而内部求解帧 `[start + 1, end - 2]` 仍严格保持单轴；此外，起止边界 `start -> start + 1` 与 `end - 2 -> end - 1` 的真实 3D 四元数测地步长仍受 `maxStep` 严格约束，避免离面大幅跳变被投影掩盖；
+- 同骨多轴求解中开启 `allowMultiAxisNeighbors: true` 时，在保持起止保护键字节不变的前提下，对 2 轴执行最近测地投影并校验边界真实 3D 步长不超过 `maxStep`，对 3 轴在万向锁附近连续求值并满足关节限位；
+- 默认 `false` 时与原严格校验 100% 一致；非单位/非有限四元数仍拒绝，半圈或纯 180° 摆动歧义仍拒绝（`ambiguous rotation arc`）。标准 FK 求解与 `poseIntent` 求解均支持该开关。
 
 角度范围含两端。PMM 用单精度四元数存储旋转。仅当读回角度越过端点且四元数与该端点写入的值逐分量相等时，按端点角度检查。相邻的其他可表示值仍按实测角度检查。连续性检查对窗外邻帧优先读取原生键，没有键时直接采样同一局部轨道和插值曲线，避免父骨旋转影响单轴判断。
 
@@ -111,4 +112,4 @@ $p.trials | ConvertTo-Json -Depth 60
   - `feedback` 修复路径仍保持整角色独立性校验（同样仅对活跃挂载的外部亲槽拒绝）。
 - **同骨多轴联合求解**：同一自由骨上可声明 2 或 3 个不同的正交局部轴 `[u0, ... , u_{m-1}]`（`joints` 中由内/远端到外/近端相邻列出），按 `q = Q(u_{m-1}, θ_{m-1}) * ... * Q(u0, θ0)` 复合与分解，并以单条 `localQuaternion` 写回每帧原生键。多轴骨必须启用旋转与操作且不含 `FixedAxis`、`Ik`、`AppendRotate`、`AppendTranslate`、`DeformOuterParent` 或 `DeformAfterPhysics` 标志；支持正交的 `PmxBoneFlags.LocalAxis`（`0x0800`，要求 `|Dot(LocalXAxis, LocalZAxis)| <= 1e-3`，按 Gram-Schmidt 正交归一化出 `(X, Y, Z)`，非正交或退化轴仍拒绝）。二轴键校验正交二轴流形，三轴键对万向节奇异（`cos1 <= 1e-3`）直接拒绝，同时校验半圈歧义与相邻插值弧。搜索优先满足目标，其次按更少改骨数、更少改轴数、更小总角位移、更大限位余量排序。动作库 `clip-extract` / `clip-preview` / `clip-apply` 仍限定每骨单轴且不支持烘焙。
 - **可选稀疏轨安全烘焙（`bakeSparse: true`）**：省略或为 `false` 时完全沿用原行为与报告结构。设为 `true` 且求解窗 `[start, end)` 内存在缺键时，求解前先通过 `Splice.Bake` 仅对涉及的关节轨道补齐窗口内缺失键，严格受选区边界、手工锁及窗外曲线保真校验约束（同样仅拒绝激活挂载态外部亲主体骨，未挂载的 MMD 9.32 外部亲槽可正常烘焙）；求解成功后在历史中记录为单条原子 `BakeStep`（同时包含烘焙参数、求解编辑与输出摘要），一次 `undo` 即可完整还原到烘焙前的原始工程，报告额外附带 `bake` 字段说明补键与窗外偏差。若轨道在窗口内已逐帧完整，则不触发烘焙，仍写入普通编辑步。
-- **外部模式与离线渲染 JSON 结构化错误诊断**：在外部 PMX 模式（`--pmx` / `--pmx-map`）下，请求或工程 JSON 反序列化失败时保留 `"invalid project or request JSON"` 前缀（`init-pmm`/`render-frames`/`render-video`/`render-morph-sheet` 保留 `"invalid JSON input"` 前缀），并附带零泄露的结构诊断：缺失必填 DTO 字段（`: missing required properties (...) [at $.path]`）、未知/未映射字段（根级 `: unexpected property (allowed: ...)` 或嵌套对象 `: unexpected property at $.parentPath (allowed: ...)`，绝不回显用户未知键名，仅附加静态 C# DTO 允许字段名列表）、已知模式路径下的非法值（`: invalid value at $.path`，遇用户自定义字典键自动截断），或语法/根级行列偏移（`(line L, byte B)`）。
+- **外部模式与离线渲染 JSON 结构化错误诊断**：在外部 PMX 模式（`--pmx` / `--pmx-map`）下，请求或工程 JSON 反序列化失败时保留 `"invalid project or request JSON"` 前缀（`init-pmm`/`render-frames`/`render-video`/`render-morph-sheet` 保留 `"invalid JSON input"` 前缀），并附带零泄露的结构诊断：缺失必填 DTO 字段（`: missing required properties (...) [at $.path]`）、未知/未映射字段（根级 `: unexpected property (allowed: ...)` 或嵌套对象 `: unexpected property at $.parentPath (allowed: ...)`，绝不回显用户未知键名，仅附加静态 C# DTO 允许字段名列表）、已知模式路径下的非法值（`: invalid value at $.path`，遇用户自定义字典键自动截断），或语法/根级行列偏移（`(line L, byte B)`）。此外，`scope.json` 未知根字段（`unknown scope property (allowed: actor, actors, start, end, tracks, locks, cuts, accessories, outsideParentSlots)`）、`splice` 曲线对象未知字段（`unknown curve property (allowed: x, y, z, rotation, distance, fov)`）以及 `init-pmm` 骨骼/镜头曲线未知通道在本地与外部 `--pmx`/`--pmx-map` 模式下均输出零泄露 `(allowed: ...)` 诊断。

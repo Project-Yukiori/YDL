@@ -92,9 +92,13 @@ static class Hinge
             axis * float.BitDecrement(scale) == v;
     }
 
+    internal const string SingleAxisKeyError = "requires normalized single-axis FK keys";
+    internal const string SingleAxisBoundaryHintError =
+        "requires normalized single-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)";
+
     public static double Angle(Quaternion q, Vector3 axis, JointLimit? limits = null)
     {
-        Require(EncodedOnAxis(new(q.X,q.Y,q.Z), axis), "requires normalized single-axis FK keys");
+        Require(EncodedOnAxis(new(q.X,q.Y,q.Z), axis), SingleAxisKeyError);
         return SampleAngle(q, axis, limits);
     }
 
@@ -102,7 +106,7 @@ static class Hinge
     public static double SampleAngle(Quaternion q, Vector3 axis, JointLimit? limits)
     {
         var v = new Vector3(q.X, q.Y, q.Z);
-        Require(q.W > 0 && Math.Abs(q.LengthSquared()-1) < 1e-6, "requires normalized single-axis FK keys");
+        Require(q.W > 0 && Math.Abs(q.LengthSquared()-1) < 1e-6, SingleAxisKeyError);
         double angle = Math.Atan2(Vector3.Dot(v,axis), q.W) * 360 / Math.PI;
         // PMM stores float32 components. Only the exact encoded endpoint may round
         // back across its inclusive limit. A neighboring quaternion gets no leeway.
@@ -117,7 +121,7 @@ static class Hinge
     internal static void ValidateUnitKey(Quaternion q)
     {
         Require(float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W) &&
-            Math.Abs(q.LengthSquared() - 1) < 1e-6, "requires normalized single-axis FK keys");
+            Math.Abs(q.LengthSquared() - 1) < 1e-6, SingleAxisKeyError);
     }
 
     internal static double ProjectedNeighborAngle(Quaternion q, Vector3 axis, double referenceDegrees,
@@ -224,15 +228,90 @@ static class MultiAxis
         return ChordDistance(recomposed, q) <= 2e-6 ? clamped : angles;
     }
 
+    internal const string MultiAxisKeyError = "requires normalized multi-axis FK keys";
+    internal const string MultiAxisBoundaryHintError =
+        "requires normalized multi-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)";
+
     static QuatD NormalizeInput(Quaternion q, bool strict)
     {
         Require(float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W),
-            "requires normalized multi-axis FK keys");
+            MultiAxisKeyError);
         double lenSq = (double)q.X * q.X + (double)q.Y * q.Y + (double)q.Z * q.Z + (double)q.W * q.W;
-        Require(double.IsFinite(lenSq) && Math.Abs(lenSq - 1.0) < 1e-6, "requires normalized multi-axis FK keys");
-        if (strict) Require(Math.Abs(q.W) > HalfTurnDot, "requires normalized multi-axis FK keys");
+        Require(double.IsFinite(lenSq) && Math.Abs(lenSq - 1.0) < 1e-6, MultiAxisKeyError);
+        if (strict) Require(Math.Abs(q.W) > HalfTurnDot, MultiAxisKeyError);
         double len = Math.Sqrt(lenSq);
         return new(q.X / len, q.Y / len, q.Z / len, q.W / len);
+    }
+
+    internal static void ValidateUnitKey(Quaternion q)
+    {
+        Require(float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W),
+            MultiAxisKeyError);
+        double lenSq = (double)q.X * q.X + (double)q.Y * q.Y + (double)q.Z * q.Z + (double)q.W * q.W;
+        Require(double.IsFinite(lenSq) && lenSq > 0.0 && Math.Abs(lenSq - 1.0) < 1e-6,
+            MultiAxisKeyError);
+    }
+
+    static QuatD NormalizeProjectedInput(Quaternion q)
+    {
+        ValidateUnitKey(q);
+        double lenSq = (double)q.X * q.X + (double)q.Y * q.Y + (double)q.Z * q.Z + (double)q.W * q.W;
+        double len = Math.Sqrt(lenSq);
+        return new(q.X / len, q.Y / len, q.Z / len, q.W / len);
+    }
+
+    static double WrapSafe180(double degrees, double? reference = null)
+    {
+        double w = Wrap180(degrees);
+        const double bound = 180.0 - 1e-6;
+        if (w <= -bound || w >= bound)
+        {
+            if (reference is double r) return r >= 0.0 ? bound : -bound;
+            return w >= 0.0 ? bound : -bound;
+        }
+        return w;
+    }
+
+    static double RefDistSq(double[] angles, double[] reference)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < angles.Length; i++)
+        {
+            double d = angles[i] - reference[i];
+            sum += d * d;
+        }
+        return sum;
+    }
+
+    static bool TryPickGimbal(double delta, double c, double ref0, double ref2,
+        double lo0, double hi0, double lo2, double hi2, out double best0, out double best2)
+    {
+        best0 = 0.0;
+        best2 = 0.0;
+        if (lo0 > hi0 || lo2 > hi2) return false;
+        bool found = false;
+        double bestCost = double.PositiveInfinity;
+        for (int k = -1; k <= 1; k++)
+        {
+            double deltaK = delta + 360.0 * k;
+            double g2From0Lo = c > 0.0 ? lo0 - deltaK : deltaK - hi0;
+            double g2From0Hi = c > 0.0 ? hi0 - deltaK : deltaK - lo0;
+            double feasLo = Math.Max(lo2, g2From0Lo);
+            double feasHi = Math.Min(hi2, g2From0Hi);
+            if (feasLo > feasHi) continue;
+            double opt2 = 0.5 * (ref2 + c * (ref0 - deltaK));
+            double cand2 = Math.Clamp(opt2, feasLo, feasHi);
+            double cand0 = Math.Clamp(deltaK + c * cand2, lo0, hi0);
+            double cost = (cand0 - ref0) * (cand0 - ref0) + (cand2 - ref2) * (cand2 - ref2);
+            if (!found || cost < bestCost)
+            {
+                found = true;
+                bestCost = cost;
+                best0 = cand0;
+                best2 = cand2;
+            }
+        }
+        return found;
     }
 
     public static Vector3[] Axes(Template scene, int actor, string track, string[] names)
@@ -287,7 +366,7 @@ static class MultiAxis
             var v = (qd.X, qd.Y, qd.Z);
             double q0 = Dot(v, u0), q1 = Dot(v, u1), q2 = Dot(v, u2), qw = qd.W;
             if (strict)
-                Require(Math.Abs(qw * q2 - q0 * q1) <= 1e-4, "requires normalized multi-axis FK keys");
+                Require(Math.Abs(qw * q2 - q0 * q1) <= 1e-4, MultiAxisKeyError);
             double t0 = Math.Atan2(2.0 * (qw * q0 + q1 * q2), qw * qw - q0 * q0 + q1 * q1 - q2 * q2) * 180.0 / Math.PI;
             double t1 = Math.Atan2(2.0 * (qw * q1 + q0 * q2), qw * qw + q0 * q0 - q1 * q1 - q2 * q2) * 180.0 / Math.PI;
             chosen = SnapEndpoints(q, axes, [t0, t1], limits);
@@ -314,9 +393,9 @@ static class MultiAxis
         }
         if (strict)
         {
-            Require(chosen.All(a => double.IsFinite(a) && a is > -180 and < 180), "requires normalized multi-axis FK keys");
+            Require(chosen.All(a => double.IsFinite(a) && a is > -180 and < 180), MultiAxisKeyError);
             var recomposed = Compose(axes, chosen, q);
-            Require(ChordDistance(recomposed, q) <= 1e-4, "requires normalized multi-axis FK keys");
+            Require(ChordDistance(recomposed, q) <= 1e-4, MultiAxisKeyError);
         }
         return chosen;
     }
@@ -326,6 +405,164 @@ static class MultiAxis
 
     public static double[] SampleAngles(Quaternion q, Vector3[] axes, JointLimit[]? limits = null) =>
         Decode(q, axes, limits, strict: false);
+
+    internal static bool TryStrictAngles(Quaternion q, Vector3[] axes, JointLimit[]? limits, out double[] angles)
+    {
+        try
+        {
+            angles = Angles(q, axes, limits);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or SolveFailure)
+        {
+            angles = [];
+            return false;
+        }
+    }
+
+    public static double[] ProjectedNeighborAngles(Quaternion q, Vector3[] axes, double[]? referenceAngles, JointLimit[]? limits)
+    {
+        Require(axes.Length is 2 or 3, "invalid multi-axis decomposition");
+        if (referenceAngles != null)
+            Require(referenceAngles.Length == axes.Length && referenceAngles.All(double.IsFinite),
+                "invalid multi-axis decomposition");
+        var qd = NormalizeProjectedInput(q);
+        if (axes.Length == 2)
+        {
+            var u0 = axes[0];
+            var u1 = axes[1];
+            var u2 = Vector3.Normalize(Vector3.Cross(u1, u0));
+            var v = (qd.X, qd.Y, qd.Z);
+            double q0 = Dot(v, u0), q1 = Dot(v, u1), q2 = Dot(v, u2), qw = qd.W;
+            double x0 = qw * qw - q0 * q0 + q1 * q1 - q2 * q2;
+            double y0 = 2.0 * (qw * q0 + q1 * q2);
+            double r0Sq = x0 * x0 + y0 * y0;
+            double t0, t1;
+            if (r0Sq > 1e-10)
+            {
+                t0 = WrapSafe180(Math.Atan2(y0, x0) * 180.0 / Math.PI, referenceAngles?[0]);
+                double alpha = t0 * Math.PI / 360.0;
+                double aVal = qw * Math.Cos(alpha) + q0 * Math.Sin(alpha);
+                double bVal = q1 * Math.Cos(alpha) + q2 * Math.Sin(alpha);
+                t1 = WrapSafe180(2.0 * Math.Atan2(bVal, aVal) * 180.0 / Math.PI, referenceAngles?[1]);
+            }
+            else
+            {
+                double det = qw * q2 - q0 * q1;
+                double psi = Wrap180(2.0 * Math.Atan2(q1, qw) * 180.0 / Math.PI);
+                if (referenceAngles != null)
+                {
+                    double r0 = referenceAngles[0], r1 = referenceAngles[1];
+                    if (det >= 0.0)
+                    {
+                        double diff = Wrap180(r1 - (r0 + psi));
+                        t0 = WrapSafe180(r0 + 0.5 * diff, r0);
+                    }
+                    else
+                    {
+                        double diff = Wrap180(r1 - (-r0 + psi));
+                        t0 = WrapSafe180(r0 - 0.5 * diff, r0);
+                    }
+                }
+                else
+                {
+                    t0 = 0.0;
+                }
+                double alpha = t0 * Math.PI / 360.0;
+                double aVal = qw * Math.Cos(alpha) + q0 * Math.Sin(alpha);
+                double bVal = q1 * Math.Cos(alpha) + q2 * Math.Sin(alpha);
+                t1 = WrapSafe180(2.0 * Math.Atan2(bVal, aVal) * 180.0 / Math.PI, referenceAngles?[1]);
+            }
+
+            return SnapEndpoints(q, axes, [t0, t1], limits);
+        }
+        else
+        {
+            double s = Vector3.Dot(Vector3.Cross(axes[0], axes[1]), axes[2]) >= 0 ? 1.0 : -1.0;
+            var r0 = RotateDouble(qd, axes[0]);
+            var r1 = RotateDouble(qd, axes[1]);
+            var r2 = RotateDouble(qd, axes[2]);
+            double r00 = Dot(r0, axes[0]), r01 = Dot(r0, axes[1]), r02 = Dot(r0, axes[2]);
+            double r12 = Dot(r1, axes[2]), r22 = Dot(r2, axes[2]);
+            double cos1 = Math.Sqrt(r00 * r00 + r01 * r01);
+            if (cos1 <= 1e-3)
+            {
+                double sigma = -s * r02 >= 0.0 ? 1.0 : -1.0;
+                double g1Primary = WrapSafe180(Math.Atan2(-s * r02, cos1) * 180.0 / Math.PI, referenceAngles?[1]);
+                double g1Dual = WrapSafe180(180.0 - g1Primary, referenceAngles?[1]);
+                bool pickDual = false;
+                if (limits != null)
+                {
+                    bool pStrict = g1Primary >= limits[1].Min && g1Primary <= limits[1].Max;
+                    bool dStrict = g1Dual >= limits[1].Min && g1Dual <= limits[1].Max;
+                    bool pSlack = g1Primary >= limits[1].Min - 1e-4 && g1Primary <= limits[1].Max + 1e-4;
+                    bool dSlack = g1Dual >= limits[1].Min - 1e-4 && g1Dual <= limits[1].Max + 1e-4;
+                    if (pStrict != dStrict)
+                        pickDual = dStrict;
+                    else if (pSlack != dSlack)
+                        pickDual = dSlack;
+                    else if (referenceAngles != null && Math.Abs(g1Dual - referenceAngles[1]) < Math.Abs(g1Primary - referenceAngles[1]))
+                        pickDual = true;
+                }
+                else if (referenceAngles != null && Math.Abs(g1Dual - referenceAngles[1]) < Math.Abs(g1Primary - referenceAngles[1]))
+                {
+                    pickDual = true;
+                }
+                double g1 = pickDual ? g1Dual : g1Primary;
+                double r10 = Dot(r1, axes[0]), r11 = Dot(r1, axes[1]);
+                double delta = Math.Atan2(sigma * r10, r11) * 180.0 / Math.PI;
+                double c = s * sigma;
+                double ref0 = referenceAngles != null ? referenceAngles[0] : 0.0;
+                double ref2 = referenceAngles != null ? referenceAngles[2] : 0.0;
+                const double safeBound = 180.0 - 1e-6;
+                double g0, g2;
+                if (limits != null &&
+                    TryPickGimbal(delta, c, ref0, ref2,
+                        Math.Max(-safeBound, limits[0].Min), Math.Min(safeBound, limits[0].Max),
+                        Math.Max(-safeBound, limits[2].Min), Math.Min(safeBound, limits[2].Max),
+                        out g0, out g2))
+                {
+                    return SnapEndpoints(q, axes, [g0, g1, g2], limits);
+                }
+                if (!TryPickGimbal(delta, c, ref0, ref2, -safeBound, safeBound, -safeBound, safeBound, out g0, out g2))
+                {
+                    g2 = WrapSafe180(ref2, ref2);
+                    g0 = WrapSafe180(delta + c * g2, ref0);
+                }
+                return SnapEndpoints(q, axes, [g0, g1, g2], limits);
+            }
+
+            double t1 = Math.Atan2(-s * r02, cos1) * 180.0 / Math.PI;
+            double t2 = Math.Atan2(s * r01, r00) * 180.0 / Math.PI;
+            double t0 = Math.Atan2(s * r12, r22) * 180.0 / Math.PI;
+            double[] primary = SnapEndpoints(q, axes, [
+                WrapSafe180(t0, referenceAngles?[0]),
+                WrapSafe180(t1, referenceAngles?[1]),
+                WrapSafe180(t2, referenceAngles?[2])
+            ], limits);
+            double[] dual = SnapEndpoints(q, axes, [
+                WrapSafe180(t0 + 180.0, referenceAngles?[0]),
+                WrapSafe180(180.0 - t1, referenceAngles?[1]),
+                WrapSafe180(t2 + 180.0, referenceAngles?[2])
+            ], limits);
+
+            if (limits != null)
+            {
+                bool primaryIn = InLimits(primary, limits);
+                bool dualIn = InLimits(dual, limits);
+                if (primaryIn != dualIn)
+                    return dualIn ? dual : primary;
+            }
+            if (referenceAngles != null)
+            {
+                double dp = RefDistSq(primary, referenceAngles);
+                double dd = RefDistSq(dual, referenceAngles);
+                if (dd + 1e-9 < dp) return dual;
+                return primary;
+            }
+            return primary;
+        }
+    }
 
     public static Vector3[] WorldAxes(Matrix4x4 world, Quaternion storedQuat, Vector3[] axes, double[] origAngles)
     {

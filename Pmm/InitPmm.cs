@@ -271,7 +271,7 @@ internal sealed class InitPmmBoneCurvesConverter : JsonConverter<InitPmmBoneCurv
                     throw new JsonException("expected curve channel name");
                 string key = reader.GetString()!;
                 if (key is not ("x" or "y" or "z" or "rotation"))
-                    throw new JsonException("unknown bone curve channel");
+                    throw Program.SafeUnmappedProperty("unknown bone curve channel (allowed: x, y, z, rotation)");
                 if (!seen.Add(key))
                     throw new JsonException("duplicate curve channel");
                 if (!reader.Read())
@@ -328,7 +328,7 @@ internal sealed class InitPmmCameraCurvesConverter : JsonConverter<InitPmmCamera
                     throw new JsonException("expected curve channel name");
                 string key = reader.GetString()!;
                 if (key is not ("x" or "y" or "z" or "rotation" or "distance" or "fov"))
-                    throw new JsonException("unknown camera curve channel");
+                    throw Program.SafeUnmappedProperty("unknown camera curve channel (allowed: x, y, z, rotation, distance, fov)");
                 if (!seen.Add(key))
                     throw new JsonException("duplicate curve channel");
                 if (!reader.Read())

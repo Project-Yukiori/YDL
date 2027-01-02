@@ -26,21 +26,24 @@ static class Pipeline
     static readonly JsonDocumentOptions StrictDocOptions = new() { AllowDuplicateProperties = false };
 
     sealed record PipelineStepSummary(
-        int Index,
-        string Kind,
-        string NextRevision,
-        string PmIn,
-        string PmOut,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OpCount = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DeclaredCutsAdded = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Actor = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Mode = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? EditCount = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? AddedKeys = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Last = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? NewLast = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ChangeCount = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MarkerCount = null);
+        [property: JsonPropertyName("index")] int Index,
+        [property: JsonPropertyName("kind")] string Kind,
+        [property: JsonPropertyName("nextRevision")] string NextRevision,
+        [property: JsonPropertyName("pmIn")] string PmIn,
+        [property: JsonPropertyName("pmOut")] string PmOut,
+        [property: JsonPropertyName("opCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OpCount = null,
+        [property: JsonPropertyName("declaredCutsAdded"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DeclaredCutsAdded = null,
+        [property: JsonPropertyName("actor"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Actor = null,
+        [property: JsonPropertyName("mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Mode = null,
+        [property: JsonPropertyName("editCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? EditCount = null,
+        [property: JsonPropertyName("addedKeys"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? AddedKeys = null,
+        [property: JsonPropertyName("peakError"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? PeakError = null,
+        [property: JsonPropertyName("maxError"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? MaxError = null,
+        [property: JsonPropertyName("snappedTargetPoint"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float[]? SnappedTargetPoint = null,
+        [property: JsonPropertyName("last"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Last = null,
+        [property: JsonPropertyName("newLast"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? NewLast = null,
+        [property: JsonPropertyName("changeCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ChangeCount = null,
+        [property: JsonPropertyName("markerCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MarkerCount = null);
 
     sealed record BlendPairsOutcome(
         object Report,
@@ -103,6 +106,417 @@ static class Pipeline
     {
         if (obj.TryGetPropertyValue("poseIntent", out JsonNode? piNode) && piNode is JsonObject piObj)
             EnsureOrInjectRevision(piObj, expectedRevision, mismatchMessage);
+    }
+
+    static void EnsureOrInjectDeferredRevision(JsonObject obj, string placeholderRevision, string mismatchMessage)
+    {
+        if (!obj.TryGetPropertyValue("revision", out JsonNode? revNode))
+        {
+            obj["revision"] = placeholderRevision;
+            return;
+        }
+        if (revNode is JsonValue val && val.TryGetValue<string>(out string? explicitRev) &&
+            !string.IsNullOrEmpty(explicitRev))
+        {
+            return;
+        }
+        throw new InvalidDataException(mismatchMessage);
+    }
+
+    static void EnsureOrInjectNestedPoseIntentDeferredRevision(JsonObject obj, string placeholderRevision, string mismatchMessage)
+    {
+        if (obj.TryGetPropertyValue("poseIntent", out JsonNode? piNode) && piNode is JsonObject piObj)
+            EnsureOrInjectDeferredRevision(piObj, placeholderRevision, mismatchMessage);
+    }
+
+    static void PreValidateStep(int index, PipelineStepSpec step, string baseRevision)
+    {
+        switch (step.Kind)
+        {
+            case "splice":
+            {
+                var obj = CloneObject(step.Request, "step request must be a JSON object");
+                if (index == 0)
+                    EnsureOrInjectRevision(obj, baseRevision, "stale step revision");
+                else
+                    EnsureOrInjectDeferredRevision(obj, baseRevision, "stale step revision");
+                if (!obj.ContainsKey("modelSha256") && !obj.ContainsKey("modelSha256ByActor"))
+                    obj["modelSha256ByActor"] = new JsonObject();
+                var spliceReq = DecodeStrict<SpliceRequest>(obj);
+                if (spliceReq.Operations is not { Length: > 0 } ops ||
+                    ops.Any(o => o == null || string.IsNullOrEmpty(o.Track) || string.IsNullOrEmpty(o.Action)) ||
+                    ops.Select(o => o.Track).Distinct().Count() != ops.Length)
+                    throw new InvalidDataException("one splice operation per track");
+                Require(spliceReq.SampleBudget > 0, "sample budget");
+                foreach (var op in ops)
+                {
+                    string action = op.Action;
+                    Require(action is "insert" or "delete" or "resample" or "append" or "upsert" or "cut" or "envelope",
+                        "unknown splice action");
+                    bool hasInlineEnvelopeFields = op.HoldUntil != null || op.Onset != null || op.Peak != null ||
+                        op.Settle != null || op.SettleWeight != null || op.Release != null || op.ReleaseTo != null;
+                    bool hasEnvelopeFields = hasInlineEnvelopeFields || op.Envelopes != null;
+                    Require(action == "resample" || (op.End == null && op.Step == null && op.Limit == null), "unexpected sample options");
+                    Require(action == "cut" || (op.From == null && op.To == null && op.Cuts == null && op.DeclareCut == null), "unexpected cut options");
+                    Require(action == "envelope" || !hasEnvelopeFields, "unexpected envelope options");
+                    Require(action is "append" or "upsert" || op.Keys == null, "unexpected keys array");
+                    Require(action is "insert" or "append" or "upsert" || op.Value == null, "unexpected value");
+                    if (action is "append" or "upsert" && op.Keys != null)
+                    {
+                        Require(op.Keys.Length > 0 && op.Keys.All(k => k != null), "empty splice keys");
+                        for (int k = 1; k < op.Keys.Length; k++)
+                            Require(op.Keys[k].Frame > op.Keys[k - 1].Frame, "duplicate or unsorted splice frames");
+                    }
+                    else if (action == "cut")
+                    {
+                        if (op.Cuts != null)
+                        {
+                            Require(op.Cuts.Length > 0 && op.Cuts.All(c => c != null), "invalid camera cuts");
+                            var cutFrames = new int[op.Cuts.Length];
+                            for (int ci = 0; ci < op.Cuts.Length; ci++)
+                            {
+                                int cf = op.Cuts[ci].Frame;
+                                Require(cf >= 0 && cf < int.MaxValue, "invalid cut frame");
+                                cutFrames[ci] = cf;
+                            }
+                            Array.Sort(cutFrames);
+                            for (int ci = 1; ci < cutFrames.Length; ci++)
+                            {
+                                Require(cutFrames[ci] != cutFrames[ci - 1], "duplicate camera cut frame");
+                                Require(cutFrames[ci] - cutFrames[ci - 1] >= 2, "adjacent camera cuts");
+                            }
+                        }
+                        else
+                        {
+                            Require(op.Frame >= 0 && op.Frame < int.MaxValue, "invalid cut frame");
+                        }
+                    }
+                    else if (action == "envelope")
+                    {
+                        Require(op.Frame == 0, "unexpected frame for envelope");
+                        SpliceEnvelopeSpec[] envelopeItems;
+                        if (op.Envelopes != null)
+                        {
+                            Require(!hasInlineEnvelopeFields && op.Weight == null, "conflicting envelope fields");
+                            Require(op.Envelopes.Length > 0 && op.Envelopes.All(e => e != null), "empty morph envelopes");
+                            envelopeItems = op.Envelopes;
+                        }
+                        else
+                        {
+                            if (op.Onset is not int onset || op.Peak is not int peak ||
+                                op.Weight is not double weight || op.Release is not int release)
+                                throw new InvalidDataException("incomplete morph envelope");
+                            envelopeItems =
+                            [
+                                new SpliceEnvelopeSpec(onset, peak, weight, release,
+                                    op.HoldUntil, op.Settle, op.SettleWeight, op.ReleaseTo)
+                            ];
+                        }
+                        int? prevRelease = null;
+                        foreach (var env in envelopeItems)
+                        {
+                            int holdFrame = env.HoldUntil ?? env.Onset;
+                            Require(holdFrame >= 0 && holdFrame <= env.Onset && env.Onset < env.Peak && env.Peak < env.Release,
+                                "invalid envelope frames");
+                            if (env.Settle is int settleFrame)
+                                Require(settleFrame > env.Peak && settleFrame < env.Release, "invalid envelope frames");
+                            else
+                                Require(env.SettleWeight == null, "settleWeight requires settle");
+                            if (prevRelease.HasValue)
+                                Require(prevRelease.Value < holdFrame, "overlapping or unsorted morph envelopes");
+                            prevRelease = env.Release;
+                            double peakWeight = env.Weight;
+                            double baseWeight = env.ReleaseTo ?? 0.0;
+                            double settleWeight = env.SettleWeight ?? peakWeight;
+                            Require(double.IsFinite(peakWeight) && peakWeight is >= 0 and <= 1 &&
+                                double.IsFinite(baseWeight) && baseWeight is >= 0 and <= 1 &&
+                                double.IsFinite(settleWeight) && settleWeight is >= 0 and <= 1,
+                                "invalid or lossy weight");
+                        }
+                    }
+                }
+                break;
+            }
+            case "solve":
+            {
+                var obj = CloneObject(step.Request, "step request must be a JSON object");
+                if (index == 0)
+                {
+                    EnsureOrInjectRevision(obj, baseRevision, "stale step revision");
+                    EnsureOrInjectNestedPoseIntentRevision(obj, baseRevision, "stale step revision");
+                }
+                else
+                {
+                    EnsureOrInjectDeferredRevision(obj, baseRevision, "stale step revision");
+                    EnsureOrInjectNestedPoseIntentDeferredRevision(obj, baseRevision, "stale step revision");
+                }
+                var solveReq = DecodeStrict<SolveRequest>(obj);
+                Require(solveReq.Start >= 0 && solveReq.End > solveReq.Start &&
+                    (long)solveReq.End - solveReq.Start >= 3, "invalid solve window or actor");
+                int rampIn = solveReq.RampInFrames ?? 0;
+                int rampOut = solveReq.RampOutFrames ?? 0;
+                Require(rampIn >= 0 && rampOut >= 0 && (long)rampIn + rampOut < (long)solveReq.End - solveReq.Start - 2,
+                    "invalid ramp frames");
+                Require(solveReq.Mode is "contact" or "gaze" && solveReq.Iterations > 0 &&
+                    double.IsFinite(solveReq.MaxError) && solveReq.MaxError >= 0 &&
+                    double.IsFinite(solveReq.MaxStep) && solveReq.MaxStep >= 0 &&
+                    double.IsFinite(solveReq.MaxAcceleration) && solveReq.MaxAcceleration >= 0,
+                    "invalid solve budget");
+                if (solveReq.Goal == null || string.IsNullOrEmpty(solveReq.Goal.Source) ||
+                    solveReq.Joints is not { Length: > 0 } ||
+                    solveReq.Joints.Any(j => j == null || string.IsNullOrEmpty(j.Track)))
+                    throw new InvalidDataException("invalid distal chain");
+                Require(solveReq.Joints.Length is >= 1 and <= 6 &&
+                    solveReq.Joints.Select(j => j.Track).Distinct().Count() is >= 1 and <= 4,
+                    "invalid distal chain");
+                if (solveReq.Goal.SnapToSurface == true)
+                    Require(solveReq.Mode == "contact" && solveReq.Goal.TargetWorld == null,
+                        "snapToSurface requires a contact mesh target");
+                if (solveReq.Goal.TargetPoint != null)
+                    Require(solveReq.Goal.TargetPoint.Length == 3 && solveReq.Goal.TargetPoint.All(float.IsFinite),
+                        "invalid contact vector");
+                if (solveReq.Mode == "gaze")
+                {
+                    Require(solveReq.Joints.All(j => j.Track == solveReq.Goal.Source) && solveReq.Joints.Length <= 3 &&
+                        solveReq.Goal.Point != null && solveReq.Goal.Point.All(v => v == 0) && solveReq.Goal.Vertex == null &&
+                        solveReq.MaxError < 180, "gaze requires a single pivot at its origin");
+                    if (solveReq.Goal.Tolerance is double tol)
+                        Require(tol >= 0 && double.IsFinite(tol), "invalid contact tolerance");
+                }
+                else
+                {
+                    if (solveReq.Goal.TargetWorld == null && solveReq.Goal.SnapToSurface != true)
+                        Require(solveReq.Goal.TargetPoint != null, "invalid contact vector");
+                    if (solveReq.Goal.Tolerance is not double tol)
+                        throw new InvalidDataException("missing contact tolerance");
+                    Require(tol >= 0 && double.IsFinite(tol), "invalid contact tolerance");
+                    Require(solveReq.MaxError <= tol, "contact error exceeds contact band");
+                }
+                int targetKinds = (solveReq.Goal.TargetBone != null ? 1 : 0) +
+                    (solveReq.Goal.Accessory != null ? 1 : 0) +
+                    (solveReq.Goal.TargetWorld != null ? 1 : 0);
+                Require(targetKinds == 1, "select one contact target");
+                if (solveReq.Goal.TargetWorld is { } tw)
+                {
+                    Require(solveReq.Goal.TargetBone == null && solveReq.Goal.Accessory == null, "select one contact target");
+                    Require(tw.Length == 3 && tw.All(v => double.IsFinite(v) && float.IsFinite((float)v)),
+                        "invalid contact vector");
+                }
+                if (solveReq.Goal.Point == null || solveReq.Goal.Point.Length != 3 || !solveReq.Goal.Point.All(float.IsFinite))
+                    throw new InvalidDataException("invalid contact vector");
+                if (solveReq.Goal.Axis == null || solveReq.Goal.Axis.Length != 3 || !solveReq.Goal.Axis.All(float.IsFinite))
+                    throw new InvalidDataException("invalid contact vector");
+                var goalAxis = new Vector3(solveReq.Goal.Axis);
+                Require(goalAxis != Vector3.Zero && float.IsFinite(goalAxis.LengthSquared()) && goalAxis.LengthSquared() > 0,
+                    "invalid gaze axis");
+                foreach (var p in solveReq.Protect ?? [])
+                {
+                    if (p == null) throw new InvalidDataException("invalid protected probe");
+                    Require(p.TargetWorld == null, "targetWorld is only supported in gaze mode");
+                    Require(p.SnapToSurface != true, "snapToSurface requires a contact mesh target");
+                }
+                var seenJointTracks = new HashSet<string>(StringComparer.Ordinal);
+                var usedAxesOnTrack = new HashSet<string>(StringComparer.Ordinal);
+                for (int k = 0; k < solveReq.Joints.Length; k++)
+                {
+                    var limit = solveReq.Joints[k];
+                    Require(double.IsFinite(limit.Min) && double.IsFinite(limit.Max) &&
+                        limit.Min > -180 && limit.Max < 180 && limit.Min < limit.Max,
+                        "invalid limits " + limit.Track);
+                    if (k == 0)
+                    {
+                        seenJointTracks.Add(limit.Track);
+                        usedAxesOnTrack.Add(limit.Axis);
+                    }
+                    else
+                    {
+                        var prev = solveReq.Joints[k - 1];
+                        if (limit.Track == prev.Track)
+                        {
+                            Require(limit.PmxIndex == prev.PmxIndex && usedAxesOnTrack.Add(limit.Axis),
+                                "invalid joint order " + limit.Track);
+                        }
+                        else
+                        {
+                            Require(seenJointTracks.Add(limit.Track), "invalid joint order " + limit.Track);
+                            usedAxesOnTrack.Clear();
+                            usedAxesOnTrack.Add(limit.Axis);
+                        }
+                    }
+                    Require(limit.Axis is "X" or "Y" or "Z", "unknown hinge axis");
+                }
+                break;
+            }
+            case "retime":
+            {
+                // RetimeRequest has no revision property; reject unknown properties strictly.
+                var retimeReq = DecodeStrict<RetimeRequest>(step.Request);
+                Require(retimeReq.Start.HasValue == retimeReq.End.HasValue, "provide both range endpoints");
+                if (retimeReq.Start is int start && retimeReq.End is int end)
+                    Require(start >= 0 && start < end, "invalid range");
+                Require((retimeReq.Speed is [> 0, > 0] && retimeReq.Length == null) ||
+                    (retimeReq.Speed == null && retimeReq.Length is > 0),
+                    "choose one positive speed [numerator, denominator] or length");
+                if (retimeReq.Protection is { } prot)
+                    Require(prot.Windows is { Length: > 0 } && prot.MaxFrames > 0, "empty timing protection");
+                if (retimeReq.Surface is { } surf)
+                {
+                    Require(surf.Start >= 0 && surf.Start < surf.End, "invalid surface window");
+                    Require(surf.MaxPairs > 0, "surface pair budget");
+                    Require(surf.MaxVertices > 0, "surface vertex budget");
+                }
+                break;
+            }
+            default:
+                throw new InvalidDataException("unsupported pipeline step kind");
+        }
+    }
+
+    static void PreValidateDiagnostic(PipelineDiagnosticSpec diag, string baseRevision)
+    {
+        switch (diag.Kind)
+        {
+            case "observe":
+            {
+                // ObservationRequest has no root revision; inject placeholder nested poseIntent.revision only if omitted.
+                ObservationRequest obsReq;
+                if (diag.Request.TryGetProperty("poseIntent", out var piElem) && piElem.ValueKind == JsonValueKind.Object)
+                {
+                    var obj = CloneObject(diag.Request, "diagnostic request must be a JSON object");
+                    EnsureOrInjectNestedPoseIntentDeferredRevision(obj, baseRevision, "stale diagnostic revision");
+                    obsReq = DecodeStrict<ObservationRequest>(obj);
+                }
+                else
+                {
+                    obsReq = DecodeStrict<ObservationRequest>(diag.Request);
+                }
+                var ids = obsReq.Tracks;
+                if (ids is null) throw new InvalidDataException("invalid observation tracks");
+                Require(ids.Length > 0 && ids.Distinct().Count() == ids.Length &&
+                    ids.All(id => !string.IsNullOrEmpty(id)), "invalid observation tracks");
+                Require(obsReq.Start >= 0 && obsReq.End > obsReq.Start, "invalid observation window");
+                if (obsReq.VerifyFrames is { } checks)
+                    Require(checks.Distinct().Count() == checks.Length &&
+                        checks.All(f => f >= obsReq.Start && f < obsReq.End), "invalid verification frame");
+                if (obsReq.RapidDegreesPerFrame is double rate)
+                    Require(double.IsFinite(rate) && rate > 0, "invalid rapid threshold");
+                if (obsReq.Regions is { } regions)
+                {
+                    var labels = new HashSet<string>();
+                    foreach (var region in regions)
+                    {
+                        if (region is null) throw new InvalidDataException("invalid semantic region");
+                        region.Validate();
+                        Require(labels.Add(region.Label), "invalid semantic region");
+                    }
+                }
+                if (obsReq.MorphSafety != null)
+                    MorphSafety.ValidateRequest(obsReq.MorphSafety);
+                break;
+            }
+            case "camera":
+            {
+                // CameraQuery has no revision; reject unknown properties and missing required fields strictly.
+                var camQuery = DecodeStrict<CameraQuery>(diag.Request);
+                Require(camQuery.Start >= 0 && camQuery.End > camQuery.Start &&
+                    double.IsFinite(camQuery.Margin) && camQuery.Margin >= 0 && camQuery.Margin < 0.5,
+                    "invalid window or margin");
+                if (camQuery.Points is null)
+                    throw new InvalidDataException("invalid subject or duplicate points");
+                Require(camQuery.Points.Length > 0 &&
+                    camQuery.Points.All(p => p is not null) &&
+                    camQuery.Points.Select(p => p.Name).Distinct().Count() == camQuery.Points.Length,
+                    "invalid subject or duplicate points");
+                foreach (var p in camQuery.Points)
+                {
+                    if (p is null || string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrEmpty(p.Bone) || p.Local is null)
+                        throw new InvalidDataException("invalid landmark");
+                    Require(p.Local.Length == 3 && p.Local.All(float.IsFinite), "invalid landmark");
+                }
+                Require(camQuery.Step == null || camQuery.Frames == null, "step and frames are mutually exclusive");
+                if (camQuery.Step is int step)
+                    Require(step >= 1, "invalid step");
+                if (camQuery.Frames is int[] frames)
+                    Require(frames.Length > 0 && frames.Distinct().Count() == frames.Length &&
+                        frames.All(f => f >= camQuery.Start && f < camQuery.End), "invalid frames");
+                if (camQuery.VerifyFrames is { } verify)
+                {
+                    if (camQuery.Frames != null)
+                    {
+                        var sampledSet = new HashSet<int>(camQuery.Frames);
+                        Require(verify.Distinct().Count() == verify.Length && verify.All(sampledSet.Contains), "invalid verification frame");
+                    }
+                    else if (camQuery.Step is int stepValue && stepValue > 1)
+                    {
+                        Require(verify.Distinct().Count() == verify.Length &&
+                            verify.All(f => f >= camQuery.Start && f < camQuery.End && ((long)f - camQuery.Start) % stepValue == 0),
+                            "invalid verification frame");
+                    }
+                    else
+                    {
+                        Require(verify.Distinct().Count() == verify.Length &&
+                            verify.All(f => f >= camQuery.Start && f < camQuery.End), "invalid verification frame");
+                    }
+                }
+                if (camQuery.Orbit is { } o)
+                    Require(camQuery.Points.Any(p => p.Name == o.Pivot) &&
+                        o.From is >= -360 and <= 360 && o.To is >= -360 and <= 360 &&
+                        o.From != o.To && o.Segments is >= 2 and <= 3600 &&
+                        (o.Radius == null || (o.Radius > 0 && float.IsFinite(o.Radius.Value))),
+                        "invalid orbit");
+                break;
+            }
+            case "blend":
+            {
+                var obj = CloneObject(diag.Request, "diagnostic request must be a JSON object");
+                EnsureOrInjectDeferredRevision(obj, baseRevision, "stale diagnostic revision");
+                if (!obj.ContainsKey("modelSha256"))
+                    obj["modelSha256"] = baseRevision;
+                var blendReq = DecodeStrict<BlendRequest>(obj);
+                Require(!string.IsNullOrEmpty(blendReq.ModelSha256), "stale blend binding");
+                Require(blendReq.Start >= 0 && blendReq.End > blendReq.Start, "invalid blend window");
+                var weights = blendReq.Weights;
+                if (weights is null) throw new InvalidDataException("need distinct morph tracks");
+                Require(weights.Length >= 2 && weights.All(w => w is not null) &&
+                    weights.Select(w => w.Track).Distinct().Count() == weights.Length, "need distinct morph tracks");
+                foreach (var w in weights)
+                {
+                    if (string.IsNullOrEmpty(w.Track))
+                        throw new InvalidDataException("invalid blend weight, type or track binding");
+                    Require(w.Weight is > 0 and <= 1, "invalid blend weight, type or track binding");
+                }
+                Require((blendReq.Faces == null) != (blendReq.Region == null), "select faces or one rest region");
+                if (blendReq.Region is { } region)
+                {
+                    region.Validate();
+                }
+                else
+                {
+                    var list = blendReq.Faces!;
+                    Require(list.Distinct().Count() == list.Length && list.All(f => f >= 0), "invalid blend faces");
+                    Require(list.Length >= 2, "need at least two selected faces");
+                }
+                if (blendReq.Allow != null)
+                {
+                    foreach (var p in blendReq.Allow)
+                        Require(p != null && p.A < p.B, "invalid allowed pair");
+                }
+                Require(blendReq.MaxVertices > 0, $"blend vertex budget (max {blendReq.MaxVertices})");
+                long evaluations = checked(((long)blendReq.End - blendReq.Start) * (weights.Length + 2));
+                if (blendReq.MaxFaces is long maxFaces)
+                    Require(maxFaces > 0, $"blend face budget (max {maxFaces})");
+                if (blendReq.Faces is { } faceList)
+                {
+                    long faceWork = checked(evaluations * faceList.Length);
+                    long effectiveMaxFaces = blendReq.MaxFaces ?? blendReq.MaxVertices;
+                    Require(faceWork <= effectiveMaxFaces, $"blend face budget (required {faceWork}, max {effectiveMaxFaces})");
+                }
+                Require(blendReq.MaxPairs > 0 && blendReq.MaxPairs / evaluations > 0, "blend pair budget");
+                break;
+            }
+            default:
+                throw new InvalidDataException("unsupported pipeline diagnostic kind");
+        }
     }
 
     static void InjectSpliceActorHashesIfOmitted(JsonObject obj, Template scene, Scope scope)
@@ -385,6 +799,35 @@ static class Pipeline
             }
         }
 
+        // Pass 0: Upfront static pre-validation of all steps and diagnostics before executing Step 0.
+        for (int i = 0; i < request.Steps.Length; i++)
+        {
+            var step = request.Steps[i];
+            string phasePrefix = $"pipeline step {i} ({step.Kind}) failed";
+            try
+            {
+                PreValidateStep(i, step, baseRevision);
+            }
+            catch (Exception ex)
+            {
+                throw WrapPhaseFailure(phasePrefix, ex);
+            }
+        }
+
+        for (int j = 0; j < diagnostics.Length; j++)
+        {
+            var diag = diagnostics[j];
+            string phasePrefix = $"pipeline diagnostic {j} ({diag.Kind}) failed";
+            try
+            {
+                PreValidateDiagnostic(diag, baseRevision);
+            }
+            catch (Exception ex)
+            {
+                throw WrapPhaseFailure(phasePrefix, ex);
+            }
+        }
+
         // Maintain virtual runningBook keeping Scope unchanged (identical to Workspace.Open PipelineStep replay).
         Book runningBook = baseBook;
         Template currentScene = baseScene;
@@ -460,7 +903,10 @@ static class Pipeline
                             Actor: solveReq.Actor,
                             Mode: solveReq.Mode,
                             EditCount: editCount,
-                            AddedKeys: addedKeys > 0 ? addedKeys : null));
+                            AddedKeys: addedKeys > 0 ? addedKeys : null,
+                            PeakError: outcome.PeakError,
+                            MaxError: solveReq.MaxError,
+                            SnappedTargetPoint: outcome.SnappedTargetPoint));
                         break;
                     }
                     case "retime":

@@ -17,12 +17,17 @@ record SolveRequest(string Revision, int Actor, int Start, int End, string Mode,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string[]? AllowAppendFollowers = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    bool? AllowSubordinateIk = null);
+    bool? AllowSubordinateIk = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? RampInFrames = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? RampOutFrames = null);
 sealed class SolveFailure(string message, object evidence) : Exception(message)
 {
     public object Evidence { get; } = evidence;
 }
-internal sealed record SolveOutcome(Book NextBook, byte[] Bytes, string NextRevision, string Token, object Report, object Summary);
+internal sealed record SolveOutcome(Book NextBook, byte[] Bytes, string NextRevision, string Token, object Report, object Summary,
+    double PeakError = 0, float[]? SnappedTargetPoint = null);
 
 static class FkSolve
 {
@@ -59,6 +64,38 @@ static class FkSolve
     internal static string DegenerateTargetWarning(int count) =>
         $"Skipped {count} degenerate target triangle(s); contact distance evaluated over valid triangles only (interior penetration unproven).";
 
+    internal static (int CoreStart, int CoreEnd) CoreRange(SolveRequest r) =>
+        (r.Start + 1 + (r.RampInFrames ?? 0), r.End - 2 - (r.RampOutFrames ?? 0));
+
+    internal static double Smoothstep(int stepIndex, int rampFrames)
+    {
+        double t = stepIndex / (double)(rampFrames + 1);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    internal static double[] BlendAngles(Joint[] joints, double[] from, double[] to, double s)
+    {
+        var blended = new double[joints.Length];
+        for (int j = 0; j < joints.Length; j++)
+        {
+            double val = from[j] + (to[j] - from[j]) * s;
+            blended[j] = Math.Clamp(val, joints[j].Limit.Min, joints[j].Limit.Max);
+        }
+        return blended;
+    }
+
+    internal static double[] FrameAngles(Joint[] joints, int f)
+    {
+        var values = new double[joints.Length];
+        foreach (var g in Groups(joints))
+        {
+            var a = g.Angles(f);
+            for (int k = 0; k < g.JointIndices.Length; k++)
+                values[g.JointIndices[k]] = a[k];
+        }
+        return values;
+    }
+
     internal sealed record BoneGroup(
         string Track,
         int PmxIndex,
@@ -66,19 +103,26 @@ static class FkSolve
         Vector3[] Axes,
         int[] JointIndices,
         Func<PmmProjectPlayback, Pose> Read,
-        Dictionary<int, PmmBoneKeyframe> Keys)
+        Dictionary<int, PmmBoneKeyframe> Keys,
+        Dictionary<int, double[]>? DecodedAngles = null,
+        HashSet<int>? StrictInteriorKeys = null)
     {
         public bool IsMulti => Axes.Length > 1;
-        public double[] Angles(int f) => IsMulti
-            ? MultiAxis.Angles(Keys[f].Rotation, Axes, Limits)
-            : [Hinge.Angle(Keys[f].Rotation, Axes[0], Limits[0])];
+        public double[] Angles(int f) =>
+            DecodedAngles != null && DecodedAngles.TryGetValue(f, out var cached)
+                ? cached
+                : (IsMulti
+                    ? MultiAxis.Angles(Keys[f].Rotation, Axes, Limits)
+                    : [Hinge.Angle(Keys[f].Rotation, Axes[0], Limits[0])]);
+        public bool IsStrictKey(int f) =>
+            StrictInteriorKeys == null || StrictInteriorKeys.Contains(f);
     }
 
     internal record Joint(JointLimit Limit, Vector3 Axis, Func<PmmProjectPlayback, Pose> Read,
         Dictionary<int, PmmBoneKeyframe> Keys, BoneGroup? Group = null, int AxisIndex = 0)
     {
-        public double Angle(int f) => Group is { IsMulti: true } g
-            ? g.Angles(f)[AxisIndex]
+        public double Angle(int f) => Group != null
+            ? Group.Angles(f)[AxisIndex]
             : Hinge.Angle(Keys[f].Rotation, Axis, Limit);
 
         public FkSearch.Pivot Pivot(PmmProjectPlayback playback, int f)
@@ -159,7 +203,7 @@ static class FkSolve
                 groupAngles[k] = targetAngles[group.JointIndices[k]];
                 if (groupAngles[k] != origAngles[k]) anyDiff = true;
             }
-            if (!anyDiff) continue;
+            if (!anyDiff && group.IsStrictKey(f)) continue;
             var stored = group.Keys[f].Rotation;
             var origQuat = Quaternion.Normalize(stored);
             var qNew = MultiAxis.Compose(group.Axes, groupAngles, origQuat);
@@ -925,6 +969,9 @@ static class FkSolve
     {
         Require(scope.AllowsActor(r.Actor) && r.Start >= scope.Start && r.End <= scope.End &&
             r.End-r.Start >= 3 && r.Start >= 0 && r.End > r.Start, "invalid solve window or actor");
+        int rampIn = r.RampInFrames ?? 0;
+        int rampOut = r.RampOutFrames ?? 0;
+        Require(rampIn >= 0 && rampOut >= 0 && (long)rampIn + rampOut < (long)r.End - r.Start - 2, "invalid ramp frames");
         Require(r.Mode is "contact" or "gaze" && r.Iterations > 0 &&
             new[] { r.MaxError, r.MaxStep, r.MaxAcceleration }.All(n => double.IsFinite(n) && n >= 0),
             "invalid solve budget");
@@ -1087,21 +1134,101 @@ static class FkSolve
             var keys = scene.Tracks[spec.Track].Cast<PmmBoneKeyframe>().Where(k => k.Frame >= r.Start && k.Frame < r.End)
                 .ToDictionary(k => k.Frame);
             Require(keys.Count == r.End - r.Start, "missing FK key or boundary guard " + spec.Track);
-            var group = new BoneGroup(spec.Track, spec.PmxIndex, spec.Limits, spec.Axes, spec.JointIndices,
-                Observation.Bone(scene, spec.Track), keys);
-            var last = new double?[spec.Limits.Length];
-            foreach (int f in keys.Keys.Order())
+            bool isMulti = spec.Axes.Length > 1;
+            var decodedAngles = new Dictionary<int, double[]>(keys.Count);
+            HashSet<int>? strictKeys = null;
+            if (!r.AllowMultiAxisNeighbors)
             {
-                var angles = group.Angles(f);
+                foreach (int f in keys.Keys.Order())
+                {
+                    bool guard = f == r.Start || f == r.End - 1;
+                    try
+                    {
+                        decodedAngles[f] = isMulti
+                            ? MultiAxis.Angles(keys[f].Rotation, spec.Axes, spec.Limits)
+                            : [Hinge.Angle(keys[f].Rotation, spec.Axes[0], spec.Limits[0])];
+                    }
+                    catch (InvalidDataException ex) when (guard && !isMulti && ex.Message == Hinge.SingleAxisKeyError)
+                    {
+                        throw new InvalidDataException(Hinge.SingleAxisBoundaryHintError);
+                    }
+                    catch (InvalidDataException ex) when (guard && isMulti && ex.Message == MultiAxis.MultiAxisKeyError)
+                    {
+                        throw new InvalidDataException(MultiAxis.MultiAxisBoundaryHintError);
+                    }
+                }
+            }
+            else if (!isMulti)
+            {
+                for (int f = r.Start + 1; f < r.End - 1; f++)
+                    decodedAngles[f] = [Hinge.Angle(keys[f].Rotation, spec.Axes[0], spec.Limits[0])];
+                double startRef = decodedAngles[r.Start + 1][0];
+                double endRef = decodedAngles[r.End - 2][0];
+                decodedAngles[r.Start] = [Hinge.ProjectedNeighborAngle(keys[r.Start].Rotation, spec.Axes[0], startRef, spec.Limits[0])];
+                decodedAngles[r.End - 1] = [Hinge.ProjectedNeighborAngle(keys[r.End - 1].Rotation, spec.Axes[0], endRef, spec.Limits[0])];
+            }
+            else
+            {
+                strictKeys = new HashSet<int>();
+                for (int f = r.Start + 1; f < r.End - 1; f++)
+                {
+                    if (MultiAxis.TryStrictAngles(keys[f].Rotation, spec.Axes, spec.Limits, out var strictAng))
+                    {
+                        decodedAngles[f] = strictAng;
+                        strictKeys.Add(f);
+                    }
+                }
+                double[]? firstStrict = null;
+                for (int f = r.Start + 1; f < r.End - 1; f++)
+                {
+                    if (decodedAngles.TryGetValue(f, out var a)) { firstStrict = a; break; }
+                }
+                double[]? prevRef = firstStrict;
+                for (int f = r.Start + 1; f < r.End - 1; f++)
+                {
+                    if (decodedAngles.TryGetValue(f, out var existing))
+                    {
+                        prevRef = existing;
+                        continue;
+                    }
+                    var ang = MultiAxis.ProjectedNeighborAngles(keys[f].Rotation, spec.Axes, prevRef, spec.Limits);
+                    decodedAngles[f] = ang;
+                    prevRef = ang;
+                }
+                double[] startRef = decodedAngles[r.Start + 1];
+                double[] endRef = decodedAngles[r.End - 2];
+                decodedAngles[r.Start] = MultiAxis.ProjectedNeighborAngles(keys[r.Start].Rotation, spec.Axes, startRef, spec.Limits);
+                decodedAngles[r.End - 1] = MultiAxis.ProjectedNeighborAngles(keys[r.End - 1].Rotation, spec.Axes, endRef, spec.Limits);
+            }
+
+            var last = new double?[spec.Limits.Length];
+            for (int f = r.Start; f < r.End; f++)
+            {
+                bool guard = f == r.Start || f == r.End - 1;
+                var angles = decodedAngles[f];
+                bool clampedInterior = false;
                 for (int k = 0; k < spec.Limits.Length; k++)
                 {
                     var limit = spec.Limits[k];
                     double angle = angles[k];
-                    Require(angle >= limit.Min && angle <= limit.Max, "original outside limits " + spec.Track);
+                    if (r.AllowMultiAxisNeighbors && isMulti && !guard && (angle < limit.Min || angle > limit.Max))
+                    {
+                        angle = Math.Clamp(angle, limit.Min, limit.Max);
+                        angles[k] = angle;
+                        clampedInterior = true;
+                    }
+                    else
+                    {
+                        Require(angle >= limit.Min && angle <= limit.Max, "original outside limits " + spec.Track);
+                    }
                     Require(last[k] == null || Math.Abs(angle - last[k]!.Value) < 180, "ambiguous FK turn " + spec.Track);
                     last[k] = angle;
                 }
+                if (clampedInterior) strictKeys?.Remove(f);
             }
+
+            var group = new BoneGroup(spec.Track, spec.PmxIndex, spec.Limits, spec.Axes, spec.JointIndices,
+                Observation.Bone(scene, spec.Track), keys, decodedAngles, strictKeys);
             for (int k = 0; k < spec.Limits.Length; k++)
                 joints[spec.JointIndices[k]] = new(spec.Limits[k], spec.Axes[k], group.Read, keys, group, k);
         }
@@ -1154,7 +1281,56 @@ static class FkSolve
         }
 
         var (joints, rig) = BindWithRig(workScene, scope, r);
+        var (coreStart, coreEnd) = CoreRange(r);
+        int rampIn = r.RampInFrames ?? 0;
+        int rampOut = r.RampOutFrames ?? 0;
+
+        Template searchScene = workScene;
+        Joint[] searchJoints = joints;
+        if (r.AllowMultiAxisNeighbors)
+        {
+            var seedEdits = new List<Edit>();
+            foreach (var group in Groups(joints))
+            {
+                if (!group.IsMulti) continue;
+                for (int f = coreStart; f <= coreEnd; f++)
+                {
+                    if (group.IsStrictKey(f)) continue;
+                    var seedAngles = group.Angles(f);
+                    var stored = group.Keys[f].Rotation;
+                    var origQuat = Quaternion.Normalize(stored);
+                    var qProj = MultiAxis.Compose(group.Axes, seedAngles, origQuat);
+                    if ((qProj - origQuat).LengthSquared() <= 1e-12f || qProj == stored) continue;
+                    if (MathF.Abs(qProj.W) <= MultiAxis.HalfTurnDot ||
+                        MathF.Abs(Quaternion.Dot(origQuat, qProj)) <= MultiAxis.HalfTurnDot) continue;
+                    seedEdits.Add(new(group.Track, f, "localQuaternion", [
+                        Plan.CanonicalScalar(qProj.X),
+                        Plan.CanonicalScalar(qProj.Y),
+                        Plan.CanonicalScalar(qProj.Z),
+                        Plan.CanonicalScalar(qProj.W)
+                    ]));
+                }
+            }
+            if (seedEdits.Count > 0)
+            {
+                try
+                {
+                    var seedBytes = Plan.Apply(workScene, scope, seedEdits.ToArray()).Data;
+                    searchScene = workScene.Rebuild(seedBytes);
+                    searchJoints = BindWithRig(searchScene, scope, r).Joints;
+                }
+                catch (Exception ex) when (ex is InvalidDataException or SolveFailure)
+                {
+                    searchScene = workScene;
+                    searchJoints = joints;
+                }
+            }
+        }
+
         var edits = new List<Edit>();
+        var coreEdits = new List<Edit>();
+        double[]? coreStartAngles = null;
+        double[]? coreEndAngles = null;
         var trials = new List<object>();
         var original = new Dictionary<int, ContactFrame>();
         int maxDegenerateTargetFaces = 0;
@@ -1199,6 +1375,13 @@ static class FkSolve
 
             var probe = Probe(workScene, effectiveRequest, effectiveGoal, gazeOnly: r.Mode == "gaze",
                 selfExcludedBones: rig.SelfExcludedBones);
+            using var searchPlayback = ReferenceEquals(searchScene, workScene)
+                ? null
+                : searchScene.Playback(Observation.ForPlayback(searchScene.Doc), bonesOnly: true);
+            var searchProbe = searchPlayback == null
+                ? null
+                : Probe(searchScene, effectiveRequest, effectiveGoal, gazeOnly: r.Mode == "gaze",
+                    selfExcludedBones: rig.SelfExcludedBones);
             directed = effectiveRequest.PoseIntent == null
                 ? null
                 : new DirectedFk(workScene, scope, effectiveRequest, joints, effectiveRequest.PoseIntent, rig.SelfExcludedBones);
@@ -1208,7 +1391,7 @@ static class FkSolve
                 playback.Seek(f);
                 var measurement = probe.Sample(playback);
                 original.Add(f, measurement);
-                double initial = Residual(effectiveRequest, measurement);
+                bool isCore = f >= coreStart && f <= coreEnd;
                 if (effectiveGoal.Accessory is int prop)
                 {
                     var pose = Yukiori.Application.MotionEditing.PmmTrackSampling.AccessoryAt(workScene.Doc, prop, f);
@@ -1220,26 +1403,73 @@ static class FkSolve
                     if (measurement.Degenerate > maxDegenerateTargetFaces)
                         maxDegenerateTargetFaces = measurement.Degenerate;
                 }
+                double initial = isCore
+                    ? Residual(effectiveRequest, measurement)
+                    : (r.Mode == "contact" ? measurement.Range : (measurement.GazeDegrees ?? 0));
                 foreach (var joint in joints)
                     if (scope.Locks.Any(g => g.Track == joint.Limit.Track && g.Start <= f && f < g.End))
                         throw new SolveFailure("manual lock " + joint.Limit.Track,
                             new { frame = f, bestMeasured = initial, blocked = joint.Limit, tested = 1 });
-                var pivots = Pivots(joints, playback, f);
+                if (!isCore) continue;
+                ContactFrame searchMeasurement;
+                FkSearch.Pivot[] pivots;
+                if (searchPlayback != null)
+                {
+                    searchPlayback.Seek(f);
+                    searchMeasurement = searchProbe!.Sample(searchPlayback);
+                    pivots = Pivots(searchJoints, searchPlayback, f);
+                }
+                else
+                {
+                    searchMeasurement = measurement;
+                    pivots = Pivots(joints, playback, f);
+                }
                 if (directed != null)
                 {
-                    directed.Propose(playback, measurement, pivots, trials);
+                    directed.Propose(playback, measurement, pivots, trials, searchPlayback);
                     continue;
                 }
-                var result = FkSearch.Find(measurement, pivots, effectiveRequest);
+                var result = FkSearch.Find(searchMeasurement, pivots, effectiveRequest);
                 trials.Add(new { frame = f, result });
-                edits.AddRange(BuildEdits(joints, f, result.Angles));
+                if (f == coreStart) coreStartAngles = result.Angles;
+                if (f == coreEnd) coreEndAngles = result.Angles;
+                coreEdits.AddRange(BuildEdits(joints, f, result.Angles));
             }
-            if (directed != null) edits.AddRange(directed.Select(trials, playback));
+            if (directed != null)
+            {
+                edits.AddRange(directed.Select(trials, playback));
+            }
+            else
+            {
+                if (rampIn > 0)
+                {
+                    var startGuard = FrameAngles(joints, r.Start);
+                    for (int f = r.Start + 1; f < coreStart; f++)
+                    {
+                        double s = Smoothstep(f - r.Start, rampIn);
+                        var blended = BlendAngles(joints, startGuard, coreStartAngles!, s);
+                        edits.AddRange(BuildEdits(joints, f, blended));
+                    }
+                }
+                edits.AddRange(coreEdits);
+                if (rampOut > 0)
+                {
+                    var endGuard = FrameAngles(joints, r.End - 1);
+                    for (int f = coreEnd + 1; f < r.End - 1; f++)
+                    {
+                        double s = Smoothstep(f - coreEnd, rampOut);
+                        var blended = BlendAngles(joints, coreEndAngles!, endGuard, s);
+                        edits.AddRange(BuildEdits(joints, f, blended));
+                    }
+                }
+            }
         }
 
         if (edits.Count == 0)
         {
-            var worst = original.Values.MaxBy(m => Residual(effectiveRequest, m))!;
+            var worst = original.Values
+                .Where(m => m.Frame >= coreStart && m.Frame <= coreEnd)
+                .MaxBy(m => Residual(effectiveRequest, m))!;
             throw new SolveFailure(Residual(effectiveRequest, worst) > r.MaxError ? "target not reached" : "no FK change",
                 new { worst.Frame, bestMeasured = Residual(effectiveRequest, worst), limits = r.Joints, trials });
         }
@@ -1280,7 +1510,7 @@ static class FkSolve
             peakError = audit.PeakError, changedWorldBoneCount = audit.ChangedWorldBoneCount,
             pmIn, pmOut, substitutedSavedLight
         };
-        return new(next, data, nextRevision, token, report, summary);
+        return new(next, data, nextRevision, token, report, summary, audit.PeakError, snappedTargetPoint);
     }
 
     public static void Run(string[] args, ExternalPmx? selection = null, CliReport? cli = null)

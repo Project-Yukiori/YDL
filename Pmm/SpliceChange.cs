@@ -79,7 +79,7 @@ sealed class SpliceCurvesConverter : JsonConverter<SpliceCurves>
                 throw new JsonException("expected property name");
             string name = reader.GetString()!;
             if (name is not ("x" or "y" or "z" or "rotation" or "distance" or "fov"))
-                throw new JsonException("unknown curve property (allowed: x, y, z, rotation, distance, fov)");
+                throw Program.SafeUnmappedProperty("unknown curve property (allowed: x, y, z, rotation, distance, fov)");
             if (!seen.Add(name)) throw new JsonException("duplicate curve property: " + name);
             if (!reader.Read()) throw new JsonException("unexpected end of JSON");
             if (reader.TokenType == JsonTokenType.Null)

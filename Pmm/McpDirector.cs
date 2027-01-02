@@ -146,7 +146,7 @@ internal sealed class McpDirector : IMcpBridge
 
         Add<PatchPreviewArgs>("patch_preview", "Evaluate native PMM edits in memory and emit a domain-separated director approval token. No file is created.");
         Add<RetimePreviewArgs>("retime_preview", "Evaluate timeline retiming and optional contact/surface protection in memory. No file is created.");
-        Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving (contact, gaze, targetWorld, self-contact, snapToSurface, optional subordinate IK) in memory and emit a domain-separated director approval token. No file is created.");
+        Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving (contact, gaze, targetWorld, self-contact, snapToSurface, optional subordinate IK, asymmetric rampInFrames/rampOutFrames) in memory and emit a domain-separated director approval token. No file is created.");
         Add<RenderFramesMcpArgs>("render_frames", "Render PNG frames (and optional contact sheet) into a confined new subdirectory under ydl-renders/ in the project directory.", false);
         Add<RenderMorphSheetMcpArgs>("render_morph_sheet", "Render a single-actor facial morph contact sheet with physicsMode off, auto front-portrait framing, Unicode f<idx> labels, and auto-pagination into a confined new subdirectory under ydl-renders/ in the project directory.", false);
         if (args.Length == 3) return;
@@ -1145,6 +1145,7 @@ internal sealed class McpDirector : IMcpBridge
             "surface vertex budget" => "surface vertex budget",
             "stale solve revision" => "stale solve revision",
             "invalid solve window or actor" => "invalid solve window or actor",
+            "invalid ramp frames" => "invalid ramp frames",
             "invalid solve budget" => "invalid solve budget",
             "invalid distal chain" => "invalid distal chain",
             "gaze requires a single pivot at its origin" => "gaze requires a single pivot at its origin",
@@ -1161,6 +1162,10 @@ internal sealed class McpDirector : IMcpBridge
             "select one contact target" => "select one contact target",
             "degenerate PMX axis" => "degenerate PMX axis",
             "requires normalized single-axis FK keys" => "requires normalized single-axis FK keys",
+            "requires normalized single-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)" => "requires normalized single-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)",
+            "requires normalized multi-axis FK keys" => "requires normalized multi-axis FK keys",
+            "requires normalized multi-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)" => "requires normalized multi-axis FK keys (pass allowMultiAxisNeighbors: true to project boundary keys)",
+            "gimbal singularity" => "gimbal singularity",
             "contact error exceeds contact band" => "contact error exceeds contact band",
             "invalid append follower" => "invalid append follower",
             "requires independent FK rig" => "requires independent FK rig",
