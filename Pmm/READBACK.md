@@ -23,7 +23,7 @@ dotnet $dll inspect scene.pmm auto
 | mixed | 名称按字段使用了不同码页。若无法确定主码页，自动模式停止。按来源显式指定并用 `bindings` 核对唯一匹配。`nameFallbacks` 统计选定页下需另一页解读的名称数。 |
 | invalid | 单字段在两页都无效，或资源引用无法统一解码。检查损坏或混用编码，向来源索取完整副本。 |
 
-普通模式失败时读 stderr 的 JSON。非空 `invalid932`、`invalid936`、`firstDifference` 是出错或解读不同的字段字节偏移（优先报告资源引用）。结构损坏也会拒绝。仅凭字节不能排除损坏碰巧构成合法文字的情况。导入前检查 `assets` 的文件名和 `inspect.actors` 的轨道。外部模型按[重绑定](RELINK.md)在每次工程命令前传 `--pmx` 或 `--pmx-map`。旧工程重开沿用记录的码页。
+普通模式失败时读 stderr 的 JSON。即使显式指定后命令成功，也先看 `encoding.warning`。例如路径有两种读法而只有 936 能读通所有名称时，`singlePageCandidate` 是 936。先向来源核对文件名，轨道证据不能保证资源路径正确。非空 `invalid932`、`invalid936`、`firstDifference` 是出错或解读不同的字段字节偏移（优先报告资源引用）。结构损坏也会拒绝。仅凭字节不能排除损坏碰巧构成合法文字的情况。导入前检查 `assets` 的文件名和 `inspect.actors` 的轨道。外部模型按[重绑定](RELINK.md)在每次工程命令前传 `--pmx` 或 `--pmx-map`。旧工程重开沿用记录的码页。
 
 ## 先问哪一段改变了
 

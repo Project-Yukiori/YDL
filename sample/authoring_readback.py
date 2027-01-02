@@ -65,6 +65,13 @@ def encoding():
     blocked = out / "blocked.ydlp"
     assert cli("import", path, "auto", "no.json", blocked, fail=True)["encoding"]["status"] == "ambiguous"
     assert not blocked.exists()
+    # Both filenames decode, but only one page can also read every track. No path guessing.
+    ambiguous = native("腕").replace(b"\x04Hand", b"\x02" + "测".encode("gbk"), 1)
+    path.write_bytes(ambiguous)
+    evidence = cli("assets", path, "auto", fail=True)["encoding"]
+    assert evidence["status"] == "ambiguous" and evidence["singlePageCandidate"] == 936
+    warning = cli("--report-v1", "assets", path, 932)["result"]["encoding"]
+    assert warning["nameFallbacks"] == 1 and "936" in warning["warning"]
     broken = native().replace(b"Rig.pmx", b"Rig.pm"+bytes([0x81]))
     path.write_bytes(broken)
     for page in ("auto", 932, 936):

@@ -6,10 +6,27 @@ using static Template;
 sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Invalid936, long? FirstDifference,
     int NameFallbacks = 0)
 {
+    public int? SinglePageCandidate => (Invalid932, Invalid936) switch
+    {
+        (null, not null) => 932,
+        (not null, null) => 936,
+        _ => null
+    };
+
+    public string? Warning => Status switch
+    {
+        "ambiguous" when SinglePageCandidate is int candidate =>
+            $"Only {candidate} decodes all names without fallback. Text readings differ. Verify filenames before import.",
+        "ambiguous" => "Different valid text readings. Verify names and filenames before import.",
+        "mixed" => "Mixed name encodings. Check exact PMX matches with bindings before import.",
+        _ => null
+    };
+
     public object Summary() => new
     {
         status = Status, codePage = CodePage, invalid932 = Invalid932, invalid936 = Invalid936,
-        firstDifference = FirstDifference, nameFallbacks = NameFallbacks
+        firstDifference = FirstDifference, nameFallbacks = NameFallbacks,
+        singlePageCandidate = SinglePageCandidate, warning = Warning
     };
 
     internal sealed class Failure(string message, PmmText detail) : Exception(message)
