@@ -601,6 +601,15 @@ bad_recipe = save_json(proj_dir / "cross.json", dict(codepage=932, actors=[dict(
 cli("init-pmm", bad_recipe, proj_dir / "cross.pmm", error="model path", env=ENV_CPU_NO_FF)
 assert not (proj_dir / "cross.pmm").exists()
 
+# An external selection cannot repair the path stored in a standalone PMM.
+bad_dir = out / "mapped-cross"
+bad_dir.mkdir()
+bad_output = bad_dir / "cross.pmm"
+bad_map = bad_dir / "cross-map.json"
+cli("init-pmm", bad_recipe, bad_output, "--emit-pmx-map", bad_map, error="model path", env=ENV_CPU_NO_FF)
+assert not bad_output.exists() and not bad_map.exists()
+passed("init-pmm rejects lossy local and mapped model paths before publication")
+
 local_scope = save_json(proj_dir / "scope.json", dict(
     actor=0,
     start=0,

@@ -1937,6 +1937,15 @@ def suite_4_fluidity():
     assert fl_bot["summary"]["warningCount"] >= 6, fl_bot["summary"]
     passed("Suite 4b: observe.fluidity robotic AI motion detects all 6 fluidity warning codes")
 
+    # The six landings at frame 30 include one multi-axis arrival.
+    # The same key belongs to exactly one side of a cut between audit windows.
+    for lo, hi, segments, landings in [(0, 30, 4, 0), (0, 31, 5, 1), (30, 32, 1, 1), (31, 33, 0, 0)]:
+        window = save_json(d / f"arrival_{lo}_{hi}.json", dict(
+            actor=0, tracks=["m0/b1"], start=lo, end=hi, fluidity=dict(detail=True)))
+        metrics = cli("observe", robot_book, window)["fluidity"]["metrics"]
+        assert (metrics["multiActiveSegments"], metrics["simultaneousLandingCount"]) == (segments, landings), metrics
+    passed("Suite 4c: fluidity arrivals use the half-open window on both boundaries")
+
 
 # =====================================================================
 # SUITE 5 — camera.craft

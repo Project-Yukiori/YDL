@@ -337,24 +337,27 @@ static class MultiAxis
         Require((bone.Flags & required) == required && (bone.Flags & unsupported) == 0 &&
             !FkSolve.HasActiveAppend(bone, index),
             "unsupported local rotation controls " + track);
-        var (lx, ly, lz) = Hinge.LocalBasis(bone, track);
-        var axes = new Vector3[names.Length];
-        for (int i = 0; i < names.Length; i++)
-        {
-            axes[i] = names[i] switch
-            {
-                "X" => lx,
-                "Y" => ly,
-                "Z" => lz,
-                _ => throw new InvalidDataException("unknown hinge axis")
-            };
-        }
-        return axes;
+        return Axes(bone, track, names);
+    }
+
+    internal static Vector3[] Axes(PmxBone bone, string track, string[] names)
+    {
+        // Use the same native directions as the one-axis editor, including
+        // the original Z for bones accepted by legacy projects.
+        return Array.ConvertAll(names, name => Hinge.Axis(bone, track, name));
     }
 
     public static Quaternion Compose(Vector3[] axes, double[] degrees, Quaternion reference)
     {
         Require(axes.Length is 2 or 3 && degrees.Length == axes.Length, "invalid multi-axis composition");
+        // A pure hinge in a multi-axis group must survive exact single-axis
+        // readback. Normalizing the final quaternion can change individual bits.
+        int active = Array.FindIndex(degrees, value => value != 0);
+        if (active >= 0 && Array.FindLastIndex(degrees, value => value != 0) == active)
+        {
+            var pure = Hinge.Rotation(axes[active], degrees[active]);
+            return Quaternion.Dot(reference, pure) < 0f ? -pure : pure;
+        }
         var acc = new QuatD(0.0, 0.0, 0.0, 1.0);
         for (int i = axes.Length - 1; i >= 0; i--)
             acc = Mul(acc, AxisQuat(axes[i], degrees[i]));

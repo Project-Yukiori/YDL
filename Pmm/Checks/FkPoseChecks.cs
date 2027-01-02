@@ -525,6 +525,15 @@ static class FkPoseChecks
         Check(Hinge.Axis(legacy, "legacy", "Z") == Vector3.Normalize(legacyZ) &&
               Hinge.LocalBasis(legacy, "multi").Z == Vector3.UnitZ, "single-axis history preserves original Z bits");
 
+        var nativeAxes = MultiAxis.Axes(legacy, "legacy", ["X", "Z"]);
+        var singleZ = Hinge.Axis(legacy, "legacy", "Z");
+        var originalKey = Hinge.Rotation(singleZ, 30);
+        var combinedKey = MultiAxis.Compose(nativeAxes, [0, 30], Quaternion.Identity);
+        Check(nativeAxes[1] == singleZ && combinedKey == originalKey &&
+              Hinge.Angle(combinedKey, singleZ) == Hinge.Angle(originalKey, singleZ) &&
+              Math.Abs(MultiAxis.Angles(originalKey, nativeAxes)[1] - 30) < 1e-5,
+              "near-orthogonal local Z keys interchange exactly between single and multi-axis writers");
+
         var plainBone = MakeBone(Vector3.Zero, Vector3.Zero, PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl);
         Check(Hinge.TryLocalBasis(plainBone, out var px, out var py, out var pz) &&
             px == Vector3.UnitX && py == Vector3.UnitY && pz == Vector3.UnitZ &&

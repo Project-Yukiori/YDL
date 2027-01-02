@@ -936,7 +936,7 @@ internal static class InitPmm
 
             var encodedPath = EncodePmmString(storedPath, codepage, fixedWidth: 256);
             // A fallback encoding may produce valid bytes naming a different local file.
-            Require(encodedPath.Value == storedPath || (!underOutDir && fullMapPath != null),
+            Require(encodedPath.Value == storedPath,
                 $"actor {i} model path does not round-trip in the selected code page");
 
             var boneNames = new PmmString[pmx.Bones.Count];

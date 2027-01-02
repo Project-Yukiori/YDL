@@ -161,6 +161,8 @@ internal static class FluidityAudit
         var boundRoles = RigRoles.BoundTrackMap(rig);
 
         var cuts = CollectCuts(scene, scope!);
+        // Attribute an incoming segment to its arrival key in [start, end).
+        bool InWindow(int frame) => frame >= start && frame < end;
         bool CrossesCut(int fA, int fB)
         {
             foreach (int c in cuts)
@@ -209,7 +211,7 @@ internal static class FluidityAudit
                 var kMid = keys[i];
                 var kNext = keys[i + 1];
 
-                if (kMid.Frame < start || kMid.Frame >= end) continue;
+                if (!InWindow(kMid.Frame)) continue;
                 if (kMid.Frame - kPrev.Frame < 2 || kNext.Frame - kMid.Frame < 2) continue;
                 if (CrossesCut(kPrev.Frame, kNext.Frame)) continue;
 
@@ -295,7 +297,7 @@ internal static class FluidityAudit
                 var kPrev = keys[i - 1];
                 var kCur = keys[i];
 
-                if (kCur.Frame <= start || kCur.Frame > end) continue;
+                if (!InWindow(kCur.Frame)) continue;
                 if (kCur.Frame - kPrev.Frame < 2) continue;
                 if (CrossesCut(kPrev.Frame, kCur.Frame)) continue;
 
@@ -700,7 +702,7 @@ internal static class FluidityAudit
                 var kPrev = headKeys[i - 1];
                 var kNext = headKeys[i];
                 int tHead = kPrev.Frame;
-                if (tHead < start || tHead >= end) continue;
+                if (!InWindow(tHead)) continue;
                 if (CrossesCut(kPrev.Frame, kNext.Frame)) continue;
 
                 double headRotDeg = RotationAngleDeg(kPrev.Rotation, kNext.Rotation);
@@ -766,7 +768,7 @@ internal static class FluidityAudit
                 var kCur = keys[i];
                 int f = kCur.Frame;
 
-                if (f <= start || f >= end - 1) continue;
+                if (!InWindow(f)) continue;
                 if (IsNearCut(f)) continue;
                 if (f - kPrev.Frame < 2 || CrossesCut(kPrev.Frame, f)) continue;
 
