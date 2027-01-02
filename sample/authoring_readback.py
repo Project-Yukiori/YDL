@@ -114,6 +114,16 @@ def encoding():
         copy = out / f"alias-{page}-copy.pmm"
         cli("export", book, copy)
         assert scene.read_bytes() == copy.read_bytes() == before
+    # A fallback alias is not evidence for interpreting a different dual-readable name.
+    rig(out / "Dual.pmx", [("头", "", (1, 2, 0), 0)])
+    dual = out / "dual.pmm"
+    recipe = dict(codepage=936, actors=[dict(path="Dual.pmx", name="ｱ")], endFrame=20)
+    cli("init-pmm", request(recipe), dual)
+    evidence = cli("assets", dual, "auto", fail=True)["encoding"]
+    assert evidence["status"] == "ambiguous" and evidence["singlePageCandidate"] == 932
+    assert cli("inspect", dual, 936)["actors"][0]["bones"][-1]["name"] == "头"
+    cli("import", dual, "auto", request(scope), blocked, fail=True)
+    assert not blocked.exists()
     # Accessory names occur twice. Neither table is a path or a reason to reject mixed text.
     prop = out / "props.pmm"
     subprocess.run(["dotnet", str(dll), "contact-sample", str(prop)], check=True, capture_output=True)

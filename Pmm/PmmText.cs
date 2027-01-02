@@ -116,13 +116,11 @@ sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Inva
         if (paths.Mixed || names.Broken) return Evidence("invalid", null);
 
         // Only paths constrain an explicit page. Display and track names can fall back independently.
-        // On auto, a name must never choose between two distinct resource paths.
-        if (paths.Unique == null && paths.Different != null)
+        // A fallback label cannot disambiguate another name or a resource path.
+        if (paths.Unique == null && (paths.Different != null || names.Different != null))
             return Evidence("ambiguous", page, names.Fallbacks(page));
         int? selected = paths.Unique ?? page ?? names.Unique;
         int fallbacks = names.Fallbacks(selected);
-        if (paths.Unique == null && names.Unique == null && names.Different != null)
-            return Evidence("ambiguous", selected, fallbacks);
         if (names.Mixed || fallbacks > 0) return Evidence("mixed", selected, fallbacks);
         return Evidence(paths.Unique == null && names.Unique == null ? "equivalent" : "unique", selected);
     }
