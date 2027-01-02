@@ -60,13 +60,13 @@ record ShotSnapshot(Shot Request, Scope Scope, object Identity, ShotFrame Head, 
         public PlantResult Result() => new(p,first,index,peak,path);
     }
 
-    public static ShotSnapshot Capture(Template scene, Scope scope, string revision, Shot q)
+    public static ShotSnapshot Capture(Template scene, Scope scope, string revision, Shot q, bool legacyNames = false)
     {
         Require(q.Revision==revision,"stale shot revision");
         Require(!string.IsNullOrWhiteSpace(q.Scene) && !string.IsNullOrWhiteSpace(q.Name) &&
             !string.IsNullOrWhiteSpace(q.Summary) && q.Pending != null && q.Pending.All(s=>!string.IsNullOrWhiteSpace(s)),"missing context");
         Require(q.PrerollStart>=0 && q.PrerollStart<=q.Start && q.Start<q.End,"invalid shot window");
-        var state = new ShotState(scene,q);
+        var state = new ShotState(scene,q,legacyNames);
         ShotAudit.Validate(q);
         var audit = q.Audit;
         bool kinematicFallback = scene.Doc.Settings.PhysicsSimulationMode != 0 &&
@@ -137,12 +137,25 @@ record ShotSnapshot(Shot Request, Scope Scope, object Identity, ShotFrame Head, 
         var entryStep = tail==q.Start ? null : Steps(head,samples[q.Start+1]);
         var exitStep = tail==q.Start ? null : Steps(samples[tail-1],end);
         var holdResults = holds.Select(p=>p.Result()).ToArray();
+        // Older YDL-Shot/1 digests include the reader's single-page track and accessory labels.
+        var legacyLabels = new Dictionary<string, string>();
+        if (legacyNames)
+        {
+            foreach (var model in scene.Doc.Models)
+            {
+                for (int i = 0; i < model.BoneNames.Count; i++)
+                    legacyLabels[$"m{model.Index}/b{i}"] = model.BoneNames[i].Value;
+                for (int i = 0; i < model.MorphNames.Count; i++)
+                    legacyLabels[$"m{model.Index}/f{i}"] = model.MorphNames[i].Value;
+            }
+        }
+        Binding Label(string id) => legacyNames ? scene.Bound(id) with { Name = legacyLabels[id] } : scene.Bound(id);
         var identity = new
         {
             roles = q.Cast.OrderBy(c=>c.Actor).Select(c=>new { c.Actor, c.Id, c.ModelSha256,
                 tracks = scene.Tracks.Keys.Where(k => k.StartsWith($"m{c.Actor}/", StringComparison.Ordinal) && !scene.IsAmbiguousMorph(k))
-                    .Order(StringComparer.Ordinal).Select(scene.Bound).ToArray() }).ToArray(),
-            props = scene.Doc.Accessories.OrderBy(a=>a.Index).Select(a=>new { a.Index,a.Name.Value,
+                    .Order(StringComparer.Ordinal).Select(Label).ToArray() }).ToArray(),
+            props = scene.Doc.Accessories.OrderBy(a=>a.Index).Select(a=>new { a.Index, value = state.AccessoryName(a.Index),
                 digest = scene.Files[Path.GetRelativePath(Path.GetDirectoryName(scene.FileName)!,
                     Yukiori.Application.ModelTexturePath.Resolve(Path.GetDirectoryName(scene.FileName)!,a.Path.Value)!)] }).ToArray()
         };

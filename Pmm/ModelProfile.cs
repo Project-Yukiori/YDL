@@ -106,7 +106,7 @@ static class ModelProfile
         }
         return new
         {
-            actor.Index, originalName = actor.Name.Value, pmxName = model.Name, modelSha256 = digest,
+            actor.Index, originalName = PmmText.Display(actor.Name), pmxName = model.Name, modelSha256 = digest,
             geometry = Bounds(model.Vertices.Select(v => v.Position)), triangles = model.Faces.Count,
             bones = request.Tracks.Where(id => scene.Tracks[id][0] is PmmBoneKeyframe).Select(id => Bone(scene.Bound(id))).ToArray(),
             morphs = request.Tracks.Where(id => scene.Tracks[id][0] is PmmMorphKeyframe).Select(id => Morph(scene.Bound(id))).ToArray(),

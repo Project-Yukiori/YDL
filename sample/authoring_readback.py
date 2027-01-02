@@ -109,6 +109,8 @@ def encoding():
             assert proof["codePage"] == page and proof["nameFallbacks"] == 1
         assert cli("assets", scene, "auto", fail=True)["encoding"]["status"] == "mixed"
         cli("import", scene, page, request(scope), book)
+        observe = dict(actor=0, tracks=["m0/b0"], start=0, end=1, eyeLandmarks=True)
+        assert cli("observe", book, request(observe))["observation"]["profile"]["originalName"] == alias
         copy = out / f"alias-{page}-copy.pmm"
         cli("export", book, copy)
         assert scene.read_bytes() == copy.read_bytes() == before
@@ -124,6 +126,25 @@ def encoding():
         proof = cli("assets", prop, page)["encoding"]
         assert proof["codePage"] == page and proof["nameFallbacks"] >= 2 and proof["warning"]
     assert prop.read_bytes() == data
+    # Independently check both shot boundaries as well as the snapshot identity.
+    from pmm.rig import bitmap, model
+    (out / "actor.pmx").write_bytes(model(continuity=True))
+    (out / "white.bmp").write_bytes(bitmap((255, 255, 255)))
+    (out / "ribbon.x").write_bytes(b"xof 0303txt 0032")
+    shot = out / "shot.pmm"
+    subprocess.run(["dotnet", str(dll), "continuity-sample", str(shot)], check=True, capture_output=True)
+    raw = shot.read_bytes()
+    shot.write_bytes(raw.replace(b"Ribbon" + bytes(94), "测".encode("gbk") + bytes(98)))
+    book = out / "shot.ydlp"
+    cli("import", shot, 932, request(dict(actor=7, tracks=["m7/b1"], start=0, end=21, locks=[])), book)
+    info = cli("info", book)
+    cast = [dict(id=str(i), actor=i, modelSha256=info["dependencies"]["actor.pmx"]) for i in (7, 19)]
+    q = dict(revision=info["revision"], scene="test", name="one", summary="start", start=0, end=2,
+             prerollStart=0, cast=cast, pending=[], plants=[])
+    snap = cli("snapshot", book, request(q))["snapshot"]
+    assert snap["identity"]["props"][0]["value"] == "测"
+    for edge in ["head", "tail"]:
+        assert snap[edge]["bindings"]["a2"]["value"] == "测"
     damaged = out / "broken-track.pmm"
     damaged.write_bytes(source.replace(bytes([1, 0xb1]), bytes([1, 0x81]), 1))
     assert cli("bindings", damaged, 936, fail=True)["encoding"]["status"] == "invalid"

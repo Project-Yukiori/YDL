@@ -21,10 +21,19 @@ static class Continuity
         try { query = Decode<Shot>(reqEl); }
         catch (JsonException) { throw new InvalidDataException("stale or modified snapshot"); }
         if (query is null) throw new InvalidDataException("stale or modified snapshot");
-        var fresh = ShotSnapshot.Capture(scene,scope,revision,query);
-        using var expected = JsonDocument.Parse(Encode(fresh.Summary()));
-        Require(JsonElement.DeepEquals(file,expected.RootElement),"stale or modified snapshot");
-        return fresh;
+        bool Matches(ShotSnapshot snapshot)
+        {
+            using var expected = JsonDocument.Parse(Encode(snapshot.Summary()));
+            return JsonElement.DeepEquals(file, expected.RootElement);
+        }
+
+        var fresh = ShotSnapshot.Capture(scene, scope, revision, query);
+        if (Matches(fresh)) return fresh;
+        // Recompute every field and digest under the old label convention. Never trust file-supplied names.
+        Require(scene.TextEvidence.NameFallbacks > 0, "stale or modified snapshot");
+        var legacy = ShotSnapshot.Capture(scene, scope, revision, query, legacyNames: true);
+        Require(Matches(legacy), "stale or modified snapshot");
+        return legacy;
     }
 
     public static void Run(string[] args, ExternalPmx? selection = null)
