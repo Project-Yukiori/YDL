@@ -34,18 +34,20 @@ sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Inva
         public PmmText Detail => detail;
     }
 
-    static IEnumerable<PmmString> Fields(PmmDocument doc)
+    static IEnumerable<PmmString> Paths(PmmDocument doc) =>
+        doc.Models.Select(m => m.Path).Concat(doc.Accessories.Select(a => a.Path))
+            .Concat([doc.Settings.AudioPath, doc.Settings.VideoPath, doc.Settings.ImagePath]);
+
+    static IEnumerable<PmmString> Names(PmmDocument doc)
     {
-        foreach (var m in doc.Models) yield return m.Path;
-        foreach (var name in doc.AccessoryNames) yield return name;
-        foreach (var a in doc.Accessories)
+        foreach (var m in doc.Models)
         {
-            yield return a.Name;
-            yield return a.Path;
+            yield return m.Name;
+            yield return m.EnglishName;
+            foreach (var field in m.BoneNames.Concat(m.MorphNames)) yield return field;
         }
-        yield return doc.Settings.AudioPath;
-        yield return doc.Settings.VideoPath;
-        yield return doc.Settings.ImagePath;
+        foreach (var name in doc.AccessoryNames) yield return name;
+        foreach (var a in doc.Accessories) yield return a.Name;
     }
 
     static string? Decode(Encoding encoding, byte[] bytes)
@@ -80,7 +82,8 @@ sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Inva
     sealed class Probe
     {
         public long? Invalid932, Invalid936, Different;
-        public int Fallback932, Fallback936;
+        int fallback932, fallback936;
+        public int Fallbacks(int? page) => page switch { 932 => fallback932, 936 => fallback936, _ => 0 };
         public bool Broken;
         public bool Mixed => Invalid932 != null && Invalid936 != null;
         public int? Unique => Mixed ? null : Invalid932 != null ? 936 : Invalid936 != null ? 932 : null;
@@ -94,8 +97,8 @@ sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Inva
                 var raw = field.RawBytes.TakeWhile(b => b != 0).ToArray();
                 var a = Decode(jp, raw);
                 var b = Decode(cn, raw);
-                if (a == null) { Invalid932 ??= field.Offset; Fallback932++; }
-                if (b == null) { Invalid936 ??= field.Offset; Fallback936++; }
+                if (a == null) { Invalid932 ??= field.Offset; fallback932++; }
+                if (b == null) { Invalid936 ??= field.Offset; fallback936++; }
                 if (a == null && b == null) Broken = true;
                 if (a != null && b != null && a != b) Different ??= field.Offset;
             }
@@ -104,34 +107,23 @@ sealed record PmmText(string Status, int? CodePage, long? Invalid932, long? Inva
 
     internal static PmmText Analyze(PmmDocument doc, int? page)
     {
-        var resources = new Probe(Fields(doc));
-        var names = new Probe(doc.Models.SelectMany(m => new[] { m.Name, m.EnglishName }));
-        var tracks = new Probe(doc.Models.SelectMany(m => m.BoneNames.Concat(m.MorphNames)));
-        long? difference = resources.Different ?? names.Different ?? tracks.Different;
+        var paths = new Probe(Paths(doc));
+        var names = new Probe(Names(doc));
         PmmText Evidence(string status, int? selected, int fallbacks = 0) =>
-            new(status, selected, resources.Invalid932 ?? names.Invalid932 ?? tracks.Invalid932,
-                resources.Invalid936 ?? names.Invalid936 ?? tracks.Invalid936, difference, fallbacks);
+            new(status, selected, paths.Invalid932 ?? names.Invalid932, paths.Invalid936 ?? names.Invalid936,
+                paths.Different ?? names.Different, fallbacks);
 
-        if (resources.Mixed || names.Broken || tracks.Broken) return Evidence("invalid", null);
+        if (paths.Mixed || names.Broken) return Evidence("invalid", null);
 
-        // A name cannot disambiguate two different resource paths. Never open either on auto.
-        bool ambiguous = resources.Unique == null && resources.Different != null;
-        int? required = resources.Unique ?? (ambiguous ? null : names.Unique);
-        int? selected = required ?? page;
-        bool mixed = names.Mixed || tracks.Mixed;
-        if (required == null && !ambiguous)
-        {
-            ambiguous = names.Different != null || (tracks.Unique == null && tracks.Different != null);
-            if (!ambiguous && !mixed) selected ??= tracks.Unique;
-        }
-        int fallbacks = selected switch
-        {
-            936 => names.Fallback936 + tracks.Fallback936,
-            932 => names.Fallback932 + tracks.Fallback932,
-            _ => 0
-        };
-        string status = ambiguous ? "ambiguous" : mixed || fallbacks > 0 ? "mixed"
-            : required != null || tracks.Unique != null ? "unique" : "equivalent";
-        return Evidence(status, selected, fallbacks);
+        // Only paths constrain an explicit page. Display and track names can fall back independently.
+        // On auto, a name must never choose between two distinct resource paths.
+        if (paths.Unique == null && paths.Different != null)
+            return Evidence("ambiguous", page, names.Fallbacks(page));
+        int? selected = paths.Unique ?? page ?? names.Unique;
+        int fallbacks = names.Fallbacks(selected);
+        if (paths.Unique == null && names.Unique == null && names.Different != null)
+            return Evidence("ambiguous", selected, fallbacks);
+        if (names.Mixed || fallbacks > 0) return Evidence("mixed", selected, fallbacks);
+        return Evidence(paths.Unique == null && names.Unique == null ? "equivalent" : "unique", selected);
     }
 }

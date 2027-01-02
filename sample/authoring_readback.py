@@ -93,6 +93,37 @@ def encoding():
     cli("import", mixed, 936, request(scope), out / "mixed.ydlp")
     cli("export", out / "mixed.ydlp", out / "mixed-copy.pmm")
     assert mixed.read_bytes() == source == (out / "mixed-copy.pmm").read_bytes()
+    # A fallback model alias must not override an explicit page, even with an ASCII path.
+    for page, alias, bone in [(936, "ｱ", "测"), (932, "测", "ｱ")]:
+        rig(out / "Alias.pmx", [(bone, "", (2, 1, 0), 0)])
+        scene = out / f"alias-{page}.pmm"
+        book = scene.with_suffix(".ydlp")
+        recipe = dict(codepage=page, actors=[dict(path="Alias.pmx", name=alias)], endFrame=20)
+        cli("init-pmm", request(recipe), scene)
+        before = scene.read_bytes()
+        for cmd in ("assets", "bindings", "inspect"):
+            result = cli(cmd, scene, page)
+            assert result["actors"][0]["name"] == alias
+            proof = result["encoding"]
+            assert proof["status"] == "mixed" and proof["warning"]
+            assert proof["codePage"] == page and proof["nameFallbacks"] == 1
+        assert cli("assets", scene, "auto", fail=True)["encoding"]["status"] == "mixed"
+        cli("import", scene, page, request(scope), book)
+        copy = out / f"alias-{page}-copy.pmm"
+        cli("export", book, copy)
+        assert scene.read_bytes() == copy.read_bytes() == before
+    # Accessory names occur twice. Neither table is a path or a reason to reject mixed text.
+    prop = out / "props.pmm"
+    subprocess.run(["dotnet", str(dll), "contact-sample", str(prop)], check=True, capture_output=True)
+    data = prop.read_bytes()
+    for label, replacement in [(b"Table", "测".encode("gbk")), (b"Grip", "ｱ".encode("cp932"))]:
+        assert data.count(label.ljust(100, b"\0")) == 2
+        data = data.replace(label.ljust(100, b"\0"), replacement.ljust(100, b"\0"))
+    prop.write_bytes(data)
+    for page in (932, 936):
+        proof = cli("assets", prop, page)["encoding"]
+        assert proof["codePage"] == page and proof["nameFallbacks"] >= 2 and proof["warning"]
+    assert prop.read_bytes() == data
     damaged = out / "broken-track.pmm"
     damaged.write_bytes(source.replace(bytes([1, 0xb1]), bytes([1, 0x81]), 1))
     assert cli("bindings", damaged, 936, fail=True)["encoding"]["status"] == "invalid"
