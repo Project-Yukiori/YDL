@@ -74,7 +74,7 @@ sealed class ExternalPmx
             }
         }
         cli?.At("arguments");
-        Require(args is ["assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
+        Require(args is ["video-presets", ..] or ["assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
             "retime-preview" or "retime-expression" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or
             "pipeline-preview" or "pipeline-apply" or "preview" or "impact" or "compare" or "apply" or "undo" or "export" or
             "pma-classify" or "export-pma" or "render-frames" or "render-video" or "render-morph-sheet" or

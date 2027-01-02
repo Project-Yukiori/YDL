@@ -291,7 +291,7 @@ static class FkSolve
 
     const PmxBoneFlags AppendFlags = PmxBoneFlags.AppendRotate | PmxBoneFlags.AppendTranslate;
 
-    // Matches Yukiori 6ee0d338 (PmxCharacterRigAdapter.cs:32): MMD 9.32 treats unassigned (-1) or
+    // Matches Yukiori 421c5712 (PmxCharacterRigAdapter.cs:37): MMD 9.32 treats unassigned (-1) or
     // self-referential (boneIndex) append grants with finite weight |w| <= 1000 as harmless no-ops.
     internal static bool IsNoOpAppendGrant(PmxBone bone, int boneIndex) =>
         (bone.AppendBoneIndex == -1 || bone.AppendBoneIndex == boneIndex) &&

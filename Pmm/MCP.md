@@ -119,11 +119,11 @@ python -B sample/mcp_director.py $p mcp-director-result
 
 | 启动参数 | 注册工具数 | 新增工具 | 持久化权限 |
 | --- | --- | --- | --- |
-| `$p mcp $b --director` | 8（全部 `readOnlyHint=true`） | `info`、`diagnose`、`observe`、`camera`、`seam`、`impact`、`snapshot`、`pma_classify` | 无 |
-| `$p mcp $b --director --draft` | 13（11 个 `readOnlyHint=true`，`render_frames` 与 `render_morph_sheet` 为 `readOnlyHint=false`） | `patch_preview`、`retime_preview`、`solve_preview`、`render_frames`、`render_morph_sheet` | 预演仅内存；`render_frames` 与 `render_morph_sheet` 仅允许在工程同目录 `ydl-renders/<outputName>` 下新建输出目录，不覆盖既有目录 |
-| `$p mcp $b --director --approve $token $next` | 17（11 个 `readOnlyHint=true`，`render_frames`、`render_morph_sheet` 与 4 个写入工具为 `readOnlyHint=false`） | `patch_apply`、`retime_apply`、`solve_apply`、`init_pmm` | 当 `$next` 为同目录新 `.ydlp` 时允许单次另存编辑副本（拒绝 `init_pmm`）；当 `$next` 为同目录新 `.pmm` 时允许单次调用 `init_pmm` 创建场景（拒绝 3 个 `*_apply`）；同时保留受限的 `render_frames` 与 `render_morph_sheet` |
+| `$p mcp $b --director` | 9（全部 `readOnlyHint=true`） | `info`、`diagnose`、`observe`、`camera`、`seam`、`impact`、`snapshot`、`pma_classify`、`video_presets` | 无 |
+| `$p mcp $b --director --draft` | 14（12 个 `readOnlyHint=true`，`render_frames` 与 `render_morph_sheet` 为 `readOnlyHint=false`） | `patch_preview`、`retime_preview`、`solve_preview`、`render_frames`、`render_morph_sheet` | 预演仅内存；`render_frames` 与 `render_morph_sheet` 仅允许在工程同目录 `ydl-renders/<outputName>` 下新建输出目录，不覆盖既有目录 |
+| `$p mcp $b --director --approve $token $next` | 18（12 个 `readOnlyHint=true`，`render_frames`、`render_morph_sheet` 与 4 个写入工具为 `readOnlyHint=false`） | `patch_apply`、`retime_apply`、`solve_apply`、`init_pmm` | 当 `$next` 为同目录新 `.ydlp` 时允许单次另存编辑副本（拒绝 `init_pmm`）；当 `$next` 为同目录新 `.pmm` 时允许单次调用 `init_pmm` 创建场景（拒绝 3 个 `*_apply`）；同时保留受限的 `render_frames` 与 `render_morph_sheet` |
 
-### 17 个工具说明
+### 18 个工具说明
 
 所有工具模式均严格禁用附加字段（`additionalProperties: false`），不接受任意本地绝对路径、输出文件路径或权限参数（`init_pmm` 的角色 `file` 亦严格限定为工程目录内的安全相对 `.pmx` 路径）。
 
@@ -137,14 +137,15 @@ python -B sample/mcp_director.py $p mcp-director-result
 | `impact` | 只读 | `{ edits, request, revision? }`。在内存计算补丁的局部/世界空间影响，返回 `nextRevision` 与 `impact`，**不签发确认令牌** |
 | `snapshot` | 只读 | 可选字段 `{ revision?, scene?, name?, summary?, start?, end?, prerollStart?, cast?, pending?, plants? }`；省略项按工程选区与全角色自动补全，完整传入时与 CLI `snapshot` 一致 |
 | `pma_classify` | 只读 | 空对象 `{}`。对当前工程模型运行四信号可解释角色分类（`Character`/`Environment`/`Prop`/`Unspecified` 及互斥的 `physicalStage`/`environmentIndoor` 提示，含天空球安全局部室内围合判定、忽略常量重复键与超薄小薄板道具识别）与 `.pma` 导出前预检，返回去路径的 `PmaClassifyResult`（`inputKind`、`codePage`、`revision`、`canExport`、`ordinaryAccessoryCount`、`hasBackgroundTransform`、`mediaCount`、`issues`、`actors`），详见 [Modern .pma 导出与角色分类](PMA.md) |
+| `video_presets` | 只读 | 可选 `{ startFrame?: int, endFrame?: int }`（严格禁止未知字段；省略时使用 `[0, sceneDurationFrames]`，拒绝负数、`startFrame > endFrame` 或 `endFrame > sceneDurationFrames`）。返回去路径的视频质量预设目录与交互式询问提示（`actionRequired: "ask_user"`、`defaultPreset: "standard"`、`presetCount: 4`、`sceneDurationFrames`、`startFrame`、`endFrame`、4 档 `presets`：`draft`/`standard`/`high`/`master` 与含 `skip`/`draft`/`standard`/`high`/`master` 5 项的 `userPrompt`），详见 [场景创建与 Modern V2 渲染](RENDER.md) |
 | `patch_preview` | 草稿 | `{ edits, revision? }`。支持全部原生骨骼与镜头通道，返回 `confirmed = false` 及域隔离令牌 |
 | `retime_preview` | 草稿 | `{ request }`。在内存检查时间映射与可选 `protection`/`surface`；任一保护未通过时返回 `allowed = false`、`token = null` |
 | `solve_preview` | 草稿 | `{ request }`。支持依赖作用域 FK（外部亲仅按窗内激活槽检查）、`contact + targetWorld`、同角色自接触（自动排除求解链蒙皮三角面）、`contact` 模式被动中间辅助骨自动跳过、可选 `allowAppendFollowers` 显式外部追加跟随骨授权、可选 `allowSubordinateIk: true` 从属跟随 IK 授权、可选 `snapToSurface: true` 目标表面吸附（顶层输出 `snappedTargetPoint`）、正交 `LocalAxis`（`0x0800`）同骨多轴联合求解与零权重骨表情容忍、`gaze` + `targetWorld` 省略 `targetPoint`/`tolerance`、`poseIntent`、`bakeSparse`、`allowMultiAxisNeighbors`（含 `splice` 写入 `rotationDeg` 边界键后的多轴边界投影）与对称/非对称过渡帧 `rampInFrames` / `rampOutFrames`，返回域隔离令牌 |
-| `render_frames` | 草稿（`readOnlyHint=false`） | `{ outputName, frames?, startFrame?, endFrame?, count?, width?, height?, physicsMode?, preRollFrames?, antialiasing?, shadowResolution?, style?, modelStyles?: [{actor, value}], roles?: [{actor, value}], modelHeaders?: [{actor, value}], indoorLights?, allowMissingDependencies?, contactSheet? }`。严格把输出限定到 `<工程目录>/ydl-renders/<outputName>`（拒绝 `..`、路径分隔符与既有目录覆盖），遵守 `YDL_RENDERER` 后端策略（`cpu` 下拒绝 `physicsMode: "bepu"`），返回 `{ revision, outputName, render }`，详见 [场景创建与 Modern V2 渲染](RENDER.md) |
+| `render_frames` | 草稿（`readOnlyHint=false`） | `{ outputName, frames?, startFrame?, endFrame?, count?, width?, height?, physicsMode?, preRollFrames?, antialiasing?, shadowResolution?, style?, modelStyles?: [{actor, value}], roles?: [{actor, value}], modelHeaders?: [{actor, value}], indoorLights?, allowMissingDependencies?, contactSheet? }`。严格把输出限定到 `<工程目录>/ydl-renders/<outputName>`（拒绝 `..`、路径分隔符与既有目录覆盖），遵守 `YDL_RENDERER` 后端策略（`cpu` 下拒绝 `physicsMode: "bepu"`），返回 `{ revision, outputName, render }`（`render.videoExportPrompt` 附带去路径被动视频导出询问提示），详见 [场景创建与 Modern V2 渲染](RENDER.md) |
 | `render_morph_sheet` | 草稿（`readOnlyHint=false`） | `{ outputName, actor?, tileSize?, maxCols?, maxTilesPerPage?, style?, antialiasing?, shadowResolution?, includeOtherPanel?, allowMissingDependencies?, morphIndices? }`。单会话强制无物理（`physicsMode: "off"`）并以自动正面肖像构图渲染目标角色全 4 面板头部相关表情图谱（默认 `tileSize: 256`、`maxCols: 8`、`maxTilesPerPage: 64`，超过 `64` 格自动分页输出 `sheet-01.png`、`sheet-02.png`… 与 `morph-sheet.json`，含 WPF DirectWrite `f<idx>` 标签及 `[!PUPIL]`/`[WIDEN]`/`[EYE]`/`[DECAL]` 风险胶囊角标）。严格把输出限定到 `<工程目录>/ydl-renders/<outputName>`（拒绝 `..`、路径分隔符、重解析点与既有目录覆盖），遵守 `YDL_RENDERER` 后端策略（支持硬件 Modern V2 与显式 `cpu`），返回去路径对象 `{ revision, outputName, outputDir, render }`（`outputDir` 为相对目录 `"ydl-renders/<outputName>"`），详见 [场景创建与 Modern V2 渲染](RENDER.md) 与 [表情安全分析与目录图谱](MORPH_SAFETY.md) |
-| `patch_apply` | 授权（`.ydlp`） | `{ edits, token, revision? }`。复核令牌与底稿后原子写入新 `.ydlp` |
-| `retime_apply` | 授权（`.ydlp`） | `{ request, token }`。强制执行 `protection`/`surface` 检查（`preview = false`），复核令牌后原子写入 |
-| `solve_apply` | 授权（`.ydlp`） | `{ request, token }`。复算 FK 候选并复核域隔离令牌后原子写入 |
+| `patch_apply` | 授权（`.ydlp`） | `{ edits, token, revision? }`。复核令牌与底稿后原子写入新 `.ydlp`（不附加 `videoExportPrompt`） |
+| `retime_apply` | 授权（`.ydlp`） | `{ request, token }`。强制执行 `protection`/`surface` 检查（`preview = false`），复核令牌后原子写入（不附加 `videoExportPrompt`） |
+| `solve_apply` | 授权（`.ydlp`） | `{ request, token }`。复算 FK 候选并复核域隔离令牌后原子写入（不附加 `videoExportPrompt`） |
 | `init_pmm` | 授权（`.pmm`） | `{ token, actors: [{ file, name?, englishName?, position?, rotationDeg?, rotationQuat?, visible?, ikEnabled?, initialMorphs?: [{name, weight}], edgeWidth?, selfShadow?, outsideParentSubjects? }], codepage?, width?, height?, endFrame?, physicsMode?, fps?, camera?, light?, gravity?, selfShadow?, revision? }`。仅在以 `--approve <token> <new.pmm>` 启动时可用；角色 `file` 必须为工程目录内的安全相对 `.pmx` 路径；`outsideParentSubjects` 省略时按 MMD 9.32 默认规则生成外部亲槽（并在 `pmm.actors[].outsideParentCount` 报告槽数）；原子写入可逐字节往返的新 `.pmm` 并返回 `{ revision, confirmed: true, pmm }`，详见 [场景创建与 Modern V2 渲染](RENDER.md) |
 
 ### 域隔离令牌、目录约束与安全不变量

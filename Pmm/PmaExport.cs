@@ -403,7 +403,8 @@ static class PmaExport
                 reason = s.Reason
             }).ToArray(),
             mediaCount = core.MediaCount,
-            roles = core.RoleSummary
+            roles = core.RoleSummary,
+            videoExportPrompt = VideoExportPresets.BuildUserPrompt(core.DurationFrames, 0, core.DurationFrames)
         };
 
         if (cli == null) Print(result);
@@ -1845,7 +1846,8 @@ static class PmaExport
         SkippedTextureEntry[] SkippedTextures,
         int MediaCount,
         object[] RoleSummary,
-        bool AllowMissingDependencies);
+        bool AllowMissingDependencies,
+        int DurationFrames);
 
     private static ExportCoreResult ExportCore(
         string input,
@@ -2147,6 +2149,7 @@ static class PmaExport
         });
 
         int indoorLightsAdded = indoorLights ? ApplyIndoorLights(session, pmxByObjectId) : 0;
+        int sessionDurationFrames = checked((int)Math.Min(session.DurationFrames, int.MaxValue));
 
         // Stage, inspect, optionally verify, and atomically publish.
         cli?.At("save", outputIndex);
@@ -2275,7 +2278,8 @@ static class PmaExport
             SkippedTextures: skippedTextures,
             MediaCount: mediaTracks.Count,
             RoleSummary: roleSummary,
-            AllowMissingDependencies: effectiveAllowMissingDependencies);
+            AllowMissingDependencies: effectiveAllowMissingDependencies,
+            DurationFrames: sessionDurationFrames);
     }
 
     private static PmmModel SanitizeUnusedDuplicateMorphs(PmmModel model, PmxModel pmx)

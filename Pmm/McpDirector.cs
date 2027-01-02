@@ -12,6 +12,7 @@ using static Workspace;
 internal sealed class McpDirector : IMcpBridge
 {
     record EmptyArgs();
+    sealed record VideoPresetsMcpArgs(int? StartFrame = null, int? EndFrame = null);
     record ActorValueEntry(int Actor, string Value);
     record MorphWeightEntry(string Name, float Weight);
     record RenderFramesMcpArgs(
@@ -142,12 +143,13 @@ internal sealed class McpDirector : IMcpBridge
         Add<ImpactArgs>("impact", "Preview spatial local and world impact of edits in memory without emitting an approval token.");
         Add<SnapshotArgs>("snapshot", "Capture a shot continuity snapshot with head/tail world poses, holds and replay checks.");
         Add<EmptyArgs>("pma_classify", "Classify scene models into Character, Environment, Prop, or Unspecified with explainable signals and PMA export preflight.");
+        Add<VideoPresetsMcpArgs>("video_presets", "Return the 4 video export quality presets (draft, standard, high, master), scene-aware frame/duration estimates, and a structured userPrompt instructing the Agent to ask the User whether to export a video and which quality preset to choose before running CLI render-video.");
         if (args.Length == 2) return;
 
         Add<PatchPreviewArgs>("patch_preview", "Evaluate native PMM edits in memory and emit a domain-separated director approval token. No file is created.");
         Add<RetimePreviewArgs>("retime_preview", "Evaluate timeline retiming and optional contact/surface protection in memory. No file is created.");
         Add<SolvePreviewArgs>("solve_preview", "Evaluate dependency-scoped FK solving (contact, gaze, targetWorld, self-contact, snapToSurface, optional subordinate IK, asymmetric rampInFrames/rampOutFrames) in memory and emit a domain-separated director approval token. No file is created.");
-        Add<RenderFramesMcpArgs>("render_frames", "Render PNG frames (and optional contact sheet) into a confined new subdirectory under ydl-renders/ in the project directory.", false);
+        Add<RenderFramesMcpArgs>("render_frames", "Render PNG frames (and optional contact sheet) into a confined new subdirectory under ydl-renders/ in the project directory. Output render.videoExportPrompt contains the structured export question and 4 quality presets (draft, standard, high, master) for the Agent to ask the User before invoking CLI render-video.", false);
         Add<RenderMorphSheetMcpArgs>("render_morph_sheet", "Render a single-actor facial morph contact sheet with physicsMode off, auto front-portrait framing, Unicode f<idx> labels, and auto-pagination into a confined new subdirectory under ydl-renders/ in the project directory.", false);
         if (args.Length == 3) return;
 
@@ -744,6 +746,18 @@ internal sealed class McpDirector : IMcpBridge
                 locate("classify");
                 return PmaExport.ClassifyTemplate(scene, revision);
 
+            case "video_presets":
+            {
+                var req = Decode<VideoPresetsMcpArgs>(args);
+                Arg(req != null);
+                locate("video_presets");
+                int duration = VideoExportPresets.ComputePmmDurationFrames(scene.Doc);
+                int start = req.StartFrame ?? 0;
+                int end = req.EndFrame ?? duration;
+                Require(start >= 0 && end >= start && end <= duration, "invalid frame range");
+                return VideoExportPresets.BuildCatalog(duration, start, end);
+            }
+
             case "patch_preview":
             {
                 var req = Decode<PatchPreviewArgs>(args);
@@ -1045,6 +1059,10 @@ internal sealed class McpDirector : IMcpBridge
                 "frames is mutually exclusive with startFrame/endFrame/count" => "invalid frame selection",
                 "provide frames or startFrame/endFrame/count" => "invalid frame selection",
                 "invalid frame selection" => "invalid frame selection",
+                "invalid frame range" => "invalid frame range",
+                "frame range exceeds offline export budget" => "frame range exceeds offline export budget",
+                "qualityPreset must be draft, standard, high, master or ask" => "qualityPreset must be draft, standard, high, master or ask",
+                "qualityPreset ask cannot be combined with promptOnly false" => "qualityPreset ask cannot be combined with promptOnly false",
                 "requested frame exceeds scene duration" => "frame exceeds scene duration",
                 "frame range exceeds scene duration" => "frame exceeds scene duration",
                 "invalid dimensions" => "invalid arguments",
@@ -1292,6 +1310,10 @@ internal sealed class McpDirector : IMcpBridge
             "invalid camera craft microJitterMaxDeg" => "invalid camera craft microJitterMaxDeg",
             "invalid camera craft maxContinuousOrbitDeg" => "invalid camera craft maxContinuousOrbitDeg",
             "invalid camera craft parentedManualKeyWarning" => "invalid camera craft parentedManualKeyWarning",
+            "invalid frame range" => "invalid frame range",
+            "frame range exceeds offline export budget" => "frame range exceeds offline export budget",
+            "qualityPreset must be draft, standard, high, master or ask" => "qualityPreset must be draft, standard, high, master or ask",
+            "qualityPreset ask cannot be combined with promptOnly false" => "qualityPreset ask cannot be combined with promptOnly false",
             string s when s.StartsWith("invalid rig override track id ", StringComparison.Ordinal) => "invalid rig override bone",
             string s when s.StartsWith("invalid anatomy ", StringComparison.Ordinal) => "invalid arguments",
             string s when s.StartsWith("manual lock ", StringComparison.Ordinal) => "manual lock",

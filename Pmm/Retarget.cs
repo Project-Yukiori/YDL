@@ -7,9 +7,9 @@ record Placement(string Digest, string Purpose, string ModelSha256, string[] Fro
 
 static class Retarget
 {
-    record Mapping(Segment Source, Segment Target, int Sign, float Scale);
+    record Mapping(MotionSegment Source, MotionSegment Target, int Sign, float Scale);
 
-    static Mapping Match(Segment a,Segment b)
+    static Mapping Match(MotionSegment a,MotionSegment b)
     {
         var from = new Vector3(a.Basis);
         var to = new Vector3(b.Basis);

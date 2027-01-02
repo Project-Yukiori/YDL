@@ -1,13 +1,14 @@
 # 场景创建与 Modern V2 离线渲染
 
-`Ydl.Pmm` 集成 Yukiori Modern V2 渲染管线、内置风格插件、纯托管 `BepuMmd` 物理运行时与离线视频编码链路，提供四条面向脚本与智能体的原生命令：
+`Ydl.Pmm` 集成 Yukiori Modern V2 渲染管线、内置风格插件、纯托管 `BepuMmd` 物理运行时与离线视频编码链路，提供五条面向脚本与智能体的原生命令：
 
 - **`init-pmm`**：从 JSON 配方原子生成可逐字节往返的原生 **PMM 0002** 工程，并可选同步输出 `--emit-pmx-map` 外部模型绑定清单；
-- **`render-frames`**：从 `.pma`、`.ydlp` 或原生 `.pmm` 渲染静帧 PNG 与可选接触表（`contact_sheet.png`），支持硬件 D3D12 Modern V2 + `BepuMmd` 物理模拟或显式 CPU 运动学回退；
-- **`render-video`**：在硬件 D3D12 Modern V2 上以单遍管线连续模拟物理、渲染帧、通过显式指定的 `ffmpeg` / `ffprobe` 编码与解码验片，并可同步写出多帧接触表；
+- **`render-frames`**：从 `.pma`、`.ydlp` 或原生 `.pmm` 渲染静帧 PNG 与可选接触表（`contact_sheet.png`），支持硬件 D3D12 Modern V2 + `BepuMmd` 物理模拟或显式 CPU 运动学回退，并在输出中附带被动 `videoExportPrompt` 询问提示；
+- **`video-presets`**：返回去路径的 4 档视频质量预设目录（`draft`/`standard`/`high`/`master`）与面向用户的交互式询问提示对象（`userPrompt`），支持无参静态查询或针对 `.pma`/`.ydlp`/`.pmm` 的场景帧长感知查询；
+- **`render-video`**：在硬件 D3D12 Modern V2 上以单遍管线连续模拟物理、渲染帧、通过显式指定的 `ffmpeg` / `ffprobe` 编码与解码验片，支持 `qualityPreset`（4 档预设 + 显式字段覆盖）、交互式握手（`qualityPreset: "ask"` 或 `promptOnly: true`）与单遍多帧接触表；
 - **`render-morph-sheet`**：从独立 `.pmx`、`.ydlp` 或原生 `.pmm` 在单次渲染会话中以强制关闭物理（`physicsMode: "off"`）与自动正面肖像构图输出全 4 面板头部相关表情图谱（`sheet-01.png`、`sheet-02.png`…）及 `morph-sheet.json`（详见[表情安全分析与目录图谱](MORPH_SAFETY.md)）。
 
-四条命令均支持顶层 `--report-v1` 结构化报告（见[结构化命令结果](../CLI_REPORT.md)），并严格遵守原子发布、不覆盖既有目标、拒绝重解析点与零路径/零金丝雀泄露约束。
+五条命令均支持顶层 `--report-v1` 结构化报告（见[结构化命令结果](../CLI_REPORT.md)），并严格遵守原子发布、不覆盖既有目标、拒绝重解析点与零路径/零金丝雀泄露约束。
 
 ---
 
@@ -17,9 +18,9 @@
 
 | 环境变量 | 取值 / 说明 |
 | --- | --- |
-| `YDL_RENDERER` | 控制 `render-frames`、`render-video` 与 `render-morph-sheet` 的渲染后端（失败封闭，绝不静默降级）：<br>• `auto`（默认）与 `modern-v2`：三者均严格要求硬件 D3D12 Modern V2；遇到无硬件 GPU、WARP 适配器、缺失 DXC 或管线回退时直接返回非零退出码且不发布产物，**不会静默回退至 CPU**。<br>• `cpu`：显式选择 CPU 运动学光栅，不初始化显卡。支持 `render-frames`（必须同时设置 `physicsMode: "off"`，`physicsMode: "bepu"` 会被明确拒绝）以及 `render-morph-sheet`（内部强制 `physicsMode: "off"`）；`render-video` 在 `cpu` 模式下始终拒绝执行。 |
-| `YDL_FFMPEG` | `render-video` 使用的 `ffmpeg` 可执行文件绝对路径（当请求 JSON 省略 `ffmpegPath` 时回退读取此变量）。未设置且未在请求中提供时直接拒绝。 |
-| `YDL_FFPROBE` | `render-video` 使用的 `ffprobe` 可执行文件绝对路径（当请求 JSON 省略 `ffprobePath` 时回退读取此变量），用于成片解码校验。未设置且未在请求中提供时直接拒绝。 |
+| `YDL_RENDERER` | 控制 `render-frames`、`render-video` 与 `render-morph-sheet` 的渲染后端（失败封闭，绝不静默降级）：<br>• `auto`（默认）与 `modern-v2`：三者均严格要求硬件 D3D12 Modern V2；遇到无硬件 GPU、WARP 适配器、缺失 DXC 或管线回退时直接返回非零退出码且不发布产物，**不会静默回退至 CPU**。<br>• `cpu`：显式选择 CPU 运动学光栅，不初始化显卡。支持 `render-frames`（必须同时设置 `physicsMode: "off"`，`physicsMode: "bepu"` 会被明确拒绝）以及 `render-morph-sheet`（内部强制 `physicsMode: "off"`）；`render-video` 在 `cpu` 模式下拒绝真正编码导出，但允许无副作用的交互式询问握手（`qualityPreset: "ask"` 或 `promptOnly: true`）。 |
+| `YDL_FFMPEG` | `render-video` 正常编码时使用的 `ffmpeg` 可执行文件绝对路径（当请求 JSON 省略 `ffmpegPath` 时回退读取此变量）。未设置且未在请求中提供时直接拒绝（`qualityPreset: "ask"` / `promptOnly: true` 握手模式不要求此变量）。 |
+| `YDL_FFPROBE` | `render-video` 正常编码时使用的 `ffprobe` 可执行文件绝对路径（当请求 JSON 省略 `ffprobePath` 时回退读取此变量），用于成片解码校验。未设置且未在请求中提供时直接拒绝（`qualityPreset: "ask"` / `promptOnly: true` 握手模式不要求此变量）。 |
 
 ---
 
@@ -256,17 +257,79 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-frames scene/take.pm
     "frameCount": 2,
     "sha256": "<64-HEX>",
     "sizeBytes": 23456
+  },
+  "videoExportPrompt": {
+    "askUser": true,
+    "actionRequired": "ask_user",
+    "question": "...",
+    "agentInstruction": "...",
+    "recommendedPreset": "standard",
+    "defaultSelection": "standard",
+    "sceneDurationFrames": 60,
+    "startFrame": 0,
+    "endFrame": 60,
+    "options": [ ... ]
   }
 }
 ```
 
-在 `YDL_RENDERER=cpu` + `physicsMode: "off"` 下，`backend` 为 `"cpu"`、`modernV2` 为 `false`、`physicsBackend` 为 `"off"`。
+在 `YDL_RENDERER=cpu` + `physicsMode: "off"` 下，`backend` 为 `"cpu"`、`modernV2` 为 `false`、`physicsBackend` 为 `"off"`。响应中的 `videoExportPrompt` 为被动交互提示（含 `skip`、`draft`、`standard`、`high`、`master` 五个选项），用于引导智能体在用户审片后询问是否导出视频及所选质量档位（同样出现在 MCP `render_frames` 的 `render.videoExportPrompt` 中）。
 
 ---
 
-## 三、离线视频渲染与自动验片（`render-video`）
+## 三、离线视频渲染、质量预设与交互式询问（`video-presets` / `render-video`）
 
-`render-video` 始终要求硬件 **D3D12 Modern V2** 管线与显式指定的 `ffmpeg` / `ffprobe` 可执行文件；遇到 `YDL_RENDERER=cpu`、缺失 `ffmpeg`/`ffprobe`、目标文件已存在或编码器与扩展名不匹配时均直接拒绝且不发布任何文件。
+### 1. 视频质量预设目录与查询命令（`video-presets`）
+
+`Ydl.Pmm` 内置 4 档可复现的视频导出质量预设（推荐档位为 `standard`）：
+
+| 预设 (`qualityPreset`) | 分辨率 (`width × height`) | 帧率 (`fps`) | 编码器 (`encoder`) | 容器 | 质量 (`quality`) | 速度 (`speed`) | 抗锯齿 (`antialiasing`) | 阴影 (`shadowResolution`) | 推荐 (`recommended`) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `draft` | `1280 × 720` | `30` | `h264` | `mp4` | `24` | `fast` | `fxaa` | `1024` | `false` |
+| `standard` | `1920 × 1080` | `30` | `h264` | `mp4` | `18` | `balanced` | `smaa` | `2048` | `true`（默认推荐） |
+| `high` | `1920 × 1080` | `60` | `h264` | `mp4` | `15` | `slow` | `smaa` | `4096` | `false` |
+| `master` | `3840 × 2160` | `60` | `hevc` | `mp4` | `14` | `slow` | `smaa` | `4096` | `false` |
+
+使用 `video-presets` 可直接获取去路径的预设目录与面向用户的 `userPrompt` 对象（支持 `--report-v1`，全部字段递归为 camelCase）：
+
+```powershell
+$dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
+
+# 1. 无参静态预设目录（拒绝 --pmx / --pmx-map）
+dotnet $dll video-presets
+
+# 2. 场景感知查询（.pma 或 .ydlp；对 .pma 拒绝 --pmx / --pmx-map）
+dotnet $dll video-presets scene/take.pma
+dotnet $dll --pmx-map scene/pmx-map.json video-presets scene/take.ydlp
+
+# 3. 原生 .pmm 场景感知查询（须提供代码页 932 或 936，支持 --report-v1）
+dotnet $dll --report-v1 --pmx-map scene/pmx-map.json video-presets scene/take.pmm 932
+```
+
+输出结构包含：
+- `actionRequired`: `"ask_user"`、`defaultPreset`: `"standard"`、`presetCount`: `4`；
+- 场景感知形态额外提供 `sceneDurationFrames`、`startFrame`、`endFrame`；
+- `presets`: 4 档完整预设明细数组；
+- `userPrompt`: `{ askUser: true, actionRequired: "ask_user", question, agentInstruction, recommendedPreset: "standard", defaultSelection: "standard", [sceneDurationFrames, startFrame, endFrame], options: [skip, draft, standard, high, master] }`。
+
+### 2. 预设覆盖优先级与交互式握手（`qualityPreset` / `promptOnly`）
+
+- **覆盖优先级**：
+  1. 请求 JSON 中显式传入的字段（`width`、`height`、`fps`、`encoder`、`quality`、`speed`、`antialiasing`、`shadowResolution`）优先级最高；
+  2. 未显式传入的字段回落到 `qualityPreset`（`"draft"` / `"standard"` / `"high"` / `"master"`，大小写不敏感）的预设值；正常编码完成后，若存在任何显式覆盖字段，响应将附带可选数组 `presetOverrides`（列出被覆盖的 camelCase 字段名）；
+  3. 省略 `qualityPreset` 时保持完全向后兼容的历史默认值（`1280×720`、`30 fps`、`h264`、`quality: 18`、`speed: "fast"`、`antialiasing: "smaa"`、`shadowResolution: 2048`），响应省略 `qualityPreset` 与 `presetOverrides`。
+  4. 扩展名与参数校验均作用于**最终生效值**：例如 `master` 默认 `encoder: "hevc"`（要求 `.mp4`，传 `.avi` 会被拒绝），但显式覆盖 `"encoder": "raw"` 时即合法接受 `.avi`；任何显式覆盖仍须满足字段合法性约束（如 `width`/`height` 须为 `64..3840` 偶数）。
+- **交互式询问握手（`qualityPreset: "ask"` 或 `promptOnly: true`）**：
+  - 当请求设置 `qualityPreset: "ask"` 或 `promptOnly: true` 时，`render-video` 仅校验请求/场景帧窗并返回询问握手对象 `{ exported: false, actionRequired: "ask_user", requestedPreset, startFrame, endFrame, sceneDurationFrames, presets, userPrompt }`；
+  - 此握手路径**无需硬件 GPU**（`YDL_RENDERER=cpu` 下可直接成功）、**无需 `YDL_FFMPEG`/`YDL_FFPROBE`**，且**绝不写入或改动任何输出文件**（即使目标目录尚不存在或目标路径已存在）；
+  - 矛盾组合 `qualityPreset: "ask"` 且显式 `promptOnly: false`，以及未知 `qualityPreset` 值，均直接拒绝。
+- **被动 `videoExportPrompt` 挂钩范围**：
+  - `render-frames`（CLI、CLI `--report-v1` 及 MCP `render_frames` 的 `render.videoExportPrompt`）、`pipeline-apply`（仅实际应用时返回，`pipeline-preview` 不返回）以及 `export-pma` 均在成功响应中附带 `videoExportPrompt`；
+  - 原生 `export`（保持与 `inspect` 严格等价）及 MCP 的 `patch_apply`/`retime_apply`/`solve_apply` **不添加** `videoExportPrompt`。
+
+### 3. 正式离线视频渲染与自动验片（`render-video`）
+
+正常视频编码（非 `ask`/`promptOnly` 模式）始终要求硬件 **D3D12 Modern V2** 管线与显式指定的 `ffmpeg` / `ffprobe` 可执行文件；遇到 `YDL_RENDERER=cpu`、缺失 `ffmpeg`/`ffprobe`、目标文件已存在或编码器与扩展名不匹配时均直接拒绝且不发布任何文件。
 
 ```powershell
 $dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
@@ -286,17 +349,19 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
 
 | 字段 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
+| `qualityPreset` | `string` | 无（使用历史默认） | `"draft"`、`"standard"`、`"high"`、`"master"` 或 `"ask"`（大小写不敏感）；`"ask"` 触发无副作用询问握手（不可与 `promptOnly: false` 同时使用） |
+| `promptOnly` | `bool` | `false` | 设为 `true` 时执行无副作用询问握手（无需 GPU 与 FFmpeg，不写盘），返回 `exported: false` 及 `presets`/`userPrompt` |
 | `startFrame` | `int` | `0` | 起始帧（`>= 0`） |
 | `endFrame` | `int` | 工程末帧 | 结束帧（含），不得小于 `startFrame` |
-| `fps` | `int` | `30` | 输出帧率（`1..120`） |
-| `width` / `height` | `int` | `1280` / `720` | `64..3840` 范围内的**偶数** |
-| `ffmpegPath` / `ffprobePath` | `string` | 环境变量 `YDL_FFMPEG` / `YDL_FFPROBE` | 显式绝对路径，拒绝重解析点，绝不搜索 `PATH` |
-| `encoder` | `string` | `"h264"` | `"h264"`（须配 `.mp4`）、`"hevc"`（须配 `.mp4`）或 `"raw"`（须配 `.avi`） |
-| `quality` | `int` | `18` | 质量参数（`0..51`） |
-| `speed` | `string` | `"fast"` | `"fast"`、`"balanced"` 或 `"slow"` |
+| `fps` | `int` | 预设值 / `30` | 输出帧率（`1..120`），显式传入时覆盖 `qualityPreset` |
+| `width` / `height` | `int` | 预设值 / `1280` / `720` | `64..3840` 范围内的**偶数**，显式传入时覆盖 `qualityPreset` |
+| `ffmpegPath` / `ffprobePath` | `string` | 环境变量 `YDL_FFMPEG` / `YDL_FFPROBE` | 显式绝对路径，拒绝重解析点，绝不搜索 `PATH`（握手模式不要求） |
+| `encoder` | `string` | 预设值 / `"h264"` | `"h264"`（须配 `.mp4`）、`"hevc"`（须配 `.mp4`）或 `"raw"`（须配 `.avi`），显式传入时覆盖 `qualityPreset` |
+| `quality` | `int` | 预设值 / `18` | 质量参数（`0..51`），显式传入时覆盖 `qualityPreset` |
+| `speed` | `string` | 预设值 / `"fast"` | `"fast"`、`"balanced"` 或 `"slow"`，显式传入时覆盖 `qualityPreset` |
 | `threads` | `int` | `8` | 编码线程数（`1..64`） |
-| `antialiasing` | `string` | `"smaa"` | `"smaa"`、`"msaa4x"`、`"taa"`、`"fxaa"` 或 `"off"` |
-| `shadowResolution` | `int` | `2048` | `0`、`1024`、`2048` 或 `4096` |
+| `antialiasing` | `string` | 预设值 / `"smaa"` | `"smaa"`、`"msaa4x"`、`"taa"`、`"fxaa"` 或 `"off"`，显式传入时覆盖 `qualityPreset` |
+| `shadowResolution` | `int` | 预设值 / `2048` | `0`、`1024`、`2048` 或 `4096`，显式传入时覆盖 `qualityPreset` |
 | `physicsMode` | `string` | `"bepu"` | `"bepu"` 或 `"off"` |
 | `preRollFrames` | `int` | `0` | `0..300`；`physicsMode == "off"` 时必须为 `0` |
 | `style` / `modelStyles` / `roles` / `modelHeaders` / `indoorLights` / `allowMissingDependencies` | 同 `render-frames` | 同 `render-frames` | 风格、角色、自动短 VMD 头（省略 `modelHeaders` 时自动合成）、缺失贴图容忍与室内自动补光选项 |
@@ -306,7 +371,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
 
 ### 输出 JSON 响应
 
-启用 `--pmx` / `--pmx-map` 时，输出视频与可选的 `contactSheetPath` 均须直接位于源 `.pmm` 或 `.ydlp` 所在的模板目录内。普通模式 stdout 与 `--report-v1` 的 `result` 返回相同的去路径对象：
+启用 `--pmx` / `--pmx-map` 时，输出视频与可选的 `contactSheetPath` 均须直接位于源 `.pmm` 或 `.ydlp` 所在的模板目录内。普通模式 stdout 与 `--report-v1` 的 `result` 返回相同的去路径对象；正常编码响应在保留全部 19 项原有字段的基础上新增实际生效的 `quality`、`speed`、`antialiasing`、`shadowResolution`，并在使用预设时附带条件字段 `qualityPreset`（及存在覆盖时的 `presetOverrides`）：
 
 ```json
 {
@@ -319,6 +384,12 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
   "width": 640,
   "height": 360,
   "fps": 30,
+  "quality": 24,
+  "speed": "fast",
+  "antialiasing": "fxaa",
+  "shadowResolution": 1024,
+  "qualityPreset": "draft",
+  "presetOverrides": ["width", "height"],
   "startFrame": 0,
   "endFrame": 15,
   "completedFrames": 16,
@@ -333,7 +404,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
     "width": 640,
     "height": 360,
     "frames": 16,
-    "frameRate": 30.0,
+    "frameRate": "30/1",
     "durationSeconds": 0.533,
     "decoded": true
   },
@@ -419,20 +490,22 @@ dotnet $dll render-morph-sheet models/hero.pmx scene/morph_sheet_req.json scene/
 
 - **绝不覆盖与原子暂存**：`init-pmm`、`render-frames`、`render-video` 与 `render-morph-sheet` 均在加载资产前校验目标不存在、父目录存在且全路径无重解析点；写出至临时路径/暂存目录并通过校验后再原子发布，任意错误自动清理临时产物且保证原输入文件逐字节不变。
 - **零路径与金丝雀防泄露（含允许字段诊断）**：所有 stdout JSON、`--report-v1` 报告及错误输出均不回显本机绝对路径、外部模型库目录或清单文件名；`render-morph-sheet` 在 `--report-v1` 下亦省略原始表情名。对于请求或配方中的未映射/未知 JSON 字段，错误消息绝不回显用户未知键名，而是在 `invalid JSON input`（外部 `--pmx`/`--pmx-map` 模式下为 `invalid project or request JSON`）前缀后附加静态 C# DTO 允许字段名列表：根级输出 `unexpected property (allowed: ...)`，嵌套对象输出 `unexpected property at $.path (allowed: ...)`（如 `$.camera`、`$.goal`）。
-- **导演 MCP 集成**：本地 stdio 导演主机（`ydl-director`，详见[本地 stdio MCP](MCP.md#导演模式--director)）在 Tier 2（`--draft`）及 Tier 3（`--approve`）暴露 `render_frames` 与 `render_morph_sheet`（输出均严格限定在 `<工程目录>/ydl-renders/<outputName>`），并在 Tier 3（`--approve <token> <new.pmm>`）暴露 `init_pmm`（角色 `file` 限定在工程目录内相对 `.pmx`，与 `.ydlp` 授权目标严格跨工具隔离）。
+- **导演 MCP 集成**：本地 stdio 导演主机（`ydl-director`，详见[本地 stdio MCP](MCP.md#导演模式--director)）在 Tier 1 只读模式暴露 `video_presets`（9 个只读工具之一），在 Tier 2（`--draft`）及 Tier 3（`--approve`）暴露 `render_frames`（响应内 `render.videoExportPrompt` 附带被动视频询问提示）与 `render_morph_sheet`（输出均严格限定在 `<工程目录>/ydl-renders/<outputName>`），并在 Tier 3（`--approve <token> <new.pmm>`）暴露 `init_pmm`（角色 `file` 限定在工程目录内相对 `.pmx`，与 `.ydlp` 授权目标严格跨工具隔离）。
 
 ---
 
 ## 六、端到端自测套件
 
-使用完全自制的合成 PMX / TGA（含 24 位无压缩、32 位 RLE 与 32 位零 Alpha 保护样例）/ PNG 固件复验全部 5 组测试（`init-pmm`、`export-pma --verify --physics BepuMmd --indoor-lights`、`render-frames`、`render-video` 与 `--report-v1` 零泄露检查）：
+使用完全自制的合成 PMX / TGA（含 24 位无压缩、32 位 RLE 与 32 位零 Alpha 保护样例）/ PNG 固件复验全部基础渲染测试（`init-pmm`、`export-pma --verify --physics BepuMmd --indoor-lights`、`render-frames`、`render-video` 与 `--report-v1` 零泄露检查）以及视频质量预设与交互式询问握手测试（`video-presets`、`qualityPreset`/`promptOnly`、`videoExportPrompt` 被动挂钩与 MCP `video_presets`）：
 
 ```powershell
 # CPU CI 路径（不依赖 GPU 或 FFmpeg）
 $env:YDL_RENDERER = 'cpu'
 python -B sample/yukiori_render.py yukiori-render-result
+python -B sample/m13a1_video_presets_prompt.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m13a1-video-presets-result
 
-# 硬件 D3D12 Modern V2 完整路径（设置 YDL_FFMPEG / YDL_FFPROBE 后同时验证 MP4 编码与 ffprobe 解码）
+# 硬件 D3D12 Modern V2 完整路径（设置 YDL_FFMPEG / YDL_FFPROBE 后同时验证 MP4 编码、draft 预设覆盖与 ffprobe 解码）
 Remove-Item Env:YDL_RENDERER -ErrorAction SilentlyContinue
 python -B sample/yukiori_render.py yukiori-render-result-gpu
+python -B sample/m13a1_video_presets_prompt.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m13a1-video-presets-result-gpu
 ```

@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Project-Yukiori/miku-dance-advance
-          ref: 6ee0d3386dd5936c003b9f16935d4f6a56c99358
+          ref: 421c57122f624c871b03fb3bf56f29713f5b7e11
           path: upstream
           persist-credentials: false
           sparse-checkout: |
@@ -185,3 +185,5 @@ jobs:
         run: python -B sample/m12_1_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m12-1-polish-result
       - name: Verify M13A director audits (anatomy, floor, self-collision, CPU BepuMmd physics, fluidity, camera craft)
         run: python -B sample/m13a_director_audits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m13a-director-audits-result
+      - name: Verify M13A.1 video quality presets, interactive ask/promptOnly handshake and videoExportPrompt hooks
+        run: python -B sample/m13a1_video_presets_prompt.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m13a1-video-presets-result

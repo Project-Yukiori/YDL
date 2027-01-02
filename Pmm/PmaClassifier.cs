@@ -1038,7 +1038,7 @@ static class PmaClassifier
                 continue;
             if (!float.IsFinite(b.AppendWeight) || MathF.Abs(b.AppendWeight) > 1000f)
                 return true;
-            // Parity with Yukiori PmxCharacterRigAdapter (6ee0d338):
+            // Parity with Yukiori 421c5712 (PmxCharacterRigAdapter.cs:37):
             // unassigned (-1) or self-referential (i) append source with finite bounded weight is a harmless no-op grant.
             if (b.AppendBoneIndex == -1 || b.AppendBoneIndex == i)
                 continue;

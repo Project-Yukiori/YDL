@@ -6,8 +6,8 @@ using static Workspace;
 
 record Capture(string Origin, string Purpose, bool LocalReuse, int Touch, SolveRequest Motion);
 record Credit(string Origin, string Purpose, string Rights, string Revision, string ModelSha256, int Actor, int Start);
-record Segment(string Track, int PmxIndex, string Name, string Axis, float[] Basis, float[] Rest);
-record Portion(Segment Segment, double[] Angles);
+record MotionSegment(string Track, int PmxIndex, string Name, string Axis, float[] Basis, float[] Rest);
+record Portion(MotionSegment Segment, double[] Angles);
 record Gesture(string Format, string Coordinates, string Units, Credit Source, int Frames, int ContactOffset, float[] Point, Portion[] Tracks);
 record Reuse(string Clip, Credit Source, Edit[] Edits);
 
@@ -18,7 +18,7 @@ static class MotionLibrary
     const string Units = "MMD model units, degrees, 30 frames/s";
     const string Rights = "local-only/no-redistribution";
 
-    public static Segment Describe(Template t,int actor,FkSolve.Joint joint)
+    public static MotionSegment Describe(Template t,int actor,FkSolve.Joint joint)
     {
         var limit = joint.Limit;
         var bones = t.Models[actor].Model.Bones;

@@ -39,6 +39,8 @@ internal sealed record RenderFramesRequest(
 internal sealed record RenderVideoRequest(
     int? StartFrame = null,
     int? EndFrame = null,
+    string? QualityPreset = null,
+    bool? PromptOnly = null,
     int? Fps = null,
     int? Width = null,
     int? Height = null,
@@ -141,6 +143,64 @@ internal static class YukioriRender
             cli,
             requestArgIndex,
             outputArgIndex);
+    }
+
+    public static object RunVideoPresets(string[] args, ExternalPmx? selection, CliReport? cli = null)
+    {
+        const string usage = "expected video-presets | video-presets <project.pma|project.ydlp> | video-presets <input.pmm> <page>";
+
+        if (args.Length == 1)
+        {
+            cli?.At("arguments", 0);
+            Require(selection == null, "external PMX bindings require a project input");
+            return VideoExportPresets.BuildCatalog();
+        }
+
+        if (args.Length > 3)
+        {
+            cli?.At("arguments", 3);
+            throw new ArgumentException(usage);
+        }
+
+        string input = args[1];
+        cli?.At("arguments", 1);
+        Require(AssetPathSafety.TryValidatePath(input, allowParentTraversal: true, out _), "invalid input path");
+
+        bool isPma = input.EndsWith(".pma", StringComparison.OrdinalIgnoreCase);
+        bool isYdlp = input.EndsWith(".ydlp", StringComparison.OrdinalIgnoreCase);
+        bool isPmm = input.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase);
+
+        if (isPma || isYdlp)
+        {
+            if (args.Length != 2)
+            {
+                cli?.At("arguments", 2);
+                throw new ArgumentException(usage);
+            }
+            if (isPma)
+                Require(selection == null, "external PMX bindings cannot be used with .pma input");
+
+            int duration = ResolveSceneDurationFrames(input, pmmCodePage: null, isPma, isYdlp, isPmm: false, selection, cli);
+            return VideoExportPresets.BuildCatalog(duration, 0, duration);
+        }
+
+        if (isPmm)
+        {
+            if (args.Length != 3)
+            {
+                cli?.At("arguments", 2);
+                throw new ArgumentException(usage);
+            }
+            cli?.At("arguments", 2);
+            Require(int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out int page) && page is 932 or 936,
+                "expected 932 or 936");
+
+            int duration = ResolveSceneDurationFrames(input, pmmCodePage: page, isPma: false, isYdlp: false, isPmm: true, selection, cli);
+            return VideoExportPresets.BuildCatalog(duration, 0, duration);
+        }
+
+        cli?.At("arguments", 1);
+        throw new ArgumentException("expected .pma, .ydlp or .pmm input");
     }
 
     private static (string InputPath, int? PmmCodePage, int RequestArgIndex, int OutputArgIndex) ParseCliArgs(
@@ -368,6 +428,7 @@ internal static class YukioriRender
                 opts.AllowMissingDependencies);
 
             var session = prepared.Loaded.Session;
+            int sceneDur = checked((int)Math.Min(session.DurationFrames, int.MaxValue));
             cli?.At("request", requestArgIndex);
             int[] resolvedFrames = ResolveTargetFrames(opts, session.DurationFrames);
             string effectiveStyle = session.RenderingStyles.DefaultStyle.StableId;
@@ -418,7 +479,8 @@ internal static class YukioriRender
                     sceneDrawCalls = 0,
                     elapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 3),
                     frames = frameOutputs,
-                    contactSheet = contactSheetSummary
+                    contactSheet = contactSheetSummary,
+                    videoExportPrompt = VideoExportPresets.BuildUserPrompt(sceneDur, 0, sceneDur)
                 };
             }
             else
@@ -536,7 +598,8 @@ internal static class YukioriRender
                     sceneDrawCalls = lastDrawCalls,
                     elapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 3),
                     frames = frameOutputs,
-                    contactSheet = contactSheetSummary
+                    contactSheet = contactSheetSummary,
+                    videoExportPrompt = VideoExportPresets.BuildUserPrompt(sceneDur, 0, sceneDur)
                 };
             }
         }
@@ -574,23 +637,27 @@ internal static class YukioriRender
             Require(selection == null, "external PMX bindings cannot be used with .pma input");
             Require(pmmCodePage == null, "pmmCodePage must be null for .pma input");
         }
+        if (isPmm)
+            Require(pmmCodePage is 932 or 936, "expected 932 or 936");
 
         // Validate request fields before touching filesystem or GPU.
         cli?.At("request", requestArgIndex);
+        var resolved = VideoExportPresets.Resolve(req);
+
         int startFrame = req.StartFrame ?? 0;
         Require(startFrame >= 0, "startFrame must be non-negative");
         if (req.EndFrame is int explicitEnd)
             Require(explicitEnd >= startFrame, "endFrame must be >= startFrame");
 
-        int fps = req.Fps ?? 30;
+        int fps = resolved.Fps;
         Require(fps is >= 1 and <= 120, "fps must be in 1..120");
 
-        int width = req.Width ?? 1280;
-        int height = req.Height ?? 720;
+        int width = resolved.Width;
+        int height = resolved.Height;
         Require(width is >= 64 and <= 3840 && (width & 1) == 0 && height is >= 64 and <= 3840 && (height & 1) == 0,
             "invalid dimensions");
 
-        string encoderName = (req.Encoder ?? "h264").ToLowerInvariant();
+        string encoderName = resolved.Encoder;
         (VideoEncoder videoEncoder, string expectedExt) = encoderName switch
         {
             "h264" => (VideoEncoder.H264Software, ".mp4"),
@@ -599,10 +666,10 @@ internal static class YukioriRender
             _ => throw new InvalidDataException("encoder must be h264, hevc or raw")
         };
 
-        int qualityVal = req.Quality ?? 18;
+        int qualityVal = resolved.Quality;
         Require(qualityVal is >= 0 and <= 51, "quality must be in 0..51");
 
-        string speedName = (req.Speed ?? "fast").ToLowerInvariant();
+        string speedName = resolved.Speed;
         VideoSpeed videoSpeed = speedName switch
         {
             "fast" => VideoSpeed.Fast,
@@ -614,10 +681,10 @@ internal static class YukioriRender
         int threads = req.Threads ?? 8;
         Require(threads is >= 1 and <= 64, "threads must be in 1..64");
 
-        string antialiasing = req.Antialiasing ?? "smaa";
+        string antialiasing = resolved.Antialiasing;
         Require(antialiasing is "smaa" or "msaa4x" or "taa" or "fxaa" or "off", "invalid antialiasing mode");
 
-        int shadowResolution = req.ShadowResolution ?? 2048;
+        int shadowResolution = resolved.ShadowResolution;
         Require(shadowResolution is 0 or 1024 or 2048 or 4096, "invalid shadowResolution");
 
         string physicsMode = req.PhysicsMode ?? "bepu";
@@ -657,6 +724,59 @@ internal static class YukioriRender
                 "contactSheetPath must be a .png file");
             fullContactSheet = GetFullPathSafe(req.ContactSheetPath, "invalid contactSheetPath");
             sheetDir = Path.GetDirectoryName(fullContactSheet)!;
+        }
+
+        bool promptOnly = resolved.IsAskMode || req.PromptOnly == true;
+        if (promptOnly)
+        {
+            cli?.At("save", outputArgIndex);
+            Require(AssetPathSafety.TryValidatePath(outputVideoPath, allowParentTraversal: false, out _),
+                "invalid output path");
+            string outExt = Path.GetExtension(outputVideoPath);
+            if (resolved.IsAskMode && req.Encoder == null)
+            {
+                Require(outExt.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+                    || outExt.Equals(".avi", StringComparison.OrdinalIgnoreCase),
+                    "output must be a .mp4 or .avi file");
+            }
+            else
+            {
+                Require(outExt.Equals(expectedExt, StringComparison.OrdinalIgnoreCase),
+                    $"output must be a {expectedExt} file for encoder {encoderName}");
+            }
+            string promptFullOut = GetFullPathSafe(outputVideoPath, "invalid output path");
+            RejectReparsePointsSafe(promptFullOut);
+            if (selection != null)
+                SameFolderSafe(inputPath, promptFullOut, (resolved.IsAskMode && req.Encoder == null) ? outExt.ToLowerInvariant() : expectedExt);
+            if (fullContactSheet != null)
+            {
+                Require(!AssetPathSafety.PathComparer.Equals(promptFullOut, fullContactSheet),
+                    "contactSheetPath must differ from video output path");
+                RejectReparsePointsSafe(fullContactSheet);
+                if (selection != null)
+                    SameFolderSafe(inputPath, fullContactSheet, ".png");
+            }
+
+            int sceneDurationFrames = ResolveSceneDurationFrames(inputPath, pmmCodePage, isPma, isYdlp, isPmm, selection, cli);
+            cli?.At("request", requestArgIndex);
+            int effectiveEnd = req.EndFrame ?? sceneDurationFrames;
+            Require(effectiveEnd >= startFrame && effectiveEnd <= sceneDurationFrames,
+                "frame range exceeds scene duration");
+            if (req.ContactSheetFrames != null)
+            {
+                foreach (int f in req.ContactSheetFrames)
+                    Require(f >= startFrame && f <= effectiveEnd, "contactSheetFrames out of range");
+            }
+
+            return new RenderVideoPromptOnlyResult(
+                Exported: false,
+                ActionRequired: "ask_user",
+                RequestedPreset: resolved.IsAskMode ? "ask" : resolved.PresetId,
+                StartFrame: startFrame,
+                EndFrame: effectiveEnd,
+                SceneDurationFrames: sceneDurationFrames,
+                Presets: VideoExportPresets.BuildPresetSpecs(startFrame, effectiveEnd),
+                UserPrompt: VideoExportPresets.BuildUserPrompt(sceneDurationFrames, startFrame, effectiveEnd));
         }
 
         // Validate output video path & optional contact sheet destination early (stage = "save").
@@ -890,21 +1010,19 @@ internal static class YukioriRender
                 throw new InvalidDataException("destination exists");
             }
 
-            object? contactSheetSummary = null;
+            RenderVideoContactSheetResult? contactSheetSummary = null;
             if (fullContactSheet != null && builtSheet is { } sheet)
             {
                 try
                 {
                     Raster.SaveRgbaPngAtomic(fullContactSheet, sheet.SheetW, sheet.SheetH, sheet.SheetRgba);
                     var (sheetSha256, sheetBytes) = HashAndSize(fullContactSheet);
-                    contactSheetSummary = new
-                    {
-                        width = sheet.SheetW,
-                        height = sheet.SheetH,
-                        frameCount = sheetProcessor!.Tiles.Count,
-                        sha256 = sheetSha256,
-                        sizeBytes = sheetBytes
-                    };
+                    contactSheetSummary = new RenderVideoContactSheetResult(
+                        Width: sheet.SheetW,
+                        Height: sheet.SheetH,
+                        FrameCount: sheetProcessor!.Tiles.Count,
+                        Sha256: sheetSha256,
+                        SizeBytes: sheetBytes);
                 }
                 catch
                 {
@@ -913,38 +1031,40 @@ internal static class YukioriRender
                 }
             }
 
-            return new
-            {
-                backend = "d3d12",
-                adapter = adapterName,
-                modernV2 = true,
-                physicsBackend = physicsMode == "bepu" ? "BepuMmd" : "off",
-                style = effectiveStyle,
-                encoder = encoderName,
-                width,
-                height,
-                fps,
-                startFrame,
-                endFrame,
-                completedFrames = exportResult.CompletedFrames,
-                simulationTicks = exportResult.SimulationTicks,
-                indoorLightsAdded,
-                elapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 3),
-                sha256,
-                sizeBytes,
-                validation = new
-                {
-                    codec = validation.Codec,
-                    pixelFormat = validation.PixelFormat,
-                    width = validation.Width,
-                    height = validation.Height,
-                    frames = validation.Frames,
-                    frameRate = validation.FrameRate,
-                    durationSeconds = validation.DurationSeconds,
-                    decoded = validation.Decoded
-                },
-                contactSheet = contactSheetSummary
-            };
+            return new RenderVideoResult(
+                Backend: "d3d12",
+                Adapter: adapterName,
+                ModernV2: true,
+                PhysicsBackend: physicsMode == "bepu" ? "BepuMmd" : "off",
+                Style: effectiveStyle,
+                Encoder: encoderName,
+                Width: width,
+                Height: height,
+                Fps: fps,
+                Quality: qualityVal,
+                Speed: speedName,
+                Antialiasing: antialiasing,
+                ShadowResolution: shadowResolution,
+                StartFrame: startFrame,
+                EndFrame: endFrame,
+                CompletedFrames: exportResult.CompletedFrames,
+                SimulationTicks: exportResult.SimulationTicks,
+                IndoorLightsAdded: indoorLightsAdded,
+                ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 3),
+                Sha256: sha256,
+                SizeBytes: sizeBytes,
+                Validation: new RenderVideoValidationResult(
+                    Codec: validation.Codec,
+                    PixelFormat: validation.PixelFormat,
+                    Width: validation.Width,
+                    Height: validation.Height,
+                    Frames: validation.Frames,
+                    FrameRate: validation.FrameRate,
+                    DurationSeconds: validation.DurationSeconds,
+                    Decoded: validation.Decoded),
+                ContactSheet: contactSheetSummary,
+                QualityPreset: resolved.PresetId,
+                PresetOverrides: resolved.PresetOverrides);
         }
         finally
         {
@@ -953,6 +1073,192 @@ internal static class YukioriRender
             TryDeleteFile(stageVideo);
             TryDeleteDirectory(workTemp);
         }
+    }
+
+    private static int ResolveSceneDurationFrames(
+        string inputPath,
+        int? pmmCodePage,
+        bool isPma,
+        bool isYdlp,
+        bool isPmm,
+        ExternalPmx? selection,
+        CliReport? cli)
+    {
+        cli?.At("open", 1);
+
+        if (isYdlp)
+        {
+            try
+            {
+                var opened = Workspace.Open(inputPath, selection, cli);
+                return VideoExportPresets.ComputePmmDurationFrames(opened.Current.Doc);
+            }
+            catch (InvalidDataException ex) when (ex.Message.StartsWith("missing template ", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("missing template PMM referenced by project");
+            }
+            catch (InvalidDataException ex) when (ex.Message.StartsWith("missing dependency ", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("missing project dependency file");
+            }
+            catch (PmxFormatException)
+            {
+                throw new InvalidDataException("invalid or unreadable PMX model in project");
+            }
+            catch (PmmFormatException)
+            {
+                throw new InvalidDataException("invalid or unreadable PMM file");
+            }
+            catch (IOException ex) when (AssetPathSafety.IsReparsePointError(ex))
+            {
+                throw new InvalidDataException("path must not traverse reparse points");
+            }
+            catch (EndOfStreamException)
+            {
+                throw new InvalidDataException("truncated or invalid input file");
+            }
+            catch (PathTooLongException)
+            {
+                throw new InvalidDataException("invalid input path");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException("input or dependency file not found or inaccessible");
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                throw new InvalidDataException("invalid input path");
+            }
+        }
+
+        if (isPmm)
+        {
+            Require(pmmCodePage is 932 or 936, "expected 932 or 936");
+            string fullPmm = GetFullPathSafe(inputPath, "invalid input path");
+            RejectReparsePointsSafe(fullPmm);
+            Require(File.Exists(fullPmm), "PMM input file not found");
+
+            PmmDocument doc;
+            try
+            {
+                using var stream = File.OpenRead(fullPmm);
+                Span<byte> header = stackalloc byte[24];
+                int read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+                if (read == header.Length && header.SequenceEqual("Polygon Movie maker 0001"u8))
+                    throw new InvalidDataException("requires PMM 0002, v1 needs external track metadata");
+                stream.Position = 0;
+                doc = PmmReader.Read(stream, new PmmReadOptions { AnsiCodePage = pmmCodePage!.Value });
+            }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (PmmFormatException)
+            {
+                throw new InvalidDataException("invalid or unreadable PMM file");
+            }
+            catch (IOException ex) when (AssetPathSafety.IsReparsePointError(ex))
+            {
+                throw new InvalidDataException("path must not traverse reparse points");
+            }
+            catch (EndOfStreamException)
+            {
+                throw new InvalidDataException("truncated or invalid input file");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException("input file not found or inaccessible");
+            }
+
+            Require(doc.Version == 2, "requires PMM 0002, v1 needs external track metadata");
+            selection?.Validate(doc, Path.GetDirectoryName(fullPmm)!);
+            return VideoExportPresets.ComputePmmDurationFrames(doc);
+        }
+
+        if (isPma)
+        {
+            string pmaToLoad = GetFullPathSafe(inputPath, "invalid input path");
+            RejectReparsePointsSafe(pmaToLoad);
+            Require(File.Exists(pmaToLoad), "PMA input file not found");
+
+            string workTemp = Path.Combine(Path.GetTempPath(), "ydl-presets-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(workTemp);
+                string extractCache = Path.Combine(workTemp, "extract");
+                PmaLoadedProject loaded;
+                try
+                {
+                    loaded = PmaProjectStore.Load(
+                        pmaToLoad,
+                        extractCache,
+                        LoadPackagedModelMetadataOnly,
+                        new PmaNoOpPhysicsProvider());
+                }
+                catch (InvalidDataException)
+                {
+                    throw new InvalidDataException("invalid or corrupt PMA project");
+                }
+                catch (SceneProjectAssetException ex)
+                {
+                    for (Exception? cur = ex.InnerException; cur != null; cur = cur.InnerException)
+                    {
+                        if (cur is IOException ioEx && AssetPathSafety.IsReparsePointError(ioEx))
+                            throw new InvalidDataException("path must not traverse reparse points");
+                        if (cur is InvalidDataException or NotSupportedException or FormatException or PmxFormatException or EndOfStreamException)
+                            throw new InvalidDataException("invalid scene asset or texture");
+                    }
+                    throw new IOException("failed to load PMA package");
+                }
+                catch (IOException ex) when (AssetPathSafety.IsReparsePointError(ex))
+                {
+                    throw new InvalidDataException("path must not traverse reparse points");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException("failed to load PMA package");
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    throw new InvalidDataException("failed to load PMA project");
+                }
+
+                using (loaded)
+                {
+                    return checked((int)Math.Min(loaded.Session.DurationFrames, int.MaxValue));
+                }
+            }
+            finally
+            {
+                TryDeleteDirectory(workTemp);
+            }
+        }
+
+        throw new InvalidDataException("expected .pma, .ydlp or .pmm input");
+    }
+
+    private static SceneAnimationModelAsset LoadPackagedModelMetadataOnly(string pmxPath, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string fullPmx = Path.GetFullPath(pmxPath);
+        AssetPathSafety.RejectReparsePoints(fullPmx);
+        string modelDir = Path.GetDirectoryName(fullPmx)!;
+
+        PmxModel model;
+        using (var input = File.OpenRead(fullPmx))
+        {
+            model = Path.GetExtension(fullPmx).Equals(".pmd", StringComparison.OrdinalIgnoreCase)
+                ? PmdPmxAdapter.Convert(PmdReader.Read(input), modelDir)
+                : PmxReader.Read(input);
+        }
+
+        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model, loadTexture: _ => null);
+        var rest = new OriginalFrameScene(
+            surface,
+            outline,
+            new(Vector4.One, Matrix4x4.Identity, new(0, 0, -10), 30, 1),
+            materials: PmxOriginalFrameAdapter.FromMaterials(model));
+        return new SceneAnimationModelAsset(model, rest);
     }
 
     private sealed class PreparedRenderProject(PmaLoadedProject loaded, int indoorLightsAdded) : IDisposable

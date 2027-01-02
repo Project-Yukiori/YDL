@@ -1,6 +1,6 @@
 """End-to-end verification of the Ydl.Pmm Director MCP host (--director / --draft / --approve).
 
-Covers all 3 permission tiers, all 17 tools (incl. render_frames, render_morph_sheet & init_pmm), strict schemas,
+Covers all 3 permission tiers, all 18 tools (incl. video_presets, render_frames, render_morph_sheet & init_pmm), strict schemas,
 domain-separated single-use tokens, cross-tool & cross-extension isolation, M1 extended channels,
 M2 scoped multi-axis sparse FK solving, retime protection/surface gates, --pmx-map external
 bindings, confined ydl-renders output, mid-session mutation guards, protocol negotiation across
@@ -64,18 +64,88 @@ FORBIDDEN_FRAGMENTS = [
     b"mcp_cross.pmm",
     b"mcp_init.pmm",
     b"secret_escape.pmx",
+    b"secret_video_preset_canary",
+    b"secret_render_prompt_canary",
     out.name.encode(),
     str(out).encode(),
     str(out).encode().replace(b"\\", b"\\\\"),
 ]
 
-TIER1_TOOLS = {"info", "diagnose", "observe", "camera", "seam", "impact", "snapshot", "pma_classify"}
+TIER1_TOOLS = {"info", "diagnose", "observe", "camera", "seam", "impact", "snapshot", "pma_classify", "video_presets"}
 TIER2_TOOLS = TIER1_TOOLS | {"patch_preview", "retime_preview", "solve_preview", "render_frames", "render_morph_sheet"}
 TIER3_TOOLS = TIER2_TOOLS | {"patch_apply", "retime_apply", "solve_apply", "init_pmm"}
 APPLY_TOOLS = {"patch_apply", "retime_apply", "solve_apply", "init_pmm"}
 WRITE_TOOLS = APPLY_TOOLS | {"render_frames", "render_morph_sheet"}
-assert len(TIER1_TOOLS) == 8 and len(TIER2_TOOLS) == 13 and len(TIER3_TOOLS) == 17
+assert len(TIER1_TOOLS) == 9 and len(TIER2_TOOLS) == 14 and len(TIER3_TOOLS) == 18
 assert len(APPLY_TOOLS) == 4 and len(WRITE_TOOLS) == 6
+
+VIDEO_PRESET_SPECS = {
+    "draft": dict(
+        width=1280, height=720, fps=30, encoder="h264", container="mp4",
+        quality=24, speed="fast", antialiasing="fxaa", shadowResolution=1024, recommended=False,
+    ),
+    "standard": dict(
+        width=1920, height=1080, fps=30, encoder="h264", container="mp4",
+        quality=18, speed="balanced", antialiasing="smaa", shadowResolution=2048, recommended=True,
+    ),
+    "high": dict(
+        width=1920, height=1080, fps=60, encoder="h264", container="mp4",
+        quality=15, speed="slow", antialiasing="smaa", shadowResolution=4096, recommended=False,
+    ),
+    "master": dict(
+        width=3840, height=2160, fps=60, encoder="hevc", container="mp4",
+        quality=14, speed="slow", antialiasing="smaa", shadowResolution=4096, recommended=False,
+    ),
+}
+VIDEO_PRESET_ORDER = ["draft", "standard", "high", "master"]
+VIDEO_OPTION_ORDER = ["skip", "draft", "standard", "high", "master"]
+
+
+def _entry_id(item: dict) -> str:
+    for key in ("id", "preset", "value", "selection", "name"):
+        val = item.get(key)
+        if isinstance(val, str) and val:
+            return val
+    raise AssertionError(f"missing identifier key in {item!r}")
+
+
+def check_video_presets_list(presets: list):
+    assert isinstance(presets, list) and len(presets) == 4, presets
+    ids = []
+    for p in presets:
+        assert isinstance(p, dict), p
+        pid = _entry_id(p)
+        ids.append(pid)
+        spec = VIDEO_PRESET_SPECS[pid]
+        for field in ("width", "height", "fps", "encoder", "quality", "speed", "antialiasing", "shadowResolution", "recommended"):
+            assert p[field] == spec[field], (pid, field, p[field], spec[field])
+        if "container" in p:
+            assert p["container"] == spec["container"], (pid, p)
+        elif "extension" in p:
+            assert p["extension"].lstrip(".") == spec["container"], (pid, p)
+        else:
+            raise AssertionError(f"missing container/extension in preset {p!r}")
+    assert ids == VIDEO_PRESET_ORDER, ids
+
+
+def check_video_user_prompt(prompt: dict, expected_duration: int | None = None,
+                            expected_start: int | None = None, expected_end: int | None = None):
+    assert isinstance(prompt, dict), prompt
+    assert prompt["askUser"] is True, prompt
+    assert prompt["actionRequired"] == "ask_user", prompt
+    assert isinstance(prompt["question"], str) and prompt["question"].strip(), prompt
+    assert isinstance(prompt["agentInstruction"], str) and prompt["agentInstruction"].strip(), prompt
+    assert prompt["recommendedPreset"] == "standard", prompt
+    assert prompt["defaultSelection"] == "standard", prompt
+    opts = prompt["options"]
+    assert isinstance(opts, list) and len(opts) == 5, opts
+    assert [_entry_id(o) for o in opts] == VIDEO_OPTION_ORDER, opts
+    if expected_duration is not None:
+        assert prompt["sceneDurationFrames"] == expected_duration, (prompt, expected_duration)
+        if expected_start is not None:
+            assert prompt["startFrame"] == expected_start, (prompt, expected_start)
+        if expected_end is not None:
+            assert prompt["endFrame"] == expected_end, (prompt, expected_end)
 
 
 def check_no_leak(raw: bytes, context):
@@ -697,6 +767,41 @@ with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (m
         assert isinstance(a["vmdHeaderFits20Bytes"], bool) and isinstance(a["selfShadowEnabled"], bool)
         assert isinstance(a["physicalStage"], bool)
 
+    # 9. video_presets (strict schema, default scene bounds, explicit bounds, invalid ranges, unknown canary property)
+    vp_schema = tools["video_presets"]["inputSchema"]
+    assert vp_schema["type"] == "object" and vp_schema["additionalProperties"] is False, vp_schema
+    assert set(vp_schema.get("properties", {}).keys()) == {"startFrame", "endFrame"}, vp_schema
+    vp_def = mc.call("video_presets", {})
+    assert vp_def["actionRequired"] == "ask_user", vp_def
+    assert vp_def["defaultPreset"] == "standard" and vp_def["presetCount"] == 4, vp_def
+    core_duration = vp_def["sceneDurationFrames"]
+    assert isinstance(core_duration, int) and core_duration >= 52, vp_def
+    assert vp_def["startFrame"] == 0 and vp_def["endFrame"] == core_duration, vp_def
+    check_video_presets_list(vp_def["presets"])
+    check_video_user_prompt(vp_def["userPrompt"], expected_duration=core_duration, expected_start=0, expected_end=core_duration)
+
+    # Explicit {startFrame, endFrame} bounds (both, start-only, end-only)
+    vp_sub = mc.call("video_presets", dict(startFrame=5, endFrame=20))
+    assert vp_sub["sceneDurationFrames"] == core_duration, vp_sub
+    assert vp_sub["startFrame"] == 5 and vp_sub["endFrame"] == 20, vp_sub
+    check_video_presets_list(vp_sub["presets"])
+    check_video_user_prompt(vp_sub["userPrompt"], expected_duration=core_duration, expected_start=5, expected_end=20)
+    vp_start_only = mc.call("video_presets", dict(startFrame=10))
+    assert vp_start_only["startFrame"] == 10 and vp_start_only["endFrame"] == core_duration, vp_start_only
+    vp_end_only = mc.call("video_presets", dict(endFrame=15))
+    assert vp_end_only["startFrame"] == 0 and vp_end_only["endFrame"] == 15, vp_end_only
+
+    # Invalid range rejections (startFrame > endFrame, endFrame > duration, negative)
+    for bad_vp_range in [
+        dict(startFrame=20, endFrame=10),
+        dict(startFrame=0, endFrame=core_duration + 1),
+        dict(startFrame=-1, endFrame=10),
+        dict(startFrame=0, endFrame=-1),
+    ]:
+        assert mc.call("video_presets", bad_vp_range, fail=True) == dict(
+            where="video_presets", message="invalid frame range"
+        ), bad_vp_range
+
     # Unknown property / path injection & null array element guards on read-only tools
     for tool_name, bad_args in [
         ("info", dict(path="secret")),
@@ -718,12 +823,14 @@ with director_session(core_book, "--director", expected_tools=TIER1_TOOLS) as (m
         ("snapshot", dict(output="secret")),
         ("pma_classify", dict(extra=1)),
         ("pma_classify", dict(path="secret")),
+        ("video_presets", dict(secret_video_preset_canary="leaked")),
+        ("video_presets", dict(path="secret")),
     ]:
         err = mc.call(tool_name, bad_args, fail=True)
         assert err == dict(where="arguments", message="invalid arguments"), (tool_name, bad_args, err)
 
 assert snapshot_dir(core_dir) == snap_before_ro
-passed("Tier 1 (--director): 8 read-only tools (incl. pma_classify), strict schemas, CLI parity, leak guard & protocol recovery")
+passed("Tier 1 (--director): 9 read-only tools (incl. pma_classify & video_presets), strict schemas, CLI parity, leak guard & protocol recovery")
 
 # Protocol version negotiation across all 4 versions + unknown fallback
 for ver in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "unknown"):
@@ -752,7 +859,7 @@ with director_session(core_book, "--director", "--draft", expected_tools=TIER2_T
         where="arguments", message="invalid arguments"
     )
 assert snapshot_dir(core_dir) == snap_before_draft
-passed("Tier 2 (--director --draft): 13 tools, M1 extended patch_preview, zero disk writes")
+passed("Tier 2 (--director --draft): 14 tools, M1 extended patch_preview, zero disk writes")
 
 # --- Tier 3 (--director --approve): M1 extended patch_apply + byte-exact export/undo + overwrite + case hex ---
 patched_ydlp = core_dir / "patched.ydlp"
@@ -779,6 +886,7 @@ with director_session(core_book, "--director", "--approve", patch_token, patched
     # Apply succeeds
     patch_applied = mc.call("patch_apply", dict(edits=m1_edits, token=patch_token, revision=core_rev))
     assert patch_applied == dict(patch_prev, confirmed=True)
+    assert "videoExportPrompt" not in patch_applied, patch_applied
     assert patched_ydlp.read_bytes() == cli_patched_ydlp.read_bytes()
     assert core_book.read_bytes() == core_orig
 
@@ -930,6 +1038,7 @@ with director_session(rt_book, "--director", "--approve", rt_token, retimed_ydlp
     # Passing protection + surface succeeds
     rt_applied = mc.call("retime_apply", dict(request=rt_req_ok, token=rt_token))
     assert rt_applied == dict(rt_prev, confirmed=True)
+    assert "videoExportPrompt" not in rt_applied, rt_applied
     assert retimed_ydlp.is_file() and rt_book.read_bytes() == rt_orig
 
 # CLI parity + byte-exact export + undo + mapped scope reopen
@@ -1143,6 +1252,7 @@ def run_m2_solve_case(mode: str):
                           prefix=prefix, expected_tools=TIER3_TOOLS) as (mc, _):
         s_applied = mc.call("solve_apply", dict(request=solve_req_obj, token=s_prev["token"]))
         assert s_applied == dict(s_prev, confirmed=True)
+        assert "videoExportPrompt" not in s_applied, s_applied
         assert solved_ydlp.is_file() and sbook.read_bytes() == sorig
         # Single-use cross-tool check after solve_apply
         assert mc.call("solve_apply", dict(request=solve_req_obj, token=s_prev["token"]), fail=True) == dict(
@@ -1282,6 +1392,9 @@ with director_session(rmcp_book, "--director", "--draft", expected_tools=TIER2_T
     assert cs_path.is_file(), cs_path
     cs_bytes = cs_path.read_bytes()
     assert cs_bytes[:8] == b"\x89PNG\r\n\x1a\n" and hashlib.sha256(cs_bytes).hexdigest().upper() == cs["sha256"], cs
+    assert "videoExportPrompt" in r, r
+    check_video_user_prompt(r["videoExportPrompt"], expected_duration=30, expected_start=0, expected_end=30)
+    check_no_leak(json.dumps(r["videoExportPrompt"]).encode("utf-8"), "render_frames videoExportPrompt")
 
     # Snapshot rendered directory to verify overwrite refusal preserves all bytes.
     rf_snap = snapshot_dir(rf_out_dir)
@@ -1304,9 +1417,10 @@ with director_session(rmcp_book, "--director", "--draft", expected_tools=TIER2_T
     ), fail=True) == dict(where="render", message="CPU renderer cannot simulate physics")
     assert not (rmcp_dir / "ydl-renders" / "mcp_cpu_bepu_fail").exists()
 
-    # Negative: unknown property refused
+    # Negative: unknown property refused (zero canary leak)
     assert mc.call("render_frames", dict(
-        outputName="mcp_extra_fail", frames=[0], physicsMode="off", width=320, height=240, unknownProp=1
+        outputName="mcp_extra_fail", frames=[0], physicsMode="off", width=320, height=240,
+        secret_render_prompt_canary=1,
     ), fail=True) == dict(where="arguments", message="invalid arguments")
     assert not (rmcp_dir / "ydl-renders" / "mcp_extra_fail").exists()
 

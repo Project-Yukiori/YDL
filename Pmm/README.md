@@ -1,6 +1,6 @@
 # 用已有 PMM 调整一段表演
 
-[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖全部 35 条 `Ydl.Pmm` 命令，包括新建工程（`init-pmm`）、导入导出、原子事务流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、Modern V2 帧、视频与表情图谱渲染（`render-frames` / `render-video` / `render-morph-sheet`）、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查。
+[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖全部 36 条 `Ydl.Pmm` 命令，包括新建工程（`init-pmm`）、导入导出、原子事务流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、Modern V2 帧、视频与表情图谱渲染及预设查询（`render-frames` / `render-video` / `video-presets` / `render-morph-sheet`）、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查。
 
 [扩展骨骼与镜头通道](CHANNELS.md) 说明骨骼位移 `y`/`z`、曲线 `curveY`/`curveZ`/`curveRotation` 以及镜头旋转 `rotX`/`rotY`/`rotZ`、`fov`、`perspective`、`easeRotation`、`easeFov` 的原生字节编辑规则。
 
@@ -20,15 +20,15 @@
 
 [微调接触与视线](SOLVE.md) 支持 `contact + targetWorld`、同角色自接触（自动排除求解链蒙皮三角面）、`LocalAxis` 骨零权重骨表情（单轴与同骨多轴）、可选 `allowSubordinateIk: true`（从属跟随 IK，默认以纯轨道 ID `ik coupled: m<actor>/b<slot>` 拒绝）、`snapToSurface: true`（自动吸附目标表面并返回顶层 `snappedTargetPoint`）、`allowMultiAxisNeighbors: true`（支持 `splice` 写入 `rotationDeg` 边界键后的 2/3 轴边界投影并原样保留保护帧姿态）以及对称/非对称过渡帧 `rampInFrames` / `rampOutFrames`（在过渡帧继续严格执行连续性与 `protect` 审计）。
 
-[本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，17 个工具、三级权限、域隔离令牌、受限渲染目录与严格去路径防泄露）。
+[本地 stdio MCP](MCP.md) 同时提供局部返修桥接（`ydl-feedback`）与全流程导演主机（`--director` / `--draft` / `--approve`，18 个工具、三级权限、域隔离令牌、受限渲染目录与严格去路径防泄露）。
 
 [Modern .pma 导出与角色分类](PMA.md) 提供只读 `pma-classify`（四信号可解释角色分类，含天空球安全局部室内围合判定、忽略常量重复键与超薄小薄板道具识别、以及 `animated-prop-bones` 可动道具信号与导出预检）、支持真实托管 `BepuMmd` 运行时校验与局部房间有效 `--indoor-lights` 室内面光源合成的 `export-pma`（含 `--physics`、`--style`、`--model-style`、`--role`、`--model-header`、`--allow-missing-dependencies`、`--indoor-lights`、`--verify` 原子发布）以及一键脚本 [pmm-to-pma.ps1](pmm-to-pma.ps1)，直接承接原生 PMM 0002 或 `.ydlp` 工程。
 
-[场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002、MMD 9.32 默认外部亲槽与可选 `outsideParentSubjects`、初帧姿态与骨骼/表情/状态/镜头关键帧预设及可选 `--emit-pmx-map` 清单）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）、`render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表）和 `render-morph-sheet`（单会话强制无物理正面肖像表情图谱自动分页 `sheet-01.png`… 与 `morph-sheet.json`），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格、骨骼映射与 GI Toon 调色板保护及室内垂直射线自动补光。
+[场景创建与 Modern V2 渲染](RENDER.md) 说明原生 `init-pmm`（从 JSON 配方原子生成可逐字节往返的 PMM 0002、MMD 9.32 默认外部亲槽与可选 `outsideParentSubjects`、初帧姿态与骨骼/表情/状态/镜头关键帧预设及可选 `--emit-pmx-map` 清单）、`video-presets`（只读查询四档视频质量预设元数据与编解码参数）、`render-frames`（硬件 D3D12 Modern V2 + `BepuMmd` 物理 / 显式 CPU 运动学静帧与接触表输出）、`render-video`（单遍 D3D12 Modern V2 + FFmpeg 编码 + `ffprobe` 解码验证与同步接触表，支持 `qualityPreset`：`draft`/`standard`/`high`/`master`/`ask` 与 `promptOnly` 预设确认）和 `render-morph-sheet`（单会话强制无物理正面肖像表情图谱自动分页 `sheet-01.png`… 与 `morph-sheet.json`），内置 `mmd`、`star-rail`、`wuthering-waves`、`endfield` 四套渲染风格、骨骼映射与 GI Toon 调色板保护及室内垂直射线自动补光。
 
 [表情安全分析与目录图谱](MORPH_SAFETY.md) 说明纯几何、模型无关的面部表情聚类与风险审计（零表情名黑名单：`Group` / PMX 2.1 `Flip` 静态并集编目 + `SelectFlipSlot` 精确时间线求值、`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`、去均值连通岛混合虹膜 `PUPIL_SCALE_RISK` / 巩膜纵向扩张 `EYE_WIDEN_RISK`（`[WIDEN]` / `EYE_WIDEN_CAUTION`） / `EYE_OVERLAY_OR_SWAP` / `SPARSE_HEAD_OVERLAY`、洁净短交叉淡变 `crossfadeTransitions` 自动降级、`observe.morphSafety`、`blend` 增量摘要与 `render-morph-sheet` 的 `morph-sheet.json` 图谱工作流）。
 
-Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、原子流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、帧/视频/表情图谱渲染（`render-frames` / `render-video` / `render-morph-sheet`）、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 52 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
+Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、原子流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、帧/视频/表情图谱渲染与预设查询（`render-frames` / `render-video` / `video-presets` / `render-morph-sheet`）、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 53 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
 [从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 支持本地与 `--pmx`/`--pmx-map` 外部 PMX 工程，可预览并采用选定内部键的局部值。
 
@@ -63,7 +63,7 @@ Windows、.NET 10 SDK（见 global.json）、Git、Python 3.10+。在仓库根�
 ```powershell
 git init upstream
 git -C upstream remote add origin https://github.com/Project-Yukiori/miku-dance-advance.git
-git -C upstream fetch --no-tags --depth=1 --filter=blob:none origin 6ee0d3386dd5936c003b9f16935d4f6a56c99358
+git -C upstream fetch --no-tags --depth=1 --filter=blob:none origin 421c57122f624c871b03fb3bf56f29713f5b7e11
 git -C upstream sparse-checkout set src/Yukiori.Core src/Yukiori.Formats src/Yukiori.Animation src/Yukiori.Application src/Yukiori.Physics src/Yukiori.Physics.Bepu src/Yukiori.Physics.Bullet src/Yukiori.Physics.Runtime src/Yukiori.Plugins.Contracts src/Yukiori.Rendering.D3D12 src/Yukiori.ViewOutput src/Yukiori.ViewOutput.D3D12 src/Yukiori.ViewOutput.FFmpeg src/Mda.StylePlugin.Shared src/Mda.StylePlugin.StarRail src/Mda.StylePlugin.WutheringWaves src/Mda.StylePlugin.Endfield native/Mmd.Modern.Mikktspace third_party/fsr1 third_party/smaa third_party/fsr-api third_party/xess-api tools/dxc
 git -C upstream checkout --detach FETCH_HEAD
 ./Pmm/build.ps1 -YukioriRoot upstream
@@ -71,7 +71,7 @@ python -B sample/pmm/verify.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pmm-r
 python -B sample/yukiori_render.py yukiori-render-result
 ```
 
-[构建脚本](build.ps1) 核对 [Yukiori 固定提交](https://github.com/Project-Yukiori/miku-dance-advance/tree/6ee0d3386dd5936c003b9f16935d4f6a56c99358) 及其源码、着色器、第三方资源和 DXC 清单。为访问内部轨道解析、导入、物理运行时、风格插件、离线输出及路径检查接口，直接把上述 17 个模块（`Yukiori.Core`、`Yukiori.Formats`、`Yukiori.Animation`、`Yukiori.Application`、`Yukiori.Physics`、`Yukiori.Physics.Bepu`、`Yukiori.Physics.Bullet`、`Yukiori.Physics.Runtime`、`Yukiori.Plugins.Contracts`、`Yukiori.Rendering.D3D12`、`Yukiori.ViewOutput`、`Yukiori.ViewOutput.D3D12`、`Yukiori.ViewOutput.FFmpeg`、`Mda.StylePlugin.Shared`、`Mda.StylePlugin.StarRail`、`Mda.StylePlugin.WutheringWaves`、`Mda.StylePlugin.Endfield`）的 C# 文件、着色器与 CP932 资源编入同一程序集。源码仅在构建时读取。请保留上游 [MPL-2.0 与第三方许可说明](https://github.com/Project-Yukiori/miku-dance-advance/blob/6ee0d3386dd5936c003b9f16935d4f6a56c99358/LICENSING.md) 及输出目录中的各组件许可声明。其 Formats 模块使用 [SharpZipLib 1.4.2](https://www.nuget.org/packages/SharpZipLib/1.4.2)（MIT），托管刚体物理运行时使用 [BepuPhysics 2.4.0](https://www.nuget.org/packages/BepuPhysics/2.4.0)（Apache-2.0），渲染器使用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0。已有相同版本的本地 NuGet 源可通过 -Source 指定。首次构建需联网获取微软 DXC v1.8.2505.1 的 x64 压缩包。脚本使用上游 tools/dxc/manifest.json 校验压缩包、三个运行文件与许可的 SHA-256，缓存到构建目录。保留输出中的 dxc 目录及第三方声明。WPF 用于读常规贴图和编码 PNG，TGA 贴图由内置解码器直接解析（支持 24/32 位无压缩与 RLE，并兼容零 Alpha 保护）。升级时同步核对构建脚本与 CI 版本、许可和内部接口，并复验原包摘要、PMM 字节预言和保护区间。
+[构建脚本](build.ps1) 核对 [Yukiori 固定提交](https://github.com/Project-Yukiori/miku-dance-advance/tree/421c57122f624c871b03fb3bf56f29713f5b7e11) 及其源码、着色器、第三方资源和 DXC 清单。为访问内部轨道解析、导入、物理运行时、风格插件、离线输出及路径检查接口，直接把上述 17 个模块（`Yukiori.Core`、`Yukiori.Formats`、`Yukiori.Animation`、`Yukiori.Application`、`Yukiori.Physics`、`Yukiori.Physics.Bepu`、`Yukiori.Physics.Bullet`、`Yukiori.Physics.Runtime`、`Yukiori.Plugins.Contracts`、`Yukiori.Rendering.D3D12`、`Yukiori.ViewOutput`、`Yukiori.ViewOutput.D3D12`、`Yukiori.ViewOutput.FFmpeg`、`Mda.StylePlugin.Shared`、`Mda.StylePlugin.StarRail`、`Mda.StylePlugin.WutheringWaves`、`Mda.StylePlugin.Endfield`）的 C# 文件、着色器与 CP932 资源编入同一程序集。源码仅在构建时读取。请保留上游 [MPL-2.0 与第三方许可说明](https://github.com/Project-Yukiori/miku-dance-advance/blob/421c57122f624c871b03fb3bf56f29713f5b7e11/LICENSING.md) 及输出目录中的各组件许可声明。其 Formats 模块使用 [SharpZipLib 1.4.2](https://www.nuget.org/packages/SharpZipLib/1.4.2)（MIT），托管刚体物理运行时使用 [BepuPhysics 2.4.0](https://www.nuget.org/packages/BepuPhysics/2.4.0)（Apache-2.0），渲染器使用 Vortice.Direct3D12 和 Vortice.D3DCompiler 2.3.0。已有相同版本的本地 NuGet 源可通过 -Source 指定。首次构建需联网获取微软 DXC v1.8.2505.1 的 x64 压缩包。脚本使用上游 tools/dxc/manifest.json 校验压缩包、三个运行文件与许可的 SHA-256，缓存到构建目录。保留输出中的 dxc 目录及第三方声明。WPF 用于读常规贴图和编码 PNG，TGA 贴图由内置解码器直接解析（支持 24/32 位无压缩与 RLE，并兼容零 Alpha 保护）。升级时同步核对构建脚本与 CI 版本、许可和内部接口，并复验原包摘要、PMM 字节预言和保护区间。
 
 ## 先看自制工程
 

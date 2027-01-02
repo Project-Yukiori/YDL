@@ -63,7 +63,8 @@ static class Pipeline
         int DiagnosticCount,
         object[] Steps,
         object[] Diagnostics,
-        object[] DiagnosticSummaries);
+        object[] DiagnosticSummaries,
+        int FinalDurationFrames);
 
     static JsonObject CloneObject(JsonElement element, string errorMessage)
     {
@@ -1033,6 +1034,8 @@ static class Pipeline
             scopeHash = scopeCanonicalHash
         }));
 
+        int finalDurationFrames = VideoExportPresets.ComputePmmDurationFrames(currentScene.Doc);
+
         return new PipelineOutcome(
             BaseRevision: baseRevision,
             NextRevision: finalNextRevision,
@@ -1042,7 +1045,8 @@ static class Pipeline
             DiagnosticCount: diagnostics.Length,
             Steps: stepSummaries.ToArray(),
             Diagnostics: diagReports.ToArray(),
-            DiagnosticSummaries: diagSummaries.ToArray());
+            DiagnosticSummaries: diagSummaries.ToArray(),
+            FinalDurationFrames: finalDurationFrames);
     }
 
     public static void Run(string[] args, ExternalPmx? selection = null, CliReport? cli = null)
@@ -1061,6 +1065,11 @@ static class Pipeline
             cli?.At("save", 4);
             Save(args[1], args[4], outcome.FinalBook);
 
+            var videoExportPrompt = VideoExportPresets.BuildUserPrompt(
+                outcome.FinalDurationFrames,
+                0,
+                outcome.FinalDurationFrames);
+
             if (cli == null)
             {
                 Print(new
@@ -1071,7 +1080,8 @@ static class Pipeline
                     stepCount = outcome.StepCount,
                     diagnosticCount = outcome.DiagnosticCount,
                     steps = outcome.Steps,
-                    diagnostics = outcome.Diagnostics
+                    diagnostics = outcome.Diagnostics,
+                    videoExportPrompt
                 });
             }
             else
@@ -1084,7 +1094,8 @@ static class Pipeline
                     stepCount = outcome.StepCount,
                     diagnosticCount = outcome.DiagnosticCount,
                     steps = outcome.Steps,
-                    diagnostics = outcome.DiagnosticSummaries
+                    diagnostics = outcome.DiagnosticSummaries,
+                    videoExportPrompt
                 });
             }
             return;
