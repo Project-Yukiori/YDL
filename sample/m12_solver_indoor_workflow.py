@@ -24,9 +24,9 @@ Runs cleanly under YDL_RENDERER=cpu (and hardware D3D12 Modern V2 when unset) wi
 2. Suite 2 — Skybox-Safe Local Indoor Detection & Effective Indoor Lighting:
    - Synthetic 40x25x40 enclosed interior room wrapped inside a giant 4000x1400x4000 outer skybox
      (Y in [-600, 800]) -> pma-classify reports role="Environment", environmentIndoor=true;
-     export-pma --indoor-lights places ceiling lights strictly inside local room (Y < 30, not +800);
-     render-frames (CPU, physicsMode="off") with indoorLights=true has indoorLightsAdded > 0 and
-     measurably higher mean pixel brightness than indoorLights=false.
+     export-pma --indoor-lights places stage lights strictly inside local room (Y < 30, not +800);
+     render-frames with indoorLights=true reports the exported count. D3D12 frames must be
+     measurably brighter than with indoorLights=false.
    - Negative control: pure open 4000x1400x4000 skybox dome with no interior room -> environmentIndoor=false
      ("outdoor-skydome").
 
@@ -2153,7 +2153,7 @@ def suite_2_skybox_safe_indoor_lighting():
     ), by_idx[1]
     assert not any(s["kind"] == "outdoor-skydome" for s in by_idx[1]["signals"]), by_idx[1]["signals"]
 
-    # Export PMA with --indoor-lights and verify actual ceiling lights sit strictly inside the 40x25x40 local room (NOT skybox 4000x1400x4000!)
+    # Export PMA with --indoor-lights and verify actual stage lights sit strictly inside the 40x25x40 local room (NOT skybox 4000x1400x4000!)
     pma_room = d / "room_indoor.pma"
     exp_room = cli("export-pma", pmm_room, 932, pma_room, "--indoor-lights", "--verify")
     assert exp_room["indoorLightsAdded"] > 0, exp_room
@@ -2166,9 +2166,9 @@ def suite_2_skybox_safe_indoor_lighting():
             lx, ly, lz = float(pos["x"]), float(pos["y"]), float(pos["z"])
         else:
             lx, ly, lz = float(pos[0]), float(pos[1]), float(pos[2])
-        assert 10.0 < ly < 30.0, ("ceiling light Y must be inside local room (0..25), not skybox +800", ly, lt)
+        assert 10.0 < ly < 30.0, ("stage light Y must be inside local room (0..25), not skybox +800", ly, lt)
         assert abs(lx) < 25.0 and abs(lz) < 25.0, (
-            "ceiling light X/Z must be inside 40x25x40 local room, not 4000x4000 skybox",
+            "stage light X/Z must be inside 40x25x40 local room, not 4000x4000 skybox",
             (lx, ly, lz),
             lt,
         )
@@ -2197,7 +2197,7 @@ def suite_2_skybox_safe_indoor_lighting():
         out_on,
     )
     assert res_off["indoorLightsAdded"] == 0, res_off
-    assert res_on["indoorLightsAdded"] > 0, res_on
+    assert res_on["indoorLightsAdded"] == len(lights), res_on
     png_off = out_off / res_off["frames"][0]["file"]
     png_on = out_on / res_on["frames"][0]["file"]
     assert png_off.is_file() and png_on.is_file(), (png_off, png_on)
@@ -2364,13 +2364,30 @@ def suite_2_skybox_safe_indoor_lighting():
         max_range=120.0,
     )
 
+    # No clear throw even at the shortest reach. Keep the overhead fallback.
+    (d / "shaft.pmx").write_bytes(build_room_inside_skybox_pmx(half_span=2.0, name="Shaft"))
+    shaft = d / "shaft.pmm"
+    cli("init-pmm", save_json(d / "shaft.json", dict(
+        codepage=932, endFrame=5, actors=[dict(path="shaft.pmx")],
+    )), shaft)
+    shaft_pma = d / "shaft.pma"
+    fallback = cli("export-pma", shaft, 932, shaft_pma, "--role", "0=environment:indoor", "--indoor-lights", "--verify")
+    assert fallback["indoorLightsAdded"] == 1, fallback
+    assert_lights_inside_local_room(shaft_pma, 1, max_abs_x=2, max_abs_z=2)
+    _, shaft_scene = inspect_pma_scene(shaft_pma)
+    panel, = shaft_scene["layout"]["lights"]
+    assert panel["kind"] == "Area" and panel["enabled"] and panel["castShadows"], panel
+
+    outside = cli("export-pma", pmm_sky, 932, d / "outside.pma", "--indoor-lights", "--verify")
+    assert outside["indoorLightsAdded"] == 0, outside
+
     render_note = (
         f"effective brightness ({mean_off:.1f} -> {mean_on:.1f})"
         if backend == "d3d12"
         else f"render verified ({mean_off:.1f}, cpu fallback)"
     )
     passed(
-        f"Suite 2: skybox-safe indoor detection, local ceiling lights (40x25x40, 3-wall panoramic, 28x25x28 compact, elevated Y=[25,50]), {render_note} & outdoor-skydome control"
+        f"Suite 2: skybox-safe indoor detection, local stage lights (40x25x40, 3-wall panoramic, 28x25x28 compact, elevated Y=[25,50]), {render_note} & outdoor-skydome control"
     )
 
 
