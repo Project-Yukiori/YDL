@@ -6,8 +6,8 @@ using static Workspace;
 
 record Capture(string Origin, string Purpose, bool LocalReuse, int Touch, SolveRequest Motion);
 record Credit(string Origin, string Purpose, string Rights, string Revision, string ModelSha256, int Actor, int Start);
-record Segment(string Track, int PmxIndex, string Name, string Axis, float[] Basis, float[] Rest);
-record Portion(Segment Segment, double[] Angles);
+record MotionSegment(string Track, int PmxIndex, string Name, string Axis, float[] Basis, float[] Rest);
+record Portion(MotionSegment Segment, double[] Angles);
 record Gesture(string Format, string Coordinates, string Units, Credit Source, int Frames, int ContactOffset, float[] Point, Portion[] Tracks);
 record Reuse(string Clip, Credit Source, Edit[] Edits);
 
@@ -18,7 +18,7 @@ static class MotionLibrary
     const string Units = "MMD model units, degrees, 30 frames/s";
     const string Rights = "local-only/no-redistribution";
 
-    public static Segment Describe(Template t,int actor,FkSolve.Joint joint)
+    public static MotionSegment Describe(Template t,int actor,FkSolve.Joint joint)
     {
         var limit = joint.Limit;
         var bones = t.Models[actor].Model.Bones;
@@ -32,9 +32,16 @@ static class MotionLibrary
 
     public static FkSolve.Joint[] Chain(Template t,Scope scope,SolveRequest r)
     {
+        if (r == null || r.Goal == null)
+            throw new InvalidDataException("requires one accessory contact");
         Require(r.Start>=0 && r.End>r.Start && r.End-r.Start>=3 && r.Mode=="contact" &&
             r.Goal.Accessory.HasValue && r.Goal.TargetBone==null && r.Goal.Vertex==null &&
             (r.Protect==null || r.Protect.Length==0),"requires one accessory contact");
+        Require(r.BakeSparse != true, "motion clips require dense native keys");
+        if (r.Joints == null || r.Joints.Any(j => j == null || string.IsNullOrEmpty(j.Track)))
+            throw new InvalidDataException("invalid distal chain");
+        Require(r.Joints.Select(j=>j.Track).Distinct().Count()==r.Joints.Length,
+            "motion clips require one hinge per bone");
         foreach (var j in r.Joints)
         {
             Require(t.Tracks.ContainsKey(j.Track) && j.Track.StartsWith($"m{r.Actor}/b",StringComparison.Ordinal),
@@ -95,9 +102,9 @@ static class MotionLibrary
     static object Index(Gesture g,string digest) => new { digest,g.Format,g.Source,g.Frames,g.ContactOffset,
         tracks=g.Tracks.Select(p=>p.Segment), g.Coordinates,g.Units };
 
-    public static void Extract(string[] args)
+    public static void Extract(string[] args, ExternalPmx? selection = null)
     {
-        var (_,scene,scope,revision) = Open(args[1]);
+        var (_,scene,scope,revision) = Open(args[1], selection);
         var request = Load<Capture>(args[2]);
         Require(request.LocalReuse && Label(request.Origin) && Label(request.Purpose),"require local reuse permission and source labels");
         var r = request.Motion;

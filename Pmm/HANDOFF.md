@@ -19,7 +19,7 @@ $snap = "$d/snapshot.json"
 dotnet $cli handoff-preview $book $snap "$d/give.ydl"
 ~~~
 
-原始脚本使用 [镜头快照](CONTINUITY.md) 中的稳定角色名，第一行填该报告的 digest。handoff-preview 校验修订、角色与附件绑定并复算快照。样例生成的 give.ydl 形如
+原始脚本使用 [镜头快照](CONTINUITY.md) 中的稳定角色名，可先写[用途声明](../SCRIPTS.md) `ydl 1 handoff`，正文第一行填该报告的 digest。handoff-preview 校验修订、角色与附件绑定并复算快照。样例生成的 give.ydl 形如
 
 ~~~text
 snapshot <digest>

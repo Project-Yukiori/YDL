@@ -11,7 +11,8 @@ record LayerScript(string TextDigest,string Revision,int Start,int End,double Ma
     {
         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));
         var text = File.ReadAllText(path,new System.Text.UTF8Encoding(false,true));
-        var lines = text.Split('\n').Select(s=>s.Split('#')[0])
+        var body = text.Split('\n').Select(s=>s.Split('#')[0]).ToArray();
+        var lines = ScriptHeader.Body(body, "layers")
             .Where(s=>!string.IsNullOrWhiteSpace(s))
             .Select(s=>s.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).ToArray();
         int I(string s) => int.Parse(s,NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture);

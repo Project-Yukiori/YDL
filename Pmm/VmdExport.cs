@@ -5,18 +5,20 @@ using J = System.Text.Json.JsonElement;
 
 static partial class Scene
 {
-    static void CheckName(string name, int width, string field)
+    internal static byte[] CheckName(string name, int width, string field, int codePage = 932)
     {
-        var encoding = LegacyAnsiEncoding.Create(932);
+        Require(codePage is 932 or 936, "expected codePage 932 or 936");
+        var encoding = LegacyAnsiEncoding.Create(codePage);
         Require(!name.Contains('\0'), field + ": embedded NUL");
         byte[] bytes;
         try { bytes = encoding.GetBytes(name); }
         catch (System.Text.EncoderFallbackException)
         {
-            throw new InvalidDataException(field + ": unencodable CP932 name " + name);
+            throw new InvalidDataException($"{field}: unencodable CP{codePage} name {name}");
         }
-        Require(bytes.Length <= width, $"{field}: CP932 {bytes.Length} exceeds {width} bytes");
-        Require(encoding.GetString(bytes) == name, field + ": CP932 name collision");
+        Require(bytes.Length <= width, $"{field}: CP{codePage} {bytes.Length} exceeds {width} bytes");
+        Require(encoding.GetString(bytes) == name, $"{field}: CP{codePage} name collision");
+        return bytes;
     }
 
     static byte[] Interpolation(J key, bool camera)

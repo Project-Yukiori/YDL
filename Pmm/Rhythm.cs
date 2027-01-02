@@ -29,13 +29,24 @@ sealed class Rhythm
         int previous = window.Start;
         foreach (var effort in efforts)
         {
+            if (effort == null || effort.Label == null || effort.Signals == null)
+                throw new InvalidDataException("invalid effort");
+            foreach (var s in effort.Signals)
+                if (s == null) throw new InvalidDataException("invalid effort signal");
+            if (effort.Pauses != null)
+                foreach (var p in effort.Pauses)
+                    if (p == null) throw new InvalidDataException("invalid pause");
             Require(labels.Add(effort.Label) && effort.Start >= previous, "duplicate or overlapping effort");
             effort.Validate(this);
             previous = effort.End;
         }
     }
 
-    public void CheckBone(string id) => Require(bones.ContainsKey(id), "select actor bone " + id);
+    public void CheckBone(string id)
+    {
+        if (id == null) throw new InvalidDataException("select actor bone");
+        Require(bones.ContainsKey(id), "select actor bone " + id);
+    }
     public void CheckWindow(int start, int end) =>
         Require(start >= window.Start && end <= window.End && end > start, "event outside observation window");
     public int Actor => window.Actor;

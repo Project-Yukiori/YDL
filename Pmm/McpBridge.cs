@@ -3,14 +3,17 @@ using static Workspace;
 using static Template;
 
 // Only the launching person chooses paths, policy and authority. No tool accepts a file name.
-sealed class McpBridge
+sealed class McpBridge : IMcpBridge
 {
+    string IMcpBridge.ServerName => "ydl-feedback";
+    IReadOnlyDictionary<string,object> IMcpBridge.Tools => Tools;
     record Summary(bool Detail=false);
     record Query(ReviewRange Range,bool Detail=false);
     record Audit();
     record Draft(RepairPatch Patch);
     record Approval(RepairPatch Patch,string Token);
 
+    readonly ExternalPmx? selection;
     readonly string project;
     readonly string revision;
     readonly string? policy;
@@ -26,7 +29,7 @@ sealed class McpBridge
             annotations=new { readOnlyHint=readOnly,destructiveHint=false,openWorldHint=false } });
     }
 
-    static string Local(string file)
+    internal static string Local(string file)
     {
         string path=Path.GetFullPath(file);
         Require(!path.StartsWith(@"\\") && !path[Path.GetPathRoot(path)!.Length..].Contains(':') &&
@@ -34,17 +37,18 @@ sealed class McpBridge
         return path;
     }
 
-    static string ApprovalToken(string value)
+    internal static string ApprovalToken(string value)
     {
         Require(value.Length==64 && value.All(char.IsAsciiHexDigit),"invalid approval");
         return value.ToUpperInvariant();
     }
 
-    public McpBridge(string[] args)
+    public McpBridge(string[] args, ExternalPmx? selection = null)
     {
         Require(args is [_] or [_,_] or [_,_,"--draft"] or [_,_,"--approve",_,_],"invalid launch");
+        this.selection=selection;
         project=Local(args[0]);
-        revision=Open(project).Revision;
+        revision=Open(project, selection).Revision;
         Add<Summary>("summary","Read the selected actor, tracks, window, cuts and revision.");
         Add<Query>("query-range","Read a subrange of one selected track. Use the binding from summary.");
         if (args.Length==1) return;
@@ -70,7 +74,7 @@ sealed class McpBridge
     object Execute(string name,JsonElement args,Action<string> locate)
     {
         locate("project");
-        var (book,scene,scope,current)=Open(project);
+        var (book,scene,scope,current)=Open(project, selection);
         Require(current==revision,"stale project");
         locate("arguments");
         if (name=="summary")
@@ -101,7 +105,7 @@ sealed class McpBridge
             locate("approval");
             Require(!saved && approved==outcome.Token && ApprovalToken(confirm.Token)==approved,"stale approval");
             locate("project");
-            Require(Open(project).Revision==revision,"stale project");
+            Require(Open(project, selection).Revision==revision,"stale project");
             locate("policy");
             Policy();
             locate("destination");
@@ -126,14 +130,14 @@ sealed class McpBridge
         }
         catch (Exception ex)
         {
-            // Exact public reasons only. Never forward dynamic messages or evidence.
+            // Exact public reasons only (plus regex-validated safe FK rig diagnostics). Never forward raw dynamic messages or evidence.
             string message=ex.Message switch
             {
                 "invalid approval" or "stale approval" or "stale policy" or "stale project" or "stale audit" or
                 "destination exists" or "outside authorized track or window" or "query exceeds timeline" or
                 "stale revision or actor binding" or "review pair exceeds selection" or
                 "invalid repair channel or budgets" or "invalid targets or protected frames" or
-                "cannot certify IK constraints" or "requires independent FK rig" or
+                "cannot certify IK constraints" or "invalid append follower" or "requires independent FK rig" or
                 "unsupported outside parents or physics" or "requires normalized single-axis FK keys" or
                 "ambiguous rotation interval" or "impact outside repair window" or "manual lock" or
                 "unapproved target" or "unapproved track or channel" or "protected beat or cut" or
@@ -143,6 +147,7 @@ sealed class McpBridge
                 "invalid contact guard" or "unverified baseline contact" or "contact regression" or
                 "invalid support guard" or "unverified baseline support" or "support slide regression" or
                 "missing protected geometry" or "protected point regression" or "unsafe framing or camera" => ex.Message,
+                string s when (ex is InvalidDataException or SolveFailure) && McpDirector.TrySanitizeIndependentFkRigError(s) is string fkMsg => fkMsg,
                 _ when ex is JsonException => "invalid arguments",
                 _ => "request rejected"
             };

@@ -13,7 +13,7 @@ static class Workspace
     };
     public static System.Text.Json.Nodes.JsonNode Schema<T>() =>
         System.Text.Json.Schema.JsonSchemaExporter.GetJsonSchemaAsNode(Json,typeof(T),new() { TreatNullObliviousAsNonNullable=true });
-    public static T Load<T>(string path)
+    public static T Load<T>(string path, string emptyMessage = "empty JSON input")
     {
         AssetPathSafety.RejectReparsePoints(Path.GetFullPath(path));
         using var file = File.OpenRead(path);
@@ -21,13 +21,57 @@ static class Workspace
         {
             Span<byte> magic = stackalloc byte[5];
             file.ReadExactly(magic);
-            Require(!magic.SequenceEqual("YDLP1"u8), "YDLP1 embedded package. Use Ydl info or Ydl show");
+            Require(!magic.SequenceEqual("YDLP1"u8), "YDLP1 embedded package. Use Ydl info or Ydl show (byte 0). Select a YDL-PMM/1 project for PMM scripts");
             file.Position = 0;
         }
         using var reader = new StreamReader(file);
-        return JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Json)!;
+        return DeserializeJson<T>(reader.ReadToEnd(), emptyMessage);
     }
-    public static T Decode<T>(JsonElement element) => element.Deserialize<T>(Json)!;
+    internal static T DeserializeJson<T>(string json, string emptyMessage = "empty JSON input")
+    {
+        try
+        {
+            var value = JsonSerializer.Deserialize<T>(json, Json);
+            if (value is null) throw new InvalidDataException(emptyMessage);
+            return value;
+        }
+        catch (JsonException j)
+        {
+            if (!j.Data.Contains("YdlDtoType")) j.Data["YdlDtoType"] = typeof(T);
+            throw;
+        }
+    }
+    internal static T DeserializeElement<T>(JsonElement element, string emptyMessage = "empty JSON input")
+    {
+        var value = DeserializeWithType<T>(element, Json);
+        if (value is null) throw new InvalidDataException(emptyMessage);
+        return value;
+    }
+    internal static T? DeserializeWithType<T>(ref Utf8JsonReader reader, JsonSerializerOptions options)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(ref reader, options);
+        }
+        catch (JsonException j)
+        {
+            if (!j.Data.Contains("YdlDtoType")) j.Data["YdlDtoType"] = typeof(T);
+            throw;
+        }
+    }
+    internal static T? DeserializeWithType<T>(JsonElement element, JsonSerializerOptions options)
+    {
+        try
+        {
+            return element.Deserialize<T>(options);
+        }
+        catch (JsonException j)
+        {
+            if (!j.Data.Contains("YdlDtoType")) j.Data["YdlDtoType"] = typeof(T);
+            throw;
+        }
+    }
+    public static T Decode<T>(JsonElement element) => DeserializeWithType<T>(element, Json)!;
     public static byte[] Encode(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
     public static void Print(object value) => Console.OpenStandardOutput().Write(Encode(value));
 
@@ -56,65 +100,109 @@ static class Workspace
         Publish(output, Encode(book));
     }
 
-    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path, ExternalPmx? selection = null)
+    public static (Book Book, Template Current, Scope Scope, string Revision) Open(string path, ExternalPmx? selection = null, CliReport? cli = null, int projectArgIndex = 1)
     {
+        cli?.At("open", projectArgIndex, jsonInput: true);
         var book = Load<Book>(path);
+        cli?.At("open", projectArgIndex);
         Require(book.Files != null && book.Format == Format && book.TemplateName == Path.GetFileName(book.TemplateName)
             && book.TemplateName.EndsWith(".pmm", StringComparison.OrdinalIgnoreCase), "invalid template reference");
         var file = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, book.TemplateName);
         AssetPathSafety.RejectReparsePoints(file);
         Require(File.Exists(file), "missing template " + book.TemplateName + ". Move the original PMM and dependencies with this YDL-PMM/1 file");
-        var current = new Template(file, book.Page, selection: selection, expected: book.Files);
+        var current = new Template(file, book.Page, selection: selection, expected: book.Files,
+            allowMissingDependencies: book.AllowMissingDependencies == true);
         Require(Hash(current.Bytes) == book.Original, "changed template");
         Plan.Validate(current, book.Scope);
         var scope = book.Scope;
-        for (int i=0;i<book.History.Length;i++)
+        if (book.History == null) throw new InvalidDataException("invalid history");
+        for (int i = 0; i < book.History.Length; i++)
         {
-            var step=book.History[i];
-            if (step.Keys is {} splice)
+            var step = book.History[i];
+            if (step == null) throw new InvalidDataException("invalid history step");
+            if (step.Pipeline is { } pipe)
             {
-                var prior=book with { History=book.History[..i] };
-                current=Splice.Apply(current,scope,Hash(Encode(prior)),splice.Splice).Scene;
-                Require(Hash(current.Bytes)==splice.Output,"splice replay differs");
+                Require(pipe.Steps is { Length: >= 1 and <= 32 } && !string.IsNullOrEmpty(pipe.Output),
+                    "invalid pipeline step");
+                var runningBook = book with { History = book.History[..i] };
+                foreach (var sub in pipe.Steps)
+                {
+                    if (sub == null) throw new InvalidDataException("invalid pipeline step");
+                    Require(sub.Pipeline == null &&
+                        sub.Clip == null && sub.Transfer == null && sub.Detach == null && sub.Grip == null &&
+                        (sub.Keys != null || sub.Bake != null || sub.Timing != null || sub.Edits != null),
+                        "unsupported pipeline sub-step");
+                    ReplayStep(sub, runningBook, ref current, ref scope);
+                    runningBook = runningBook with { History = [.. runningBook.History, sub] };
+                }
+                Require(Hash(current.Bytes) == pipe.Output, "replayed pipeline output mismatch");
             }
-            else if (step.Detach is {} detach)
+            else
             {
-                var prior=book with { History=book.History[..i] };
-                Require(detach.Detach.Revision==Hash(Encode(prior)),"stale detach history");
-                current=detach.Replay(current,scope);
+                var prior = book with { History = book.History[..i] };
+                ReplayStep(step, prior, ref current, ref scope, standalone: true);
             }
-            else if (step.Grip is {} grip)
-            {
-                var prior=book with { History=book.History[..i] };
-                current=Grip.Apply(current,scope,Hash(Encode(prior)),grip.Grip).Scene;
-                Require(Hash(current.Bytes)==grip.Output,"grip replay differs");
-            }
-            else if (step.Transfer is {} keys) current = keys.Apply(current,scope).Scene;
-            else if (step.Timing is { } timing)
-            {
-                var result = Retime.Apply(current, scope, timing);
-                current = result.Updated;
-                scope = result.Scope;
-            }
-            else current = current.Rebuild(Plan.Apply(current, scope, step.Edits!).Data);
         }
         return (book, current, scope, Hash(Encode(book)));
     }
 
-    public static void Compare(Template source, byte[] proposal, string output, string list, Stage? stage=null)
+    static void ReplayStep(Step step, Book prior, ref Template current, ref Scope scope, bool standalone = false)
     {
+        if (step.Keys is { } splice)
+        {
+            var res = Splice.ApplyWithScope(current, scope, Hash(Encode(prior)), splice.Splice, replayStandalone: standalone);
+            current = res.Scene;
+            scope = res.Scope;
+            Require(Hash(current.Bytes) == splice.Output, "splice replay differs");
+        }
+        else if (step.Detach is { } detach)
+        {
+            Require(detach.Detach.Revision == Hash(Encode(prior)), "stale detach history");
+            current = detach.Replay(current, scope);
+        }
+        else if (step.Grip is { } grip)
+        {
+            current = Grip.Apply(current, scope, Hash(Encode(prior)), grip.Grip).Scene;
+            Require(Hash(current.Bytes) == grip.Output, "grip replay differs");
+        }
+        else if (step.Bake is { } bake)
+        {
+            if (bake.Bake == null || bake.Edits == null || bake.Edits.Length == 0 ||
+                bake.Edits.Any(e => e == null || string.IsNullOrEmpty(e.Track) || string.IsNullOrEmpty(e.Action) || e.Values == null) ||
+                string.IsNullOrEmpty(bake.Output))
+                throw new InvalidDataException("invalid bake step");
+            var (baked, _, addedKeys) = Splice.Bake(current, scope, Hash(Encode(prior)), bake.Bake);
+            Require(addedKeys > 0, "invalid bake step");
+            current = baked.Rebuild(Plan.Apply(baked, scope, bake.Edits).Data);
+            Require(Hash(current.Bytes) == bake.Output, "bake replay differs");
+        }
+        else if (step.Transfer is { } keys) current = keys.Apply(current, scope).Scene;
+        else if (step.Timing is { } timing)
+        {
+            var result = Retime.Apply(current, scope, timing);
+            current = result.Updated;
+            scope = result.Scope;
+        }
+        else current = current.Rebuild(Plan.Apply(current, scope, step.Edits!).Data);
+    }
+
+    public static void Compare(Template source, byte[] proposal, string output, string list, Stage? stage=null, CliReport? report=null)
+    {
+        report?.At("arguments", 5);
         int[] frames = list.Split(',').Select(int.Parse).ToArray();
         Require(frames.All(f => f >= 0) && frames.Distinct().Count() == frames.Length, "invalid frame selection");
-        PublishReview(source,proposal,output,frames.Select(f => new ReviewPair(f,f)).ToArray(),stage);
+        PublishReview(source,proposal,output,frames.Select(f => new ReviewPair(f,f)).ToArray(),stage,report: report);
     }
 
     // One staging directory and one renderer per attempt, including both sides of every pair.
     public static void PublishReview(Template source, byte[] proposal, string output, ReviewPair[] pairs,
-        Stage? stage, object? timeline = null)
+        Stage? stage, object? timeline = null, CliReport? report = null)
     {
+        report?.At("save", 4);
         string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
         AssetPathSafety.RejectReparsePoints(path);
         Require(!Path.Exists(path) && Directory.Exists(Path.GetDirectoryName(path)), "need new review directory under existing parent");
+        report?.At("compare");
         string mode = Environment.GetEnvironmentVariable("YDL_RENDERER") ?? "auto";
         try { Attempt(null); }
         catch (BackendUnavailable ex) when (mode == "auto") { Attempt(ex.Message); }
@@ -157,7 +245,10 @@ static class Workspace
         var faces = a.Plan.Models.Select(m =>
         {
             var other = b.Plan.Models.Single(actor => actor.Source.Index == m.Source.Index);
-            var names = m.Model.Morphs.Select((m, i) => (m.Name, i)).ToDictionary(v => v.Name, v => v.i);
+            var names = m.Model.Morphs.Select((morph, i) => (morph.Name, i))
+                .GroupBy(v => v.Name, StringComparer.Ordinal)
+                .Where(g => g.Count() == 1)
+                .ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
             return (actor: m.Source.Index, left: new MmdMorphMotionAdapter(names, m.Motion),
                 right: new MmdMorphMotionAdapter(names, other.Motion));
         }).ToArray();

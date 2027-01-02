@@ -7,9 +7,9 @@ record Placement(string Digest, string Purpose, string ModelSha256, string[] Fro
 
 static class Retarget
 {
-    record Mapping(Segment Source, Segment Target, int Sign, float Scale);
+    record Mapping(MotionSegment Source, MotionSegment Target, int Sign, float Scale);
 
-    static Mapping Match(Segment a,Segment b)
+    static Mapping Match(MotionSegment a,MotionSegment b)
     {
         var from = new Vector3(a.Basis);
         var to = new Vector3(b.Basis);
@@ -23,9 +23,9 @@ static class Retarget
         return new(a,b,from==to ? 1 : -1,scale);
     }
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,scene,scope,revision) = Open(args[1]);
+        var (book,scene,scope,revision) = Open(args[1], selection);
         var (clip,digest) = Read(args[2]);
         var placement = Load<Placement>(args[3]);
         var r = placement.Motion;
@@ -66,7 +66,7 @@ static class Retarget
 
         var before = Measure(scene,r,touch);
         var mapped = Edits();
-        var stage = mapped.Length==0 ? scene : new Template(scene.FileName,book.Page,Plan.Apply(scene,scope,mapped).Data);
+        var stage = mapped.Length==0 ? scene : scene.Rebuild(Plan.Apply(scene,scope,mapped).Data);
         var provisional = Measure(stage,r,touch);
         var staged = Chain(stage,scope,r);
         FkSearch.Result correction;
@@ -83,7 +83,7 @@ static class Retarget
         if (edits.Length==0) throw new SolveFailure(before.Range>r.MaxError ? "target not reached" : "no retarget change",
             new { before,provisional,correction });
         var (bytes,changes) = Plan.Apply(scene,scope,edits);
-        var candidate = new Template(scene.FileName,book.Page,bytes);
+        var candidate = scene.Rebuild(bytes);
         var audit = FkAudit.Check(scene,candidate,r,joints,new() { [touch]=before },[new { provisional,correction }],touch);
         var after = Measure(candidate,r,touch);
         var reuse = new Reuse(digest,clip.Source,edits);

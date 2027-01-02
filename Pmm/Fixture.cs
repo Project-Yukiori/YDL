@@ -77,6 +77,20 @@ static class Fixture
         };
     }
 
+    public static byte[] Impact()
+    {
+        PmmAccessoryKeyframe Key(int index, int frame, int actor) => new()
+        {
+            ObjectIndex = index, Frame = frame, PreviousIndex = Math.Max(0,index-1), NextIndex = index == 2 ? 0 : index+1,
+            ParentModelIndex = actor, ParentBoneIndex = actor < 0 ? -1 : 3,
+            Translation = new(1,0,0), Scale = .15f, OpacityAndVisibility = 1
+        };
+        return Scene([Actor(7,-2.7f), Actor(19,2.7f)], true,
+            [new() { Index = 8, Name = S("marker"), Path = S("marker.x"), Scale = .15f,
+                ParentModelIndex = 7, ParentBoneIndex = 3, Translation = new(1,0,0),
+                InitialKeyframe = Key(0,0,7), Keyframes = [Key(1,32,19), Key(2,34,-1)] }]);
+    }
+
     public static byte[] Portraits(string layout)
     {
         Template.Require(layout is "solo" or "twins" or "reverse" or "visibility" or "distinct", "unknown portrait layout");

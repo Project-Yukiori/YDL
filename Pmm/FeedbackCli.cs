@@ -7,7 +7,7 @@ static class FeedbackCli
 {
     const string Protocol = "YDL-FEEDBACK/1";
 
-    public static int Run(string[] args)
+    public static int Run(string[] args, ExternalPmx? selection = null)
     {
         var operation = args.FirstOrDefault() ?? "";
         string where = "arguments";
@@ -25,7 +25,7 @@ static class FeedbackCli
             if (scoped) args=args[..^1];
             Require(args.Length>=2,"feedback operation project ...");
             where = "project";
-            var (book,scene,scope,revision) = Open(args[1]);
+            var (book,scene,scope,revision) = Open(args[1], selection);
             object data;
             switch (args)
             {
@@ -74,7 +74,20 @@ static class FeedbackCli
             var j = ex as JsonException;
             int code = j!=null || where=="arguments" ? 2 : 1;
             object? evidence = ex switch { SolveFailure f=>f.Evidence, BindingFailure b=>b.Detail, _=>null };
-            var error = new { where, message=ex.Message, path=j?.Path, line=j?.LineNumber, byteInLine=j?.BytePositionInLine,evidence };
+            bool unmapped = j != null && (Program.IsUnmappedPropertyException(j) || Program.TryGetSafeUnmappedMessage(j, out _));
+            string message = selection == null
+                ? (unmapped ? Program.SafeExternalJsonError(j!, "invalid JSON input") : ex.Message)
+                : ex switch
+                {
+                    JsonException extJson => Program.SafeExternalJsonError(extJson, "invalid project or request JSON"),
+                    InvalidDataException or SolveFailure or BindingFailure => ex.Message,
+                    ArgumentException when where == "arguments" => ex.Message,
+                    _ => "external binding or command failed"
+                };
+            string? path = selection != null
+                ? null
+                : (unmapped ? Program.SafeSchemaPath(j!.Path, dropLastProperty: true) : j?.Path);
+            var error = new { where, message, path, line = j?.LineNumber, byteInLine = j?.BytePositionInLine, evidence };
             Console.OpenStandardError().Write(Encode(new { protocol=Protocol,operation,mode,ok=false,code,error }));
             return code;
         }

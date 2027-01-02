@@ -14,7 +14,10 @@ $project = "$d/rig/native.ydlp"
 dotnet $cli snapshot $project "$d/left-request.json"
 dotnet $cli continuity $project "$d/left.json" $project "$d/right.json" "$d/ordinary-seam.json"
 dotnet $cli continuity $project "$d/whole.json" $project "$d/whole.json" "$d/loop-seam.json"
+python -B sample/snapshot_state.py $cli snapshot-state-result
 ~~~
+
+`sample/snapshot_state.py` 额外构造纯运动学与带 PMX 2.0 刚体/弹簧关节/`DeformAfterPhysics` 骨骼的自制模型，覆盖下文全部可选 `audit`、物理分离、起跳/循环接缝、保持漂移归因、自动眨眼冲突、回放等价核对、`includeDiagnostics`、`--pmx-map` 外挂模型与 MCP `--director` `snapshot` 对齐测试。
 
 snapshot 只向标准输出写 UTF-8 JSON。保存输出时使用 UTF-8。下例由 Python 保留原始字节，并拒绝覆盖已存在的报告。
 
@@ -38,13 +41,27 @@ python -B -c "import subprocess,sys; data=subprocess.check_output(sys.argv[2:]);
 
 - world 记录 PMM 绑定骨、挂件和相机的世界位置及 xyzw 四元数。bindings 记录角色可见性、IK、外部亲槽与对象、挂件亲骨和缩放以及相机挂载。proxies 以稳定角色名索引。expressions 按轨道给出权重、前一键（含当前帧）、后一键和连续等权保持段。holdFrom 与 holdThrough 均为空表示未确认保持，仅后者为空表示末键后保持。
 - entryStep 是首帧到下一帧，exitStep 是倒数第二帧到尾帧。velocity 为每帧世界位移向量，spin 为每帧最短旋转角向量，单位度。单帧镜头没有速度证据。
-- replay 对首尾分别比较从头、直接 Seek、从 prerollStart 连续预滚三种实测状态的摘要，包含头发、裙摆对应的已绑定骨和道具变换。这里只复算运动轨，recoverableCheckpoint 为 false，physicsPreroll 未知。没有存储物理历史，不能恢复头发、布料或道具模拟。需要物理模拟的工程仍由原播放器门控拒绝。
+- replay 对首尾分别比较从头、直接 Seek、从 prerollStart 连续预滚三种实测状态的摘要，包含头发、裙摆对应的已绑定骨和道具变换。这里只复算运动轨，recoverableCheckpoint 为 false，physicsPreroll 未知。没有存储物理历史，不能恢复头发、布料或道具模拟。未启用下方只读运动学回退时，需要物理模拟的工程仍由原播放器门控拒绝。
+
+## 可选快照审计（`audit`）
+
+在 `snapshot` 请求或 MCP `--director` `snapshot` 工具参数中省略 `audit` 时，输出键集合与 `digest` 与旧版完全一致。传入 `audit` 对象后，可按需附带以下只读诊断节（未开启或为 `null` 的字段不写入 JSON，全部字段纳入 `digest` 校验）：
+
+- **确定性状态与物理参考分离**：`includeStateSummary`（默认 `true`）输出 `deterministicState`，汇总 `headFrame`/`tailFrame`、`fps`（30）、各角色世界位姿、首尾线速度/角速度与尾帧峰值、重心代理（`centerOfMassProxy.kind` 固定为 `bone-point-proxy`，`isTrueMassCenter` 恒为 `false`，未声明 `center` 时 `status` 为 `unknown`）、支撑足与接触状态（`supportFeet`）、视线（`gaze`）、表情权重与最近键/前后键/保持区间（`morphs`）、模型外部亲挂载与挂件绑定（`opMounts`）、相机位姿/镜头/硬切边界（`hardCutBoundaries` 含 `headIsHardCut`、`tailIsHardCut`、`cutsInShot`、`adjacentCuts`、`cameraCutKeyFrames`；其中 `cutsInShot` 覆盖 `[headFrame, tailFrame]` 内声明的切镜——含同时出现在 `adjacentCuts` 的尾边界切镜 `tail -> tail+1`，而 `cameraCutKeyFrames` 仅报 `[headFrame, tailFrame]` 内部的连续相邻相机键对 `(f, f+1)`）以及未完成意图与锁（`unfinishedMotionIntent`）。
+- **`physicsSummary` 与 `allowKinematicWithoutPhysics`**：`includePhysicsSummary`（默认 `true`）只读统计 PMX 刚体（静态/动态）、`SpringDof6` 关节、软体、`DeformAfterPhysics` 骨骼、物理驱动骨、PMM `PhysicsDisabled` 键与重力设置，并给出 `recommendedPrerollFrames`（无物理元素为 `0`，常规刚体/关节为 `60`，大规模动态刚体/关节/软体为 `90`）和 `recommendedPrerollRange`（标注 `sufficientForRequestedPreroll` 与 `truncatedAtFrameZero`）。`referenceOnly` 恒为 `true`、`recoverableCheckpoint` 与 `physicsSimulated` 恒为 `false`，并明确列出未模拟物理项（`unknown`）。当 PMM 的 `PhysicsSimulationMode != 0` 时，仅当显式设置 `audit.allowKinematicWithoutPhysics: true` 才允许只读 `snapshot`（以及复用该快照的 `continuity` 与 MCP `snapshot`）在内存中以运动学模式求值，同时在 `evidence.warning` 标注未执行刚体模拟；`shot-preview` 与 `shot-apply` 仍严格以 `preview does not simulate physics` 拒绝。
+- **起跳 / 0→1 突变与循环接缝**：`startupPop` 检查首帧到下一帧（`isFrameZeroToOne` 标明是否为 0→1，含第三帧时提供加速度参考 `hasAccelerationReference`），返回 `clean`、`pop`、`intentional jump` 或 `unknown`（2 帧镜头缺少第二步加速度参考时，若显式指定了 `velocityBudget` 或 `spinBudget` 且未触发位置/旋转超限，返回 `incomplete: true` 与 `result: "unknown"`；单帧镜头默认 `incomplete: true`、`result: "unknown"`，声明 `intentionalJump: true` 时返回 `result: "intentional jump"`）；`loopSeam` 检查尾帧回接首帧，返回 `clean`、`discontinuous`、`intentional jump` 或单帧 `unknown`。`weightBudget` 在 `startupPop` 与 `loopSeam` 上对称生效：省略（`null`）时仅记录实测 `peakWeightJump` 不判表情超限，显式设为 `0` 时强制零表情跳变。预算字段必须为有限非负数（否则拒收 `invalid budgets`）；设置 `intentionalJump: true` 时必须给出非空 `reason`（否则拒收 `declare seam intent`），并照常保留所有实测 `violations` 与 `offendingTracks`。
+- **长保持早期漂移归因**：`includeHoldDiagnostics`（默认 `true`）输出 `holdAudits`，逐项给出 `earlyDrift`、`firstDriftFrame`、`peakDrift`、`peakDriftFrame`、`peakRotationDriftDeg`（可捕获原地纯旋转滑移）、`hasEndGuardKey`、`nonLinearBezier` 与 `cause`（`none`、`missing-pre-hold-key`、`bezier-curve-drift`、`interior-key-change`、`ancestor-or-constraint-motion`）。
+- **自动眨眼冲突守卫**：`blinkCandidates` 为 `{track, start, end}` 列表，目标轨须为已声明 `blinkTrack`（否则拒收 `undeclared blink`）且 `shot.start <= start < end <= shot.end - 1`（否则拒收 `invalid blink candidate`）。输出 `blinkAudit`，列出所有声明 `eyeTracks` 的 `busySpans` 以及每个候选的 `blinkOverlap`、`candidateOverlap`、`overlappingCandidates`、`conflicts`（区分 `incoming-transition`、`hold`、`outgoing-transition`、`pulse`）和 `nearestClearMargin`（触及零值锚点且不冲突时为 `0`，该角色镜内无眼部活动时为 `null`）。
+- **回放等价审计**：`includePlaybackAudit`（默认 `true`）输出 `playbackAudit`，在首尾帧按 `bones`、`morphs`、`accessories`、`camera` 四个域分别核对从第 0 帧推进（`fromStart`）、直接 `Seek`（`directSeek`）与从 `prerollStart` 预滚（`prerollSeek`）的一致性及最大误差；`physicsChannels` 在纯运动学工程中为 `none`，在含物理元素或开启物理模式的工程中明确报 `unknown (unsimulated physics; preroll required)` 并给出受影响角色、域与建议预滚帧数。
+- **外挂 PMX 与 MCP 兼容**：上述 `snapshot` / `continuity` 选项完全支持 `--pmx-map` 外挂模型与 `Ydl.Pmm mcp <project> --director` 的 `snapshot` 工具（零参数 `{}` 保持旧版行为，传入 `audit` 与 CLI 结果一致，错误经严格白名单脱敏且不泄露文件路径）。
 
 ## 镜间比较
 
-ordinary-seam.json 的 from 与 to 必须等于两份报告的 digest。命令重开两份工程并重新计算报告，不同修订可比较。continue 和 jump 要求同场次、不同镜头。loop 使用同一个快照对照尾帧和首帧。jump 需填写 reason，所有测量与超限项照常保留。
+ordinary-seam.json 的 from 与 to 必须等于两份报告的 digest。命令重开两份工程并重新计算报告，不同修订可比较；篡改含 `audit` 节的快照同样会被 `stale or modified snapshot` 拒绝。continue 和 jump 要求同场次、不同镜头。loop 使用同一个快照对照尾帧和首帧。jump 需填写 reason，所有测量与超限项照常保留。
 
 position 和 angle 是接缝位移、旋转的预算。velocity 和 spin 分别约束接缝一步与前镜末步、后镜首步的差，取两侧较大值。weight 为表情权重差预算。相机镜头参数和绑定变动单列。review 表示有超限或绑定变化，unknown 表示缺少速度或复算不一致，within budgets 仅覆盖已列比较。接触、支撑声明、锁和意图随前后上下文提供，需人工核对。相邻样本按一步比较，跳切的差值不解释为连续运镜。
+
+在接缝请求中设置 `"includeDiagnostics": true` 时，`continuity` 会额外返回 `diagnostics`，包含 `mode`、`intentionalJump`、`isLoop`、`cameraHardCut`、各项峰值跳变、`physicsBoundary`（两侧 `physicsSummary` 且 `recoverableCheckpoint: false`）与 `holdDriftCount`；省略该字段时输出结构与旧版一致。
 
 ## 局部重编
 

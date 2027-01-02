@@ -30,7 +30,7 @@ dotnet $p export $next "$d/reviewed.pmm"
 dotnet $p undo $next $review.data.report.nextRevision "$d/undone.ydlp"
 ~~~
 
-以上每个命令都是独立本地调用。由客户端检查进程退出码及 ok，前一步失败就停止。保留原 PMM 与其资源相对位置。审片目录和另存目的地必须尚不存在。
+以上每个命令都是独立本地调用。由客户端检查进程退出码及 ok，前一步失败就停止。保留原 PMM 与其资源相对位置。审片目录和另存目的地必须尚不存在。模型库独立存放时，可在 `feedback` 前显式传入 `--pmx` 或 `--pmx-map manifest.json`（见[外部 PMX 说明](RELINK.md)）；此时 `--frames` 审片目录须直接位于工程同目录，外部 I/O、重解析点或 JSON 错误均自动脱敏，不泄露外部模型库或清单路径。
 
 ## 请求和结果
 
@@ -38,7 +38,7 @@ dotnet $p undo $next $review.data.report.nextRevision "$d/undone.ydlp"
 
 | 操作 | 模式和参数 | 结果 |
 |---|---|---|
-| summary | 只读，工程，可加 --detail | revision、actor、modelSha256、授权范围、轨道绑定、锁和切镜。默认各列表最多 12 项。 |
+| summary | 只读，工程，可加 --detail | revision、actor、modelSha256、modelSha256ByActor（始终按 `scope.EffectiveActors()` 严格列出全部授权角色摘要，单角色与多角色选区均填充）、授权范围、轨道绑定（有效正交 `LocalAxis` 骨轨附带 `binding.localAxis: { x, y, z }`）、锁和切镜。默认各列表最多 12 项。 |
 | query-range | 只读，工程和范围 JSON，可加 --detail | 区间内的反转和单帧变化，左右邻键及越界影响单列。默认至多 12 处提示。展开查看键和逐帧结构化观测。 |
 | audit | 只读，工程与策略 JSON | 固定的邻键参考、可修目标、保护拍、审片帧、原稿安全证据和 audit 摘要。 |
 | preview | 草稿，工程、策略与补丁，可加 --frames 新目录 | 在内存按序重放，返回每轮键、分数与保护结果，最终合并方案和 token。只有显式指定目录才输出图。 |
@@ -48,8 +48,8 @@ dotnet $p undo $next $review.data.report.nextRevision "$d/undone.ydlp"
 
 ## 编写自己的请求
 
-- 范围 JSON 参考 short.json。先从 summary 取得 revision、actor、modelSha256，再指定 track、start、end。使用 PMM 原生轨道标识和 30 帧每秒半开窗口。支持查询镜距、表情权重和可表示的单轴 Z 角。不可表示的数值用 null，详细姿态仍按原引擎求值。斜率反转只作线索，不能自动判断表演意图。
-- 反馈的 summary、query-range 和 audit 都用 cutPairs 给出切镜左右帧。source 为 declared 表示明确指定，inferred 表示未指定但相邻两帧均有相机键。明确指定优先，同一对只计一次。summary 的 cuts 仍列左帧。区间只列至少一侧落在窗口内的切镜，摘要和查询默认最多列 12 对，cutCount 给出总数。仅有一侧时，详细相机观测的 partialCuts 标出左帧号。两态均受保护。
+- 范围 JSON 参考 short.json。先从 summary 取得 revision、actor、modelSha256（单角色与多角色选区下 `summary` 始终填充严格限域于 `scope.EffectiveActors()` 的 `modelSha256ByActor` 映射），再指定 track、start、end。使用 PMM 原生轨道标识和 30 帧每秒半开窗口。支持查询镜距、表情权重和可表示的单轴 Z 角。不可表示的数值用 null，详细姿态仍按原引擎求值。斜率反转只作线索，不能自动判断表演意图。
+- 反馈的 summary、query-range 和 audit 都用 cutPairs 给出切镜左右帧。source 为 declared 表示明确指定，inferred 表示未指定但相邻两帧均有相机键。明确指定优先，同一对只计一次。使用 `splice` 的镜头 `action: "cut"`（默认 `declareCut != false`）写入单次或批量硬切时，切镜帧号会自动同步到 `scope.cuts`，在 `summary`/`query-range`/`audit` 中立即显示为 `source: "declared"`，并在 `undo` 该步骤时原子撤销。summary 的 cuts 仍列左帧。区间只列至少一侧落在窗口内的切镜，摘要和查询默认最多列 12 对，cutCount 给出总数。仅有一侧时，详细相机观测的 partialCuts 标出左帧号。两态均受保护。
 - 相机切镜不参与跨切斜率判断。右帧速度与加速度为 null，下一帧也不借用切前速度计算加速度。boundaryImpacts 仍列编辑端点可能波及的邻段。骨骼和表情继续沿各自轨道采样。独立 observe 命令只按显式切镜计算。
 - 策略参考 policy.json。range 固定单根骨，不含镜头或表情。targets 只允许不相邻、有前后实体邻键的反转键，前后邻键都须在授权窗内。keep 指定绝对保护帧，跨帧动作可列出整段。单帧突变与切镜两态自动保护。重叠锁或保护帧、IK 或附加变形、物理、外部亲、含复合旋转的骨轨会拒绝。遇到有意的长动作请主动列入 keep。
 - maxRounds、maxEdits 分别限制补丁轮数与全部轮次的写键总数，maxDeltaDegrees 相对底稿逐键限制，minGain 要求每轮最小改善量。固定每个目标原有前后键，按时间线性插出参考角。评分为指定目标到该参考的均方根误差，单位度。每个本轮改动键的绝对误差都必须下降。该分数只描述偏离参考的大小。

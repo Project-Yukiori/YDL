@@ -288,5 +288,58 @@ def external_review():
     assert all(final[k]==v for k,v in current.items())
     print("PASS fresh binding for approval and reopen, protected prior review and dependencies",flush=True)
 
+    # The review must recompute protected candidates (contact/support, surface, and both together) with fresh bindings.
+    def guarded_foot(bone):
+        return dict(maxFrames=100,windows=[dict(actor=7,start=96,end=113,foot=bone,slideBudget=0)])
+
+    group = dict(actor=7,faces=[0],sha256=hashlib.sha256(pmx.read_bytes()).hexdigest().upper())
+    def guarded_surface(other):
+        return dict(start=116,end=121,left=group,right=dict(group,actor=other),
+                    maxPairs=100,maxVertices=100000)
+
+    def check_protected(tag, extra, fail_error=None):
+        req = dict(read(plan), **extra)
+        path = save(tag, req)
+        accepted = cli(*bind,"retime-preview",base,path)
+        if fail_error:
+            assert accepted["token"] is None
+            reject(fail_error,project=base,request=path,approval=approval,
+                   destination=project/"invalid",prefix=bind)
+            return accepted
+        ticket = accepted["token"]
+        assert ticket and ticket!=approval
+        reject("stale preview",project=base,request=path,approval=approval,
+               destination=project/"invalid",prefix=bind)
+        dest = project/tag
+        assert cli(*bind,"retime-compare",base,path,ticket,dest,selection)==accepted
+        assert read(dest/"mapping.json")==dict(read(result/"mapping.json"),token=ticket)
+        for item in result.iterdir():
+            if item.name!="mapping.json":
+                assert item.read_bytes()==(dest/item.name).read_bytes()
+        return accepted
+
+    foot_ok = check_protected("guarded-foot", dict(protection=guarded_foot("m7/b0")))
+    assert foot_ok["report"]["protection"]["passed"] and "surface" not in foot_ok["report"]
+    check_protected("conflict-foot", dict(protection=guarded_foot("m7/b3")), "timing protection failed")
+
+    surf_ok = check_protected("guarded-surface", dict(surface=guarded_surface(19)))
+    assert surf_ok["report"]["surface"]["passed"] and "protection" not in surf_ok["report"]
+    check_protected("conflict-surface", dict(surface=guarded_surface(7)), "timing surface protection failed")
+
+    both_ok = check_protected("guarded-both", dict(protection=guarded_foot("m7/b0"), surface=guarded_surface(19)))
+    assert both_ok["report"]["protection"]["passed"] and both_ok["report"]["surface"]["passed"]
+    assert len({approval, foot_ok["token"], surf_ok["token"], both_ok["token"]}) == 4
+    reject("stale preview",project=base,request=out/"guarded-both.json",approval=foot_ok["token"],
+           destination=project/"invalid",prefix=bind)
+    reject("stale preview",project=base,request=out/"guarded-both.json",approval=surf_ok["token"],
+           destination=project/"invalid",prefix=bind)
+    check_protected("conflict-both-foot", dict(protection=guarded_foot("m7/b3"), surface=guarded_surface(19)),
+                    "timing protection failed")
+    check_protected("conflict-both-surface", dict(protection=guarded_foot("m7/b0"), surface=guarded_surface(7)),
+                    "timing surface protection failed")
+    check_protected("conflict-both-all", dict(protection=guarded_foot("m7/b3"), surface=guarded_surface(7)),
+                    "timing protection failed")
+    print("PASS protected external event review (foot, surface and combined) preserves pairs and blocks failures",flush=True)
+
 
 external_review()

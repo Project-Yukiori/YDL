@@ -111,9 +111,9 @@ static class Grip
          ..ModelProfile.V(p.Translation).SelectMany(BitConverter.GetBytes),
          ..ModelProfile.V(p.Rotation).SelectMany(BitConverter.GetBytes)];
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,t,scope,revision)=Open(args[1]);
+        var (book,t,scope,revision)=Open(args[1], selection);
         var request=Load<GripRequest>(args[2]);
         var (candidate,report)=Apply(t,scope,revision,request);
         var step=new GripStep(request,Hash(candidate.Bytes));

@@ -11,7 +11,19 @@ record ObservationRequest(int Actor, string[] Tracks, int Start, int End, bool D
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     ContactRequest? Contact = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    PoseIntentRequest? PoseIntent = null);
+    PoseIntentRequest? PoseIntent = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    MorphSafetyRequest? MorphSafety = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    AnatomyAuditRequest? Anatomy = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    FloorAuditRequest? Floor = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    SelfCollisionAuditRequest? SelfCollision = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    PhysicsAuditRequest? Physics = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    FluidityAuditRequest? Fluidity = null);
 
 static class Observation
 {
@@ -93,13 +105,19 @@ static class Observation
         };
     }
 
-    public static object Read(Template scene, Scope scope, string revision, ObservationRequest request)
+    internal sealed record Outcome(object Report, object Summary);
+
+    public static object Read(Template scene, Scope scope, string revision, ObservationRequest request) =>
+        ReadDetailed(scene, scope, revision, request).Report;
+
+    internal static Outcome ReadDetailed(Template scene, Scope scope, string revision, ObservationRequest request)
     {
         var actor = scene.Doc.Models.SingleOrDefault(m => m.Index == request.Actor)
             ?? throw new InvalidDataException("unknown actor");
         var ids = request.Tracks;
+        if (ids is null) throw new InvalidDataException("invalid observation tracks");
         Require(ids.Length > 0 && ids.Distinct().Count() == ids.Length && ids.All(id =>
-            id == "camera" || id.StartsWith($"m{actor.Index}/", StringComparison.Ordinal) &&
+            id == "camera" || id is not null && id.StartsWith($"m{actor.Index}/", StringComparison.Ordinal) &&
             scene.Tracks.ContainsKey(id)), "invalid observation tracks");
         Require(request.Start >= 0 && request.End > request.Start, "invalid observation window");
         var checks = request.VerifyFrames ?? [];
@@ -110,34 +128,64 @@ static class Observation
         if (request.RelativeTo is string target)
             Require(scene.Tracks.TryGetValue(target, out var track) && track[0] is PmmBoneKeyframe,
                 "invalid reference bone");
+        if (request.MorphSafety != null)
+            MorphSafety.ValidateRequest(request.MorphSafety);
+        if (request.Anatomy != null)
+            AnatomyAudit.ValidateRequest(request.Anatomy);
+        if (request.Floor != null)
+            FloorAudit.ValidateRequest(request.Floor);
+        if (request.SelfCollision != null)
+            SelfCollisionAudit.ValidateRequest(request.SelfCollision);
+        if (request.Physics != null)
+            PhysicsAudit.ValidateRequest(request.Physics);
+        if (request.Fluidity != null)
+            FluidityAudit.ValidateRequest(request.Fluidity);
 
         var profile = ModelProfile.Measure(scene, actor, request);
         var doc = ForPlayback(scene.Doc);
-        using var playback = scene.Playback(doc, bonesOnly: true);
+        var playbackDoc = request.Physics != null && doc.Settings.PhysicsSimulationMode != 0
+            ? ShotState.KinematicCopy(doc)
+            : doc;
+        using var playback = scene.Playback(playbackDoc, bonesOnly: true);
         Require(request.End - 1 <= playback.DurationFrames, "window exceeds playback");
         var reference = request.RelativeTo == null ? null : Bone(scene, request.RelativeTo);
         var rhythm = request.Rhythm == null ? null : new Rhythm(scene, request, request.Rhythm);
         var contact = request.Contact == null ? null : new Contact(scene, request, request.Contact);
         var intent = request.PoseIntent == null ? null : new PoseIntent(scene, revision, request, request.PoseIntent);
+        var anatomy = request.Anatomy == null ? null : AnatomyAudit.Create(scene, request.Actor, request.Start, request.End, request.Anatomy);
+        var floor = request.Floor == null ? null : FloorAudit.Create(scene, request.Actor, request.Start, request.End, request.Floor);
+        var selfCollision = request.SelfCollision == null ? null : SelfCollisionAudit.Create(scene, request.Actor, request.Start, request.End, request.SelfCollision);
         var readers = ids.Select(id => Reader(scene, id)).ToArray();
         var traces = ids.Select(id => new MotionTrace(id, request)).ToArray();
         var cuts = (scope.Cuts ?? []).ToHashSet();
+        var m13Cuts = (anatomy != null || floor != null || selfCollision != null)
+            ? CameraSafety.Cuts(scene, scope).ToHashSet()
+            : null;
         var verified = new List<object>();
+        bool verifiedAllEqual = true;
         var verify = checks.ToHashSet();
         for (int f = request.Start; f < request.End; f++)
         {
             if (f == request.Start) playback.Seek(f);
             else playback.Advance(f, 1.0 / 30);
+            bool isCutAfterPrev = cuts.Contains(f - 1);
             var origin = reference?.Invoke(playback);
             var poses = readers.Select(read => read(playback)).ToArray();
             rhythm?.Add(poses);
             var measurement = contact?.Sample(playback);
             if (measurement != null) contact!.Add(measurement, verify.Contains(f));
             var sample = intent?.Sample(playback);
-            if (sample != null) intent!.Add(sample, cuts.Contains(f - 1));
+            if (sample != null) intent!.Add(sample, isCutAfterPrev);
+            if (m13Cuts != null)
+            {
+                bool isM13CutAfterPrev = m13Cuts.Contains(f - 1);
+                anatomy?.AddFrame(f, playback, isM13CutAfterPrev);
+                floor?.AddFrame(f, playback, isM13CutAfterPrev);
+                selfCollision?.AddFrame(f, playback, isM13CutAfterPrev);
+            }
             if (verify.Contains(f))
             {
-                using var fresh = scene.Playback(doc, bonesOnly: true);
+                using var fresh = scene.Playback(playbackDoc, bonesOnly: true);
                 fresh.Seek(f);
                 bool equal = origin == reference?.Invoke(fresh) && poses.SequenceEqual(readers.Select(read => read(fresh)));
                 if (contact != null) equal &= measurement == contact.Sample(fresh);
@@ -147,27 +195,138 @@ static class Observation
                     equal &= sample!.Pose == independent.Pose &&
                         Workspace.Encode(sample).AsSpan().SequenceEqual(Workspace.Encode(independent));
                 }
+                verifiedAllEqual &= equal;
                 verified.Add(new { frame = f, equal });
             }
             for (int i = 0; i < ids.Length; i++)
-                traces[i].Add(f, poses[i], origin?.World?.Translation, ids[i] == "camera" && cuts.Contains(f - 1));
+                traces[i].Add(f, poses[i], origin?.World?.Translation, ids[i] == "camera" && isCutAfterPrev);
         }
+        bool substitutedSavedLight = doc != scene.Doc;
+        object? morphSafety = request.MorphSafety == null
+            ? null
+            : MorphSafety.AuditTimeline(scene, actor, request.Start, request.End, request.MorphSafety);
+        var anatomyOutcome = anatomy?.Finish();
+        var floorOutcome = floor?.Finish();
+        var selfCollisionOutcome = selfCollision?.Finish();
+        var fluidityOutcome = request.Fluidity == null
+            ? null
+            : FluidityAudit.Analyze(scene, scope, request.Actor, request.Start, request.End, request.Fluidity);
+        var physicsOutcome = request.Physics == null
+            ? null
+            : PhysicsAudit.Run(scene, scope, request.Actor, request.Start, request.End, request.Physics);
+        var unknown = physicsOutcome == null
+            ? new[] { contact == null ? "contact" : "unprobed contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" }
+            : new[] { contact == null ? "contact" : "unprobed contact", "lighting", "visibility and occlusion", "audio alignment", "intent" };
         var report = new
         {
             revision, request, profile, verified, locks = scope.Locks, states = States(actor, request),
             partialCuts = ids.Contains("camera") ? cuts.Where(f => f == request.Start - 1 || f == request.End - 1) : [],
-            substitutedSavedLight = doc != scene.Doc,
-            warning = doc == scene.Doc ? null : StartupLightWarning,
+            substitutedSavedLight,
+            warning = substitutedSavedLight ? StartupLightWarning : null,
             doc.Settings.PhysicsSimulationMode,
             time = new { fps = 30, window = "[start,end)", sampling = "integer Seek(start) then Advance; verifyFrames use independent Seek" },
             coordinates = "MMD left-handed Y up, PMX units; world xyz and quaternion xyzw, camera +Z forward; local relative to PMX parent",
             units = "per frame, PMX units, degrees, morph weights; acceleration per frame squared",
             stage = "Yukiori playback including IK and outside parents; morph weights sampled before deformation",
-            unknown = new[] { contact == null ? "contact" : "unprobed contact", "physics", "lighting", "visibility and occlusion", "audio alignment", "intent" },
+            unknown,
             traces = traces.Select(t => t.Report()).ToArray()
         };
-        if (intent != null) return new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report() };
-        if (contact != null) return new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() };
-        return rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() };
+        bool hasM13a = anatomyOutcome != null || floorOutcome != null || selfCollisionOutcome != null ||
+            physicsOutcome != null || fluidityOutcome != null;
+        object full;
+        object summary;
+        if (!hasM13a)
+        {
+            full = morphSafety == null
+                ? intent != null
+                    ? new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report() }
+                    : contact != null
+                        ? new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report() }
+                        : rhythm == null ? report : new { observation = report, rhythm = rhythm.Report() }
+                : intent != null
+                    ? new { observation = report, poseIntent = intent.Report(), contact = contact?.Report(), rhythm = rhythm?.Report(), morphSafety }
+                    : contact != null
+                        ? new { observation = report, contact = contact.Report(), rhythm = rhythm?.Report(), morphSafety }
+                        : rhythm != null
+                            ? new { observation = report, rhythm = rhythm.Report(), morphSafety }
+                            : new { observation = report, morphSafety };
+            summary = morphSafety == null
+                ? new
+                {
+                    revision, actor = request.Actor, start = request.Start, end = request.End,
+                    frameCount = request.End - request.Start, trackCount = ids.Length,
+                    verifiedCount = verified.Count, verifiedAllEqual,
+                    substitutedSavedLight, physicsSimulationMode = doc.Settings.PhysicsSimulationMode,
+                    hasRhythm = rhythm != null, hasContact = contact != null, hasPoseIntent = intent != null
+                }
+                : new
+                {
+                    revision, actor = request.Actor, start = request.Start, end = request.End,
+                    frameCount = request.End - request.Start, trackCount = ids.Length,
+                    verifiedCount = verified.Count, verifiedAllEqual,
+                    substitutedSavedLight, physicsSimulationMode = doc.Settings.PhysicsSimulationMode,
+                    hasRhythm = rhythm != null, hasContact = contact != null, hasPoseIntent = intent != null,
+                    hasMorphSafety = true
+                };
+        }
+        else
+        {
+            var fullDict = new Dictionary<string, object?> { ["observation"] = report };
+            if (intent != null) fullDict["poseIntent"] = intent.Report();
+            if (contact != null) fullDict["contact"] = contact.Report();
+            if (rhythm != null) fullDict["rhythm"] = rhythm.Report();
+            if (morphSafety != null) fullDict["morphSafety"] = morphSafety;
+            if (anatomyOutcome != null) fullDict["anatomy"] = anatomyOutcome.Report;
+            if (floorOutcome != null) fullDict["floor"] = floorOutcome.Report;
+            if (selfCollisionOutcome != null) fullDict["selfCollision"] = selfCollisionOutcome.Report;
+            if (physicsOutcome != null) fullDict["physics"] = physicsOutcome.Report;
+            if (fluidityOutcome != null) fullDict["fluidity"] = fluidityOutcome.Report;
+            full = fullDict;
+
+            var summaryDict = new Dictionary<string, object?>
+            {
+                ["revision"] = revision,
+                ["actor"] = request.Actor,
+                ["start"] = request.Start,
+                ["end"] = request.End,
+                ["frameCount"] = request.End - request.Start,
+                ["trackCount"] = ids.Length,
+                ["verifiedCount"] = verified.Count,
+                ["verifiedAllEqual"] = verifiedAllEqual,
+                ["substitutedSavedLight"] = substitutedSavedLight,
+                ["physicsSimulationMode"] = doc.Settings.PhysicsSimulationMode,
+                ["hasRhythm"] = rhythm != null,
+                ["hasContact"] = contact != null,
+                ["hasPoseIntent"] = intent != null
+            };
+            if (morphSafety != null) summaryDict["hasMorphSafety"] = true;
+            if (anatomyOutcome != null)
+            {
+                summaryDict["hasAnatomy"] = true;
+                summaryDict["anatomySummary"] = anatomyOutcome.Summary;
+            }
+            if (floorOutcome != null)
+            {
+                summaryDict["hasFloor"] = true;
+                summaryDict["floorSummary"] = floorOutcome.Summary;
+            }
+            if (selfCollisionOutcome != null)
+            {
+                summaryDict["hasSelfCollision"] = true;
+                summaryDict["selfCollisionSummary"] = selfCollisionOutcome.Summary;
+            }
+            if (physicsOutcome != null)
+            {
+                summaryDict["hasPhysics"] = true;
+                summaryDict["physicsSummary"] = physicsOutcome.Summary;
+            }
+            if (fluidityOutcome != null)
+            {
+                summaryDict["hasFluidity"] = true;
+                summaryDict["fluiditySummary"] = fluidityOutcome.Summary;
+            }
+            summary = summaryDict;
+        }
+        return new(full, summary);
     }
 }

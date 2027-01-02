@@ -32,17 +32,20 @@ static class Detach
         string track=$"m{r.Actor}/b{r.Bone}";
         Require(scope.Tracks.Contains(track) && (scope.OutsideParentSlots??[]).Contains(r.Slot),"unauthorized bone or slot");
         var actor=scene.Doc.Models.Single(m=>m.Index==r.Actor);
-        Require(actor.OutsideParentSubjectBoneIndices[r.Slot]==r.Bone &&
+        Require(r.Bone>=0 &&
+            (uint)r.Slot<(uint)actor.OutsideParentSubjectBoneIndices.Count &&
+            actor.OutsideParentSubjectBoneIndices[r.Slot]==r.Bone &&
             actor.OutsideParentSubjectBoneIndices.Distinct().Count()==actor.OutsideParentSubjectBoneIndices.Count &&
-            !actor.OutsideParentSubjectBoneIndices.Contains(-1),"invalid OP subject");
+            !SpliceChange.HasActiveWholeModelOutsideParent(actor),"invalid OP subject");
         var model=scene.Models[r.Actor].Model;
         Require(actor.BoneNames.Count==model.Bones.Count,"need complete bone bindings");
         int index=scene.Bound(track).PmxIndex;
         var bone=model.Bones[index];
         const PmxBoneFlags allowed=PmxBoneFlags.AllowTranslate|PmxBoneFlags.AllowRotate;
-        const PmxBoneFlags unsupported=PmxBoneFlags.Ik|PmxBoneFlags.AppendRotate|PmxBoneFlags.AppendTranslate|
+        const PmxBoneFlags unsupported=PmxBoneFlags.Ik|
             PmxBoneFlags.FixedAxis|PmxBoneFlags.LocalAxis|PmxBoneFlags.DeformAfterPhysics;
-        Require((bone.Flags&allowed)==allowed && (bone.Flags&unsupported)==0,"unsupported local bone controls");
+        Require((bone.Flags&allowed)==allowed && (bone.Flags&unsupported)==0 &&
+            !FkSolve.HasActiveAppend(bone,index),"unsupported local bone controls");
         Require(!model.Morphs.Any(m=>m.BoneOffsets.Any(b=>b.BoneIndex==index)),"unsupported bone morph");
         var rest=bone.Position-(bone.ParentIndex<0 ? Vector3.Zero : model.Bones[bone.ParentIndex].Position);
         var states=actor.ModelKeyframes.OrderBy(k=>k.Frame).ToArray();
@@ -148,9 +151,9 @@ static class Detach
         return (candidate,changes,DetachAudit.Check(scene,candidate,scope,r,last));
     }
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,scene,scope,revision)=Open(args[1]);
+        var (book,scene,scope,revision)=Open(args[1], selection);
         var request=Load<DetachRequest>(args[2]);
         Require(request.Revision==revision,"stale detach request");
         var (candidate,changes,evidence)=Solve(scene,scope,request);

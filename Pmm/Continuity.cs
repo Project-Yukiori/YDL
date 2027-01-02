@@ -1,26 +1,35 @@
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using static Template;
 using static Workspace;
 
 record Seam(string From, string To, string Mode, string Reason,
-    double Position, double Angle, double Velocity, double Spin, double Weight);
+    double Position, double Angle, double Velocity, double Spin, double Weight,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IncludeDiagnostics = null);
 
 static class Continuity
 {
     internal static ShotSnapshot Verify(string path, Template scene, Scope scope, string revision)
     {
         var file = Load<JsonElement>(path);
-        var query = Decode<Shot>(file.GetProperty("snapshot").GetProperty("request"));
+        if (file.ValueKind != JsonValueKind.Object
+            || !file.TryGetProperty("snapshot", out var snapEl) || snapEl.ValueKind != JsonValueKind.Object
+            || !snapEl.TryGetProperty("request", out var reqEl) || reqEl.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("stale or modified snapshot");
+        Shot? query;
+        try { query = Decode<Shot>(reqEl); }
+        catch (JsonException) { throw new InvalidDataException("stale or modified snapshot"); }
+        if (query is null) throw new InvalidDataException("stale or modified snapshot");
         var fresh = ShotSnapshot.Capture(scene,scope,revision,query);
         using var expected = JsonDocument.Parse(Encode(fresh.Summary()));
         Require(JsonElement.DeepEquals(file,expected.RootElement),"stale or modified snapshot");
         return fresh;
     }
 
-    public static void Run(string[] args)
+    public static void Run(string[] args, ExternalPmx? selection = null)
     {
-        var (book,scene,scope,revision) = Open(args[1]);
+        var (book,scene,scope,revision) = Open(args[1], selection);
         if (args[0]=="snapshot")
         {
             Print(ShotSnapshot.Capture(scene,scope,revision,Load<Shot>(args[2])).Summary());
@@ -29,14 +38,14 @@ static class Continuity
         var left = Verify(args[2],scene,scope,revision);
         if (args[0]=="continuity")
         {
-            var next = Open(args[3]);
+            var next = Open(args[3], selection);
             var right = Verify(args[4],next.Current,next.Scope,next.Revision);
-            Print(Compare(left,right,Load<Seam>(args[5])));
+            Print(Compare(left,right,Load<Seam>(args[5]),scene,next.Current));
         }
         else ShotPatch.Run(args,book,scene,left);
     }
 
-    static object Compare(ShotSnapshot a, ShotSnapshot b, Seam q)
+    static object Compare(ShotSnapshot a, ShotSnapshot b, Seam q, Template previousScene, Template nextScene)
     {
         Require(q.From==a.Digest() && q.To==b.Digest(),"stale seam");
         Require(q.Mode is "continue" or "loop" or "jump" && (q.Mode!="jump" || !string.IsNullOrWhiteSpace(q.Reason)),
@@ -49,6 +58,10 @@ static class Continuity
         var bridge = ShotSnapshot.Steps(a.Tail,b.Head);
         var violations = new List<string>();
         var changes = new List<object>();
+        double peakPositionJump = 0, peakAngleJump = 0, peakWeightJump = 0;
+        bool hasVelocitySteps = a.ExitStep != null && b.EntryStep != null;
+        double? peakVelocityJump = hasVelocitySteps ? 0 : null;
+        double? peakSpinJump = hasVelocitySteps ? 0 : null;
         foreach (var (track,step) in bridge)
         {
             double position = new Vector3(step.Velocity).Length();
@@ -61,12 +74,17 @@ static class Continuity
                     Vector3.Distance(seam,new(select(b.EntryStep[track]))));
             }
             double? velocity = Error(s=>s.Velocity), spin = Error(s=>s.Spin);
+            if (position > peakPositionJump) peakPositionJump = position;
+            if (angle > peakAngleJump) peakAngleJump = angle;
+            if (velocity is double v && v > peakVelocityJump!.Value) peakVelocityJump = v;
+            if (spin is double s && s > peakSpinJump!.Value) peakSpinJump = s;
             if (position>q.Position || angle>q.Angle || velocity>q.Velocity || spin>q.Spin) violations.Add(track);
             changes.Add(new { track,position,angle,velocity,spin });
         }
         var expressions = a.Tail.Expressions.Select(p=>
         {
             double delta = Math.Abs(p.Value.Weight-b.Head.Expressions[p.Key].Weight);
+            if (delta > peakWeightJump) peakWeightJump = delta;
             if (delta>q.Weight) violations.Add(p.Key);
             return new { track = p.Key, delta };
         }).ToArray();
@@ -74,13 +92,50 @@ static class Continuity
             if (!Equal(at,b.Head.Bindings[id])) violations.Add("binding:"+id);
         if (!Equal(a.Tail.Camera,b.Head.Camera)) violations.Add("camera lens");
         bool incomplete = a.ExitStep==null || b.EntryStep==null || !a.Replay.Consistent || !b.Replay.Consistent;
+        string result = q.Mode=="jump" ? "intentional jump" : violations.Count>0 ? "review" : incomplete ? "unknown" : "within budgets";
+        var previous = new { a.Request.Scene,a.Request.Name,a.Request.Pending,a.Scope.Locks,a.Tail.Proxies,a.Holds };
+        var next = new { b.Request.Scene,b.Request.Name,b.Request.Pending,b.Scope.Locks,b.Head.Proxies,b.Holds };
+        var unknown = new[]{"physical continuation","unobserved contacts","narrative intent"};
+        if (q.IncludeDiagnostics != true)
+        {
+            return new
+            {
+                seam = q, changes, expressions, violations, incomplete,
+                result, previous, next, unknown
+            };
+        }
+        bool prevFallback = previousScene.Doc.Settings.PhysicsSimulationMode != 0 &&
+                            a.Request.Audit?.AllowKinematicWithoutPhysics == true;
+        bool nextFallback = nextScene.Doc.Settings.PhysicsSimulationMode != 0 &&
+                            b.Request.Audit?.AllowKinematicWithoutPhysics == true;
         return new
         {
             seam = q, changes, expressions, violations, incomplete,
-            result = q.Mode=="jump" ? "intentional jump" : violations.Count>0 ? "review" : incomplete ? "unknown" : "within budgets",
-            previous = new { a.Request.Scene,a.Request.Name,a.Request.Pending,a.Scope.Locks,a.Tail.Proxies,a.Holds },
-            next = new { b.Request.Scene,b.Request.Name,b.Request.Pending,b.Scope.Locks,b.Head.Proxies,b.Holds },
-            unknown = new[]{"physical continuation","unobserved contacts","narrative intent"}
+            result, previous, next, unknown,
+            diagnostics = new
+            {
+                mode = q.Mode,
+                intentionalJump = q.Mode == "jump",
+                isLoop = q.Mode == "loop",
+                cameraHardCut = (a.Scope.Cuts ?? []).Contains(a.Tail.Frame) || (b.Scope.Cuts ?? []).Contains(b.Head.Frame - 1),
+                peakPositionJump,
+                peakAngleJump,
+                peakVelocityJump,
+                peakSpinJump,
+                peakWeightJump,
+                physicsBoundary = new
+                {
+                    previous = ShotAudit.BuildPhysicsSummary(previousScene, a.Request, prevFallback),
+                    next = ShotAudit.BuildPhysicsSummary(nextScene, b.Request, nextFallback),
+                    recoverableCheckpoint = false,
+                    note = "rigid-body/hair/skirt/cloth physics cannot be restored from static boundary snapshots without preroll simulation"
+                },
+                holdDriftCount = new
+                {
+                    previous = a.Holds.Count(h => h.FirstDrift != null),
+                    next = b.Holds.Count(h => h.FirstDrift != null)
+                }
+            }
         };
     }
 }

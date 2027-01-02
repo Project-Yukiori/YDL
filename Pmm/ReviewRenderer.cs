@@ -40,10 +40,10 @@ sealed class ReviewRenderer : IDisposable
         }
     }
 
-    static bool DeviceError(Exception e) => e is DllNotFoundException or EntryPointNotFoundException
+    internal static bool DeviceError(Exception e) => e is DllNotFoundException or EntryPointNotFoundException
         or PlatformNotSupportedException or SharpGen.Runtime.SharpGenException;
 
-    static void ConfigureCompiler()
+    internal static void ConfigureCompiler()
     {
         string root = Path.Combine(AppContext.BaseDirectory, "dxc");
         string manifest = Path.Combine(root, "manifest.json");

@@ -31,7 +31,7 @@ dotnet $p undo $out $view.nextRevision "$d/restored.ydlp"
 
 ## 改写成自己的版本
 
-先用 import 划定角色、轨道、锁、作用窗和已知硬切。info 给出当前 revision，diagnose 列已有键，observe 和 camera 可用于标定骨骼与屏幕位置。每个关键点都是指定骨骼上的局部代理点，请按模型调整。下例使用 studio/direct.ydl 的主干，首行需填底稿修订摘要。
+先用 import 划定角色、轨道、锁、作用窗和已知硬切。info 给出当前 revision，diagnose 列已有键，observe 和 camera 可用于标定骨骼与屏幕位置。每个关键点都是指定骨骼上的局部代理点，请按模型调整。下例使用 studio/direct.ydl 的主干，可先写[用途声明](../SCRIPTS.md) `ydl 1 layers`，正文首行需填底稿修订摘要。
 
 ~~~text
 revision YOUR_REVISION

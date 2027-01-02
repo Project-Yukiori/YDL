@@ -10,6 +10,7 @@ jobs:
     runs-on: windows-latest
     env:
       YDL_RENDERER: cpu
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Project-Yukiori/miku-dance-advance
-          ref: 59a721e02cf63bcb44e0ed27ecc97b58fcf83158
+          ref: 421c57122f624c871b03fb3bf56f29713f5b7e11
           path: upstream
           persist-credentials: false
           sparse-checkout: |
@@ -37,8 +38,19 @@ jobs:
             src/Yukiori.Application
             src/Yukiori.Animation
             src/Yukiori.Physics
+            src/Yukiori.Physics.Bepu
+            src/Yukiori.Physics.Bullet
+            src/Yukiori.Physics.Runtime
+            src/Yukiori.Plugins.Contracts
             src/Yukiori.Formats
             src/Yukiori.Rendering.D3D12
+            src/Yukiori.ViewOutput
+            src/Yukiori.ViewOutput.D3D12
+            src/Yukiori.ViewOutput.FFmpeg
+            src/Mda.StylePlugin.Shared
+            src/Mda.StylePlugin.StarRail
+            src/Mda.StylePlugin.WutheringWaves
+            src/Mda.StylePlugin.Endfield
             third_party/fsr1
             third_party/smaa
             third_party/fsr-api
@@ -61,8 +73,23 @@ jobs:
         run: python -B sample/reopen.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll reopen-result
       - name: Verify VMD model and scene interchange against independent bytes
         run: python -B sample/exchange.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-result
+      - name: Verify VMD incoming curves by native offsets and playback
+        run: |
+          python -B sample/vmd_curves.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll vmd-curves-result
+          if ($LASTEXITCODE) { throw 'VMD curve checks failed' }
+          dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --vmd-curves vmd-curves-result/edited.vmd
+      - name: Verify scoped PMM motion copies, CP932 conflicts, native bytes and sampled poses
+        run: python -B sample/motion_copy.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll motion-copy-result
       - name: Verify PMM retiming, synchronized events, lock conflicts and restoration
         run: python -B sample/timing.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-result
+      - name: Inspect scalar transitions and overlaps on both integer timelines
+        run: python -B sample/timing_expression.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-expression-result
+      - name: Check mapped and inserted PMM triangle intersections after retiming
+        run: python -B sample/timing_surface.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-surface-result
+      - name: Verify simultaneous support/contact and surface retiming protection
+        run: python -B sample/timing_combined.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-combined-result
+      - name: Compare local and world motion without rendering
+        run: python -B sample/patch_impact.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll patch-impact-result
       - name: Compare original and retimed PMM events, cut pairs and reopened pixels
         run: python -B sample/retime_compare.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-compare-result
       - name: Check nonmonotonic integer samples around a compressed camera cut
@@ -71,6 +98,10 @@ jobs:
         run: python -B sample/retime_backend.py pmm-result/without-dxc/Ydl.Pmm.dll retime-compare-result
       - name: Retime explicitly selected PMX actors and verify all native bytes
         run: python -B sample/retime_pmx.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retime-pmx-result
+      - name: Bring selected VMD fields back to a PMM edit draft
+        run: python -B sample/motion_return.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll motion-return-result
+      - name: Inspect authored PMM 0001 records without opening referenced files
+        run: python -B sample/legacy_inspect.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll legacy-inspect-result
       - name: Check combined morphs on generated mouth and prop surfaces
         run: python -B sample/blend.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll blend-result
       - name: Verify PMM motion observations and model profiles
@@ -79,16 +110,25 @@ jobs:
         run: python -B sample/pose_intent.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pose-intent-result
       - name: Check unequal legs, gait, support drift and pull rhythm across retiming
         run: python -B sample/rhythm.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll rhythm-result
+      - name: Verify mapped support and contact protection on both timelines
+        run: python -B sample/timing_contact.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll timing-contact-result
       - name: Check dynamic PMX vertices, .x surfaces, contact and gaze
         run: python -B sample/contact.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll contact-result
       - name: Verify bounded FK corrections, world readback and reversible native keys
         run: python -B sample/solve.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-result
+      - name: Verify directional FK candidates and equal-position counterexamples
+        run: |
+          dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --fk-pose
+          if ($LASTEXITCODE) { throw 'FK pose checks failed' }
+          python -B sample/pose_solve.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-result pose-solve-result
       - name: Check encoded FK limits and local samples under rotating parents
         run: python -B sample/fk_limits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll limits-result
       - name: Check stage geometry, keypoint visibility and orbit samples
         run: python -B sample/camera.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll camera-result
       - name: Check shot summaries, seams and local recompilation
         run: python -B sample/continuity.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll continuity-result
+      - name: Check opt-in shot audit state, physics separation, pop, hold drift, blink guard and playback parity
+        run: python -B sample/snapshot_state.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll snapshot-state-result
       - name: Verify native prop transfer, gaze, OP release and framing
         run: python -B sample/handoff.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll handoff-result
       - name: Check world-preserving PMM model outside-parent release
@@ -97,13 +137,55 @@ jobs:
         run: python -B sample/grip.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll grip-result
       - name: Check local motion provenance, cross-rig transfer and native surface contact
         run: python -B sample/retarget.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll retarget-result
+      - name: Verify native bone and camera curve seams and reversible proposals
+        run: python -B sample/seam.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll seam-result
       - name: Verify layered direction, native camera curves, cut guards and manual overrides
         run: python -B sample/layers.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll layers-result
+      - name: Verify script declarations, legacy approvals and project bytes
+        run: python -B sample/script_version.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll result layers-result handoff-result script-version-result
       - name: Exercise bounded corrections, safety stops and same-frame CPU reviews
         run: python -B sample/feedback.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result
+      - name: Check all PMM track bindings before import
+        run: python -B sample/bindings.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll bindings-result
       - name: Verify explicit PMX selection, relocation and native copy
         run: python -B sample/relink.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll relink-result
       - name: Check local MCP stdio, scoped feedback and explicitly approved copy
         run: python -B sample/bridge.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll feedback-result bridge-result
+      - name: Compare ordinary and versioned CLI reports and file bytes
+        run: python -B sample/cli_report.py bin/Release/net10.0/Ydl.dll Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll cli-report-result
+      - name: Check explicit native local quaternion edits and parent-child playback
+        run: python -B sample/local_quaternion.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll quaternion-result
       - name: Check native PMM sparse insert, delete, resampling and replay
         run: python -B sample/keys.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll keys-result
+      - name: Check extended bone, camera and VMD draft channels
+        run: python -B sample/channels.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll channels-result
+      - name: Verify --pmx-map and full external PMX workflow coverage
+        run: python -B sample/external_workflow.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll external-workflow-result
+      - name: Verify dependency-scoped FK, multi-axis co-solving, sparse baking and external PMX parity
+        run: python -B sample/solve_multiaxis.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-multiaxis-result
+      - name: Verify extended --report-v1 commands, UTF-8 JSON errors and privacy bounds
+        run: python -B sample/cli_report_extended.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll cli-report-extended-result
+      - name: Verify Director MCP host tiers, domain-separated approvals, external PMX and leak guards
+        run: python -B sample/mcp_director.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll mcp-director-result
+      - name: Verify PMA 4-signal classifier, raw PMM and edited YDLP export, negative gates and PowerShell wrapper
+        run: python -B sample/pma_export.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll pma-export-result
+      - name: Check Yukiori engine integration (init-pmm, BepuMmd verify, render-frames, render-video)
+        run: python -B sample/yukiori_render.py yukiori-render-result
+      - name: Verify M7 authoring, multi-actor scope, camera cuts, state tracks, VMD CP936, solve tolerance and indoor lights
+        run: python -B sample/m7_authoring_e2e.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m7-authoring-result
+      - name: Verify M8 trial polish (MMD 9.32 OP slots, LocalAxis FK, auto-synced cuts, camera self-occlusion/subsampling, blend budget, animated-prop classifier, modelSha256ByActor)
+        run: python -B sample/m8_trial_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m8-trial-polish-result
+      - name: Verify M9 pure-geometry morph safety clustering, eye risks, blend safety, and paginated render-morph-sheet
+        run: python -B sample/m9_morph_safety_sheet.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m9-morph-safety-result
+      - name: Verify M10 trial v2 polish (FK passive helper skipping, allowAppendFollowers, EYE_WIDEN_RISK/mixed-pupil/crossfades, allowed-property JSON diagnostics)
+        run: python -B sample/m10_trial_v2_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m10-trial-v2-polish-result
+      - name: Verify M11 cross-ecosystem compat (unused duplicate morph tolerance, self-referential append bones, extensionless missing textures, auto safe VMD headers, MorphSafety calibration)
+        run: python -B sample/m11_cross_ecosystem_compat.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m11-cross-ecosystem-compat-result
+      - name: Verify M12 solver, skybox-safe indoor lighting, prop classifier, morph envelope and atomic pipeline
+        run: python -B sample/m12_solver_indoor_workflow.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m12-solver-indoor-workflow-result
+      - name: Verify M12.1 polish (zero-leak allowed JSON, pipeline Pass 0 & solve summaries, splice-to-solve boundary projection & asymmetric ramps)
+        run: python -B sample/m12_1_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m12-1-polish-result
+      - name: Verify M13A director audits (anatomy, floor, self-collision, CPU BepuMmd physics, fluidity, camera craft)
+        run: python -B sample/m13a_director_audits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m13a-director-audits-result
+      - name: Verify M13A.1 video quality presets, interactive ask/promptOnly handshake and videoExportPrompt hooks
+        run: python -B sample/m13a1_video_presets_prompt.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m13a1-video-presets-result

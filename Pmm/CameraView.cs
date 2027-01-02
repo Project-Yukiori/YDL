@@ -13,14 +13,17 @@ sealed class CameraView
 {
     readonly StageFrame stage;
     readonly SceneCamera camera;
+    readonly IReadOnlySet<string>? ignoreIds;
     readonly Matrix4x4 projection;
     readonly ContactPoint eye, forward, right, up;
     readonly double halfWidth, halfHeight;
 
-    public CameraView(StageFrame stage, SceneCamera camera, int width, int height)
+    public CameraView(StageFrame stage, SceneCamera camera, int width, int height,
+        IReadOnlySet<string>? ignoreIds = null)
     {
         this.stage = stage;
         this.camera = camera;
+        this.ignoreIds = ignoreIds;
         projection = camera.ViewProjection(width,height);
         Require(camera.LeftHanded && camera.ProjectionJitterPixels == Vector2.Zero,"unsupported projection");
         eye = ContactPoint.From(camera.Eye);
@@ -98,7 +101,10 @@ sealed class CameraView
         var start = world-ray*length;
         var hits = new List<SightHit>();
         foreach (var face in stage.Faces)
+        {
+            if (ignoreIds != null && ignoreIds.Contains(face.Material.Id)) continue;
             if (Intersect(face,start,world) is { } hit) hits.Add(hit);
+        }
         string visibility = hits.Any(h=>h.State=="opaque") ? "blocked" :
             hits.Any(h=>h.State=="unknown") || stage.Missing.Count>0 ? "unknown" : "clear";
         return projected with { Visibility = visibility, Hits = hits.OrderBy(h=>h.Distance).ToArray() };

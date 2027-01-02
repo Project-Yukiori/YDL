@@ -27,31 +27,70 @@ static class Exchange
         WriteIndented = true
     };
 
-    public static void ImportFile(string source, string target, string? policy)
+    internal static byte[] ReadSource(string source)
     {
         using var input = Package.Input(source);
         Require(input.Length <= Package.MetadataLimit, "exchange input exceeds 4 MiB");
         var original = new byte[input.Length];
         input.ReadExactly(original);
+        return original;
+    }
+
+    public static void ImportFile(string source, string target, string? policy, CliReport? cli = null)
+    {
+        cli?.At("open", 1);
+        var original = ReadSource(source);
+        if (policy != null) cli?.At("locks", 3, jsonInput: true);
         JsonElement locks = policy == null ? NoLocks
             : Workspace.Load<JsonElement>(policy);
+        cli?.At("decode");
         var data = Import(original, locks);
         var package = new Package(data, new Header(1, "embedded", Package.Hash(data), []), new());
+        cli?.At("save", 2);
         package.Save(target);
-        Report(data, original, "import-vmd");
+        Report(data, original, "import-vmd", cli);
     }
 
-    public static void ExportFile(string source, string target, bool motionOnly)
+    public static void ExportFile(string source, string target, bool motionOnly, CliReport? cli = null)
     {
+        cli?.At("open", 1);
         var package = Package.Open(source);
+        cli?.At("encode", 1);
         var bytes = ExportMotion(package.Source, motionOnly);
         // Re-read before publication so every output meets the same byte contract as import.
-        Import(bytes, NoLocks);
+        VerifyCopy(bytes);
+        cli?.At("save", 2);
         Workspace.Publish(target, bytes);
-        Report(package.Source, bytes, "export-vmd");
+        Report(package.Source, bytes, "export-vmd", cli);
     }
 
-    static void Report(byte[] data, byte[] bytes, string command)
+    internal static void CheckRecordCount(long count) =>
+        Require(count <= Package.MetadataLimit / 100, "too many records for the YDL size budget");
+
+    internal static void VerifyCopy(byte[] bytes) => VerifyCopy(bytes, 932);
+
+    internal static void VerifyCopy(byte[] bytes, int codePage)
+    {
+        Require(codePage is 932 or 936, "expected codePage 932 or 936");
+        Require(bytes.Length <= Package.MetadataLimit, "exchange input exceeds 4 MiB");
+        if (codePage == 932)
+        {
+            Import(bytes, NoLocks);
+            return;
+        }
+        Require(bytes.AsSpan().StartsWith("Vocaloid Motion Data 0002"u8), "only VMD 0002 is supported");
+        using var stream = new MemoryStream(bytes, writable: false);
+        var parsed = VmdReader.Read(stream, new VmdReadOptions { AnsiCodePage = codePage });
+        long recordCount = (long)parsed.BoneKeyframes.Count + parsed.MorphKeyframes.Count + parsed.CameraKeyframes.Count;
+        CheckRecordCount(recordCount);
+        Require(parsed.LightKeyframes.Count + parsed.SelfShadowKeyframes.Count + parsed.IkKeyframes.Count == 0,
+            $"unsupported light={parsed.LightKeyframes.Count} shadow={parsed.SelfShadowKeyframes.Count} IK/visibility={parsed.IkKeyframes.Count}");
+        Require(recordCount > 0, "empty motion");
+        var roundtripped = VmdWriter.ToBytes(parsed, new VmdWriteOptions { AnsiCodePage = codePage, PreserveOriginalNames = false });
+        Require(roundtripped.AsSpan().SequenceEqual(bytes), $"noncanonical CP{codePage} spelling, padding or unrepresented VMD bytes");
+    }
+
+    static void Report(byte[] data, byte[] bytes, string command, CliReport? cli)
     {
         using var scene = JsonDocument.Parse(data.AsMemory(data.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0));
         var root = scene.RootElement;
@@ -63,6 +102,13 @@ static class Exchange
         }).ToArray();
         bool camera = tracks.Any(t => t.kind == "camera");
         bool actor = tracks.Any(t => t.kind != "camera");
+        if (cli != null)
+        {
+            cli.Success(new { version = "0002", codePage = 932, fps = 30, sha256 = Package.Hash(bytes),
+                trackCount = tracks.Length, projectLocks = root.GetProperty("locks").GetArrayLength(),
+                projectResources = root.GetProperty("resources").GetArrayLength() });
+            return;
+        }
         Workspace.Print(new
         {
             command,
@@ -79,12 +125,19 @@ static class Exchange
         });
     }
 
-    static byte[] Import(byte[] bytes, JsonElement locks)
+    internal static VmdMotion CheckedMotion(byte[] bytes)
+    {
+        Import(bytes, NoLocks, out var motion);
+        return motion;
+    }
+
+    static byte[] Import(byte[] bytes, JsonElement locks) => Import(bytes, locks, out _);
+
+    static byte[] Import(byte[] bytes, JsonElement locks, out VmdMotion motion)
     {
         Require(bytes.AsSpan().StartsWith("Vocaloid Motion Data 0002"u8), "only VMD 0002 is supported");
-        var motion = VmdReader.Read(new MemoryStream(bytes));
-        Require(motion.BoneKeyframes.Count + motion.MorphKeyframes.Count + motion.CameraKeyframes.Count
-            <= Package.MetadataLimit / 100, "too many records for the YDL size budget");
+        motion = VmdReader.Read(new MemoryStream(bytes));
+        CheckRecordCount((long)motion.BoneKeyframes.Count + motion.MorphKeyframes.Count + motion.CameraKeyframes.Count);
         Require(motion.LightKeyframes.Count + motion.SelfShadowKeyframes.Count + motion.IkKeyframes.Count == 0,
             $"unsupported light={motion.LightKeyframes.Count} shadow={motion.SelfShadowKeyframes.Count} IK/visibility={motion.IkKeyframes.Count}");
         var tracks = new List<object>();

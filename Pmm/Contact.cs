@@ -1,10 +1,15 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
 
-record ContactRequest(string Source, float[] Point, float[] Axis, float[] TargetPoint, double Tolerance,
-    string? TargetBone = null, int? Accessory = null, int? Vertex = null);
+record ContactRequest(string Source, float[] Point, float[] Axis,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float[]? TargetPoint = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Tolerance = null,
+    string? TargetBone = null, int? Accessory = null, int? Vertex = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double[]? TargetWorld = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SnapToSurface = null);
 
 record ContactFrame(int Frame, ContactPoint Anchor, ContactPoint Target, ContactPoint Axis,
     ContactPoint Offset, ContactPoint LocalOffset, double Range, double? GazeDegrees,
@@ -17,29 +22,49 @@ sealed class Contact
     readonly Func<PmmProjectPlayback, Pose> source;
     readonly ContactGeometry geometry;
     readonly Vector3 point, axis, targetPoint;
+    readonly double tolerance;
     readonly List<ContactFrame> frames = new(), selected = new();
 
-    public Contact(Template scene, ObservationRequest window, ContactRequest request)
+    public Contact(Template scene, ObservationRequest window, ContactRequest request, bool gazeOnly = false,
+        IReadOnlySet<int>? selfExcludedBones = null)
     {
         this.window = window;
         this.request = request;
-        Require(window.Tracks.Contains(request.Source) && scene.Tracks[request.Source][0] is PmmBoneKeyframe,
-            "select contact source bone");
+        Require(request.SnapToSurface != true, "snapToSurface requires a contact mesh target");
+        if (string.IsNullOrEmpty(request.Source) || !window.Tracks.Contains(request.Source) ||
+            !scene.Tracks.TryGetValue(request.Source, out var sourceTrack) ||
+            sourceTrack.Length == 0 || sourceTrack[0] is not PmmBoneKeyframe)
+            throw new InvalidDataException("select contact source bone");
         source = Observation.Bone(scene, request.Source);
-        Vector3 Vector(float[] values)
+        Vector3 Vector(float[]? values)
         {
-            Require(values.Length == 3 && values.All(float.IsFinite), "invalid contact vector");
+            if (values == null || values.Length != 3 || !values.All(float.IsFinite))
+                throw new InvalidDataException("invalid contact vector");
             return new(values);
         }
         point = Vector(request.Point);
         axis = Vector(request.Axis);
-        targetPoint = Vector(request.TargetPoint);
+        targetPoint = request.TargetWorld != null && request.TargetPoint == null
+            ? Vector3.Zero
+            : Vector(request.TargetPoint);
         Require(axis != Vector3.Zero && float.IsFinite(axis.LengthSquared()) && axis.LengthSquared() > 0,
             "invalid gaze axis");
-        Require(request.Tolerance >= 0 && double.IsFinite(request.Tolerance), "invalid contact tolerance");
+        if (request.Tolerance is double tol)
+        {
+            Require(tol >= 0 && double.IsFinite(tol), "invalid contact tolerance");
+            tolerance = tol;
+        }
+        else if (gazeOnly || request.TargetWorld != null)
+        {
+            tolerance = 0.0;
+        }
+        else
+        {
+            throw new InvalidDataException("missing contact tolerance");
+        }
         if (request.Vertex is int index)
             Require((uint)index < scene.Models[window.Actor].Model.Vertices.Count, "invalid source vertex");
-        geometry = new(scene, window, request);
+        geometry = new(scene, window, request, gazeOnly, selfExcludedBones);
     }
 
     public ContactFrame Sample(PmmProjectPlayback playback)
@@ -48,7 +73,7 @@ sealed class Contact
         Require(Matrix4x4.Invert(world, out var inverse), "singular contact source");
         var (targetWorld, mesh) = geometry.Target(playback);
         var from = Vector3.Transform(point, world);
-        var to = Vector3.Transform(targetPoint, targetWorld);
+        var to = request.TargetWorld != null ? targetWorld.Translation : Vector3.Transform(targetPoint, targetWorld);
         var anchor = ContactPoint.From(from);
         var target = ContactPoint.From(to);
         var direction = ContactPoint.From(Vector3.TransformNormal(axis, world));
@@ -61,7 +86,7 @@ sealed class Contact
         var vertex = request.Vertex is int index ? ContactGeometry.Vertex(playback, window.Actor, index) : null;
         return new((int)playback.CurrentFrame, anchor, target, forward, offset, local, range, angle,
             mesh?.Evidence ?? "not published", mesh?.ValidFaces ?? 0, mesh?.Degenerate ?? 0,
-            mesh?.Probe(anchor, request.Tolerance), vertex, vertex == null ? null : mesh?.Probe(vertex.Value, request.Tolerance));
+            mesh?.Probe(anchor, tolerance), vertex, vertex == null ? null : mesh?.Probe(vertex.Value, tolerance));
     }
 
     public void Add(ContactFrame frame, bool verify)

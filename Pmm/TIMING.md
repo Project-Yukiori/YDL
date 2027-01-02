@@ -1,5 +1,7 @@
 # 调整 PMM 镜头节奏
 
+[核对表情过渡](EXPRESSION.md) 可逐整数帧检查指定权重区间、保持和重叠，含未变轨与插入帧。
+
 按 [构建说明](README.md#从公开源码构建) 生成 Ydl.Pmm。在仓库根目录执行以下命令，使用空闲的 timing-result 目录。[自制双人样例](../sample/timing.py) 还会生成一份逐帧烘焙的相机轨、一段固定同步脉冲、缩放前后工程和逐项预览。
 
 ```powershell
@@ -90,7 +92,56 @@ dotnet $dll @bind info $next
 
 morphSamples 通过 Yukiori 的表情权重求值器，按同一条键比较前一帧、键值、后一帧及至下一个键的中点。样例笑容在第 421 帧首次出现正权重，保持段权重为 0.8。眨眼的首次正权重从 439 到 493，按新起点后的第一帧开始，不能把旧的首次正采样机械地乘四当成新的首次正采样。标量权重不能证明最终画面中的可见时刻。
 
-音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有轨道键，仅有时间标志的位置不能用作音频动作锚点。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何，前后滑步、接触、穿插和实际成片均未知。未知尾部、未启用的播放端点和非时间内容按原字节保留。
+音频始终保留原文件。audioAnchors 指定与动作原本同帧的固定音频锚点，必须对应已有轨道键，仅有时间标志的位置不能用作音频动作锚点。driftFrames 是新动作帧减去固定音频帧。样例用独立 WAV 脉冲核对，五点依次为 0、36、90、180、180 帧。工具不分析真实音轨或重采样。重算物理建议从静止状态覆盖 [0,新末帧+1)。未重演物理、未验证完整几何。未声明下方保护时，前后滑步、接触与选面穿插均未知。实际成片仍需另验。未知尾部、未启用的播放端点和非时间内容按原字节保留。
+
+## 放慢后，脚还站稳吗？两只手还碰得到吗？
+
+运行[公开自制样例](../sample/timing_contact.py)后，在同一个目录里比较 global-review.json 和 loss-review.json。前者保留了两人碰手和共同握住道具的动作。后者仅更改第二人根骨的插值，原整数帧仍对上，放慢后新增的帧却错开。预览会列出发生脱离的位置。
+
+~~~powershell
+python -B sample/timing_contact.py $dll timing-contact-result
+$d = 'timing-contact-result'
+$r = dotnet $dll retime-preview "$d/curved.ydlp" "$d/loss.json" | ConvertFrom-Json
+$r.report.protection.windows[0].updated | Format-List firstDetached,firstUnknown,peakRange,peakRangeFrame
+$r.report.protection.windows[0].updated.samples | Where-Object detached
+~~~
+
+在原重定时请求中追加 protection 即可。下面用 natural.ydlp 的右脚举例。支撑和接触可以分段写入 windows，或同时检查同一段。
+
+~~~json
+{"speed":[1,2],"protection":{"maxFrames":100,"windows":[
+  {"actor":7,"foot":"m7/b6","start":12,"end":28,"slideBudget":0.01}
+]}}
+~~~
+
+- 时间均按原工程的半开区间写入。links 列出原帧、目标帧和取整及切镜误差。original 和 updated 分别列出两侧世界读数。候选检查从映射起点至映射终点之前的每个整数帧，原段延至片尾时检查到实际新末帧。起止相撞、倒序或原段采样被挤出时拒绝。两侧各附最多一帧前后邻域，inside 为 false 的行只作上下文。maxFrames 是所有段两侧含邻域的总采样次数上限，重复段分别计费。
+- foot 由创作者指定，按该骨世界原点相对于本段首帧的 XZ 距离检查，单位为模型单位。两侧均至少两帧，任一帧超出 slideBudget 就拒绝，firstSlip 和 peakDriftFrame 定位首次和最坏漂移。骨点不能证明脚底接地。
+- contact 使用[接触测量](CONTACT.md)的同名请求。见 global.json 的两人掌缘和另一人握持 .x 的示例。要求指定的两个骨点或骨点与道具点之间的距离、来源骨点到目标有效三角面的最近距离均不超过 tolerance。指定 vertex 时还要求该蒙皮顶点到目标表面的距离合格。peakRange 是点距，peakSurfaceDistance 优先报告指定顶点，否则报告骨点到面的距离。contact 中保留两类命中、最近面、有效面数和退化面数。coveredFrames 为具有所需证据的段内帧数。隐藏或缺面等缺证据的帧用 firstUnknown 定位，不能当作接触成功。firstDetached 是有证据的首次脱离。开放表面的内外关系仍未知。
+- 原稿和候选都须满足全部标注。失败预览的 token 为空，不能确认。请求、锁、预算或求值错误直接拒绝。成功时沿用上文的确认、另存、导出与撤销流程。重开会按历史重新验证。未请求保护时，报告不输出 protection 字段，旧历史和旧令牌保留原格式。加入保护后的工程需要支持该字段的新版本。
+- 只读 Yukiori 求值的世界位置，包含父骨和 IK 影响。不改写局部通道，不自动补键或消除滑步。未检测连续时间、未指定的接触、物理或动作美感。
+
+## 重定时后检查指定三角面
+
+放慢动作会增加整数采样帧。即使原有关键时刻都没有穿插，新增的中间帧也可能出现交线。用下面的[自制样例](../sample/timing_surface.py)生成工程和请求，输出目录须尚未存在。
+
+~~~powershell
+python -B sample/timing_surface.py $dll timing-surface-result
+$take = 'timing-surface-result/take.ydlp'
+dotnet $dll retime-preview $take timing-surface-result/inserted.json
+dotnet $dll retime-preview $take timing-surface-result/near.json
+~~~
+
+样例将速度减半。原稿第 17、18 帧对应新稿第 34、36 帧。检查 inserted.json 返回的 report.surface.updated.samples，找到新稿第 35 帧及其 pairs。交线两端在 hit.from 和 hit.to，单位为世界坐标。该帧没有原稿整数帧对应，differences 标为 inserted，不能据此断言原稿子帧一定没有穿插。mapping 中原第 19 帧因硬切修正映到第 39 帧。
+
+在已有变速请求中加 surface，省略时沿用原有预览和工程格式。`protection` 和 `surface` 可以同时写入同一请求，任一未通过均不发放确认令牌且拒绝写出，联合复验见 [timing_combined.py](../sample/timing_combined.py)。
+
+- start、end 给出原稿选区内左闭右开的帧窗。检查原稿和映射后窗口的每个整数帧，包括新增的中间帧。
+- left 为所选角色，right 可选同角色、其他角色或附件。各组用 actor 或 accessory 指定一个存储编号，sha256 绑定对应 PMX 或 X 文件的 SHA-256 大写十六进制摘要，faces 列出从零开始的三角面编号，不可重复。附件编号与角色编号分开。
+- maxPairs 限制两窗总帧数乘左右面数的积。maxVertices 限制两窗总帧数乘工程全部模型的顶点总数。超预算、摘要错误或无法绑定时终止。
+- original 和 updated 分别记录两侧逐帧几何与面对应的判定。apart 为分离，cross 为内部相交。共用顶点、退化、边界接触、共面疑义或对象隐藏均不能证明分离。
+- 只有一对一对应的帧才区分 existing、appeared、cleared。many-to-one 代表多个原帧压到同一帧，无法单独归因。只要发生这种合并，或任一侧任一面对应的判定并非分离，就不给确认令牌。near.json 演示近距离分离的可确认请求。应用和历史重放会重新检查。
+
+这里只检查选定表面的整数帧几何，不推断实体内部、其他面、连续运动或物理重演结果。
 
 ## 重定时前后按动作事件审片
 
@@ -133,3 +184,5 @@ python -B sample/retime_backend.py $dll retime-compare-result --hardware
 - compare.json 记录原帧 f、新帧 target、两张图、RGB 变化像素数、相机和表情权重。world.json 按帧对和角色骨号列出两侧世界位置与四元数。相同时间映射不保证画面一致，关键点之间的曲线取值可能因取整而改变。
 - 样例把 [96,144) 拉到 72 帧。第 47、48 帧不动，119、120 映到 131、132，144 后移至 168。另一个 fast 样例将全局播放速度加倍，原 45、46、47 都映到 23，硬切右侧 48 映到 24。
 - 支持项目内资源或逐次显式选择的本地 PMX，限 4:3 离屏审片。未模拟物理、连续播放或音频。不支持可见附件、背景媒体、需替代启动光照的工程或越过深度裁剪面的几何。审片失败不发布部分结果。
+
+使用上述 `protection` 和/或 `surface` 保护时，`retime-compare` 与确认一样重新核验全部已声明保护。只有全部保护均通过的原请求及对应令牌才能审片。任一保护冲突时不发布目录，不能借用无保护或单保护预览的令牌。外部角色仍须逐次选择。

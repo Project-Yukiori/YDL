@@ -1,6 +1,36 @@
 using System.Numerics;
 using Yukiori.Core;
 
+if (args is ["--fk-pose"])
+{
+    FkPoseChecks.Run();
+    return;
+}
+
+if (args is ["--vmd-curves", var motionPath])
+{
+    using var input = File.OpenRead(motionPath);
+    var motion = Yukiori.Formats.VmdReader.Read(input);
+    var clip = Yukiori.Application.MmdBoneMotionAdapter.Convert(motion);
+    var curves = clip.Tracks.Single(t => t.BoneName == "Arm").Keys.Single(k => k.Frame == 20).Curves;
+    var camera = new Yukiori.Application.RuntimeSceneTrackSampler(motion).CameraAt(10)
+        ?? throw new InvalidDataException("missing camera");
+    // The authored controls have x1+x2=127, so t=1/2 gives exactly half progress.
+    // y1+y2=169-3i. Normalize the camera channels back to progress.
+    double[] samples = [curves.X.Evaluate(.5),curves.Y.Evaluate(.5),curves.Z.Evaluate(.5),curves.Rotation.Evaluate(.5),
+        camera.LookAt.X,camera.LookAt.Y/2,camera.LookAt.Z/3,camera.Angle.X,
+        (-20-camera.Distance)/10,(camera.Fov-30)/20];
+    for (int i=0; i<samples.Length; i++)
+    {
+        int channel = i<4 ? i : i-4;
+        double expected = .125 + 3.0*(169-3*channel)/(8*127);
+        if (!double.IsFinite(samples[i]) || Math.Abs(samples[i]-expected)>1e-6)
+            throw new InvalidDataException($"sample {i}: {samples[i]} vs {expected}");
+    }
+    Console.WriteLine("PASS effective bone slices and camera playback at frame 10");
+    return;
+}
+
 if (args is ["--groups", var portraits])
 {
     PortraitChecks.Run(portraits);
@@ -45,6 +75,13 @@ foreach (bool left in new[] { true, false })
         var frame = new OriginalFrameScene(new(mesh,styles), materials: flags);
         var camera = new SceneCamera(new(0,0,rear ? 4 : -4),Vector3.Zero,Vector3.UnitY,8,.1f,100,90,left);
         var name = (left ? "lh-" : "rh-") + label;
+        if (label is "near-first" or "far-first")
+        {
+            var rgba = Raster.DrawRgba(frame, camera with { VerticalFovDegrees = null }, 64, 64);
+            int center = 4 * (32 * 64 + 32);
+            if (rgba[center] != 255 || rgba[center+1] != 0 || rgba[center+2] != 0)
+                throw new Exception(name + " orthographic occlusion");
+        }
         var output = Raster.Draw(frame,camera,Path.Combine(args[0],name+".png"),1);
         void Pixel(int x,int y,(int,int,int) expected)
         {
@@ -76,6 +113,14 @@ foreach (bool left in new[] { true, false })
     Check("translucent-back",[green,blue with { Alpha=.25f }],g,g);
     Check("transparent-flag",[green,blue with { Alpha=.25f,TransparentBoth=true }],(0,191,64),(0,191,64));
 }
+
+var tiles = Enumerable.Range(0, 33)
+    .Select(i => new MorphSheetTileInput(i, i, $"f{i}", "test", [], 1, 1, [0, 0, 0, 255])).ToArray();
+var pages = MorphSheetLabels.ComposePages(tiles, 512, 1, 64);
+if (pages.Length != 2 || pages[0].TileCount != 32 || pages[1].TileCount != 1 ||
+    pages.Any(page => page.Height > Raster.MaxPngDimension))
+    throw new Exception("one-column morph sheet exceeded PNG dimensions");
+Console.WriteLine("PASS tall morph sheet pagination");
 
 record Panel(Vector3 Color, bool Reverse = false, float Depth = 0, bool Both = false, bool Mask = false,
     bool Flat = false, bool Enabled = true, float Alpha = 1, bool TransparentBoth = false);

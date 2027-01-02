@@ -2,9 +2,10 @@ using System.Text.Json;
 
 static partial class Scene
 {
-    static byte[] Audit(View before, View after)
+    static byte[] Audit(View before, View after, CurvePlan curves)
     {
         var edits = new List<object>();
+        var segments = new List<object>();
         var shifts = new List<object>();
         var guards = before.Protected.Concat(after.Protected).ToLookup(x => x.Track);
         foreach (var (id,b) in before.Beats)
@@ -35,6 +36,27 @@ static partial class Scene
                 // there is no evaluator here to disprove an effect, so protect the hold.
                 int start = i == 0 ? 0 : Math.Min(old[i-1].AbsoluteFrame,next[i-1].AbsoluteFrame)+1;
                 int end = i+1 == old.Length ? int.MaxValue : Math.Max(old[i+1].AbsoluteFrame,next[i+1].AbsoluteFrame);
+                var changes = curves.Changes(a.Id);
+                if (changes != null)
+                {
+                    Require(i > 0 && old[i-1].Beat == a.Beat && a.AbsoluteFrame-old[i-1].AbsoluteFrame > 1,
+                        $"{a.Id}: curve needs an incoming segment within one beat with an interior frame");
+                    var left = old[i-1];
+                    var movedLeft = next[i-1];
+                    segments.Add(new
+                    {
+                        id=a.Id, track=a.Track, beat=a.Beat, order=a.Key.N("order"),
+                        left=left.Id, from=left.AbsoluteFrame, to=a.AbsoluteFrame,
+                        newFrom=movedLeft.AbsoluteFrame, newTo=b.AbsoluteFrame,
+                        incoming=new[] { movedLeft.AbsoluteFrame+1,b.AbsoluteFrame }, changes
+                    });
+                    // Pure control changes affect the open segment. Protect the
+                    // stored destination key as well. A move or pose edit keeps
+                    // the original, wider protection on both sides.
+                    if (a.AbsoluteFrame == b.AbsoluteFrame &&
+                        a.Key.GetProperty("value").GetRawText() == b.Key.GetProperty("value").GetRawText())
+                        end = checked(b.AbsoluteFrame+1);
+                }
                 var hits = guards[track.Key].Where(g => g.Start < end && g.End > start)
                     .Distinct().OrderByDescending(g => g.Pin is "timeline" or "beat")
                     .Select(g => $"{g.Pin}/{g.Id} [{g.Start},{g.End})").ToArray();
@@ -46,6 +68,10 @@ static partial class Scene
             }
         }
         Require(edits.Count + shifts.Count > 0, "no changes");
+        if (segments.Count > 0)
+            return JsonSerializer.SerializeToUtf8Bytes(new {
+                sourceSha256=before.SourceSha256, resultSha256=after.SourceSha256, shifts, edits, segments
+            },ViewJson);
         return JsonSerializer.SerializeToUtf8Bytes(new {
             sourceSha256=before.SourceSha256, resultSha256=after.SourceSha256, shifts, edits
         },ViewJson);

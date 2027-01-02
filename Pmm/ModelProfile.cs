@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Formats;
 using static Template;
@@ -17,6 +18,14 @@ record Correction(string Track, string ModelSha256, string Label);
 
 static class ModelProfile
 {
+    sealed record BoneProfile(
+        Binding Binding,
+        float[] RestPosition,
+        int ParentIndex,
+        float? RestLength,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        LocalAxisBasis? LocalAxis = null);
+
     public static float[] V(Vector3 value) => [value.X, value.Y, value.Z];
 
     public static string ModelHash(Template t,int actor) =>
@@ -87,22 +96,20 @@ static class ModelProfile
                 vertices = request.Detail ? moved : null, hits, inferred, manual, label = manual ?? inferred
             };
         }
-        object Bone(Binding binding)
+        BoneProfile Bone(Binding binding)
         {
             var bone = model.Bones[binding.PmxIndex];
-            return new
-            {
-                binding, restPosition = V(bone.Position), parentIndex = bone.ParentIndex,
-                restLength = bone.ParentIndex < 0 ? (float?)null :
-                    Vector3.Distance(model.Bones[bone.ParentIndex].Position, bone.Position)
-            };
+            return new(
+                binding, V(bone.Position), bone.ParentIndex,
+                bone.ParentIndex < 0 ? (float?)null : Vector3.Distance(model.Bones[bone.ParentIndex].Position, bone.Position),
+                binding.LocalAxis);
         }
         return new
         {
             actor.Index, originalName = actor.Name.Value, pmxName = model.Name, modelSha256 = digest,
             geometry = Bounds(model.Vertices.Select(v => v.Position)), triangles = model.Faces.Count,
-            bones = request.Tracks.Where(id => scene.Tracks[id][0] is PmmBoneKeyframe).Select(id => Bone(scene.Bound(id))),
-            morphs = request.Tracks.Where(id => scene.Tracks[id][0] is PmmMorphKeyframe).Select(id => Morph(scene.Bound(id))),
+            bones = request.Tracks.Where(id => scene.Tracks[id][0] is PmmBoneKeyframe).Select(id => Bone(scene.Bound(id))).ToArray(),
+            morphs = request.Tracks.Where(id => scene.Tracks[id][0] is PmmMorphKeyframe).Select(id => Morph(scene.Bound(id))).ToArray(),
             regions, stage = "PMX rest mesh, unit-weight position morph before skinning, IK and physics"
         };
     }
