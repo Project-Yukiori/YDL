@@ -10,7 +10,7 @@
   - 当目标物理后端为 `Bullet` 时，使用 `PmaNoOpPhysicsProvider` 校验工程元数据（无需安装原生 Bullet 动态库），输出 `"physicsVerified": "metadata-only"`；
   - 未启用 `--verify` 时，`"physicsVerified"` 为 `null`。
   用户通过 `--physics` 指定的目标后端以及从 PMM 解析的重力向量与地面碰撞开关均按 `ProjectPhysicsSettings`（`DefaultRigidBackend = null`）如实校验并写入 `.pma`。
-- **可选室内天棚面光源自动合成（`--indoor-lights`）**：当场景中包含被分类（或经 `--role` 指定）为室内环境（`Role = Environment` 且 `EnvironmentIndoor = true`）的模型且当前场景尚未配置原生灯光时，传入 `--indoor-lights` 会先围绕角色焦点（无角色时取局部室内中心区域，兼容外层包裹巨型星空/天空球壳的室内场景）执行 `7×7` 垂直射线投射，求得局部真实地坪与**最低内天花板高度**（越过角色头顶并忽略上方外屋顶/尖顶/巨型外天空球壳），随后在真实内天花板严格下方按局部房间尺寸与长宽比自动合成 `1..4` 盏暖色 `SceneLightKind.Area` 区域光（垂直照向地面，仅将离角色焦点最近的 1 盏主光源开启阴影投射；无焦点时取中间灯），并在 `EnvironmentStrength < 0.20` 时保守抬升至 `0.22`，在 D3D12 Modern V2 渲染中产生可测量的有效室内提亮（避免封闭室内全黑或被巨型外天空球误定位至高空）。若场景中无室内环境或已存在原生灯光，则不追加灯光（`indoorLightsAdded = 0`）。
+- **可选室内自动布光（`--indoor-lights`）**。分类或 `--role` 指定为室内环境的舞台可使用 [Yukiori 舞台布光](RENDER.md#3-室内自动布光) 生成可编辑的原生灯。斜向聚光灯投影，面光柔和补亮，空间不足时回退到顶面区域光。已有原生灯（包括关闭的灯）原样保留。
 - **只读源模板与精确元数据保留**：
   - 角色按 PMM 原 `(DrawOrderIndex, Index)` 顺序装配，保留 `ScenePmmControlState`（外部亲、IK 与显隐控制元数据）、全局场景相机/灯光轨（`pmm-scene.vmd`，CP932）以及受支持的音频、视频、背景图媒体轨。
   - 在 `PmmMotionAdapter.Convert` 生成角色动作后，会剥离骨骼与表情关键帧上长度 `> 15` 字节的 `OriginalName`，使 Yukiori 的 UTF-8 `ProjectMotionNames` 尾部能够透明编码 `16..20` 字节及 `>= 21` 字节的骨骼/表情轨道名，避免受旧版 VMD 15 字节槽位截断限制（此处理仅针对轨道名，模型头名仍受 VMD 20 字节上限约束并可通过 `--model-header` 覆盖）。
@@ -197,8 +197,8 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json export-pma scene/take.pmm 9
 | `--role <actor>=<spec>` | 自动分类 | 可重复，人工覆盖该角色的自动分类结果（见下表 7 种规格） |
 | `--model-header <actor>=<shortName>` | 原模型名 | 可重复，仅覆盖该角色写入内置 VMD 动作头部的 20 字节模型名（不改变场景显示名）；值须非空、不含 NUL 且在当前代码页下 `<= 20` 字节 |
 | `--allow-missing-dependencies` | 关闭 | 允许缺失或指向模型目录外的贴图留空打包，并在返回 JSON 中列出全部 `skippedTextures`；未启用时遇到缺失或越界贴图直接拒绝导出 |
-| `--indoor-lights` | 关闭 | 检测到室内环境（`Environment` 且 `environmentIndoor = true`）且场景尚无原生灯光时，通过 `7×7` 垂直射线定位真实内天花板高度（忽略外屋顶壳层），在其严格下方自动合成 `1..4` 盏暖色 `Area` 区域光（仅离角色焦点最近的主光投射阴影），并在 `EnvironmentStrength < 0.20` 时保守抬升至 `0.22` |
-| `--verify` | 关闭 | 原子发布前对同目录暂存 `.pma` 执行完整 `PmaProjectStore.Load` 回读校验：对 `BepuMmd`/`Bepu` 使用真实 `ProjectPhysicsRuntime` 刚体运行时（`physicsVerified: "bepu-runtime"`），对 `Bullet` 执行元数据校验（`physicsVerified: "metadata-only"`）；同时核验音频 PCM WAV、角色数量、`Physics.EffectiveBackend`、`DefaultRigidBackend == null`、默认/逐角色渲染预设、逐角色 `ModelPurpose` 以及已添加的室内灯光数量 |
+| `--indoor-lights` | 关闭 | 仅在有室内舞台且尚无原生灯时按舞台几何自动布光。成功添加后，若 `EnvironmentStrength < 0.20` 则抬升至 `0.22` |
+| `--verify` | 关闭 | 原子发布前对同目录暂存 `.pma` 执行完整 `PmaProjectStore.Load` 回读校验：对 `BepuMmd`/`Bepu` 使用真实 `ProjectPhysicsRuntime` 刚体运行时（`physicsVerified: "bepu-runtime"`），对 `Bullet` 执行元数据校验（`physicsVerified: "metadata-only"`）；同时核验音频 PCM WAV、角色数量、`Physics.EffectiveBackend`、`DefaultRigidBackend == null`、默认/逐角色渲染预设、逐角色 `ModelPurpose` 以及原生灯列表及其参数 |
 
 `--role` 支持全部 **7 种规格**（`<spec>` 不区分大小写）：
 
@@ -228,7 +228,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json export-pma scene/take.pmm 9
 - `modelStyles`：按角色号升序排列的单模型样式映射对象（如 `{"0": "mmd"}`）；
 - `verified`：是否执行并通过了 `--verify` 回读验证；
 - `physicsVerified`：物理校验级别——启用 `--verify` 且物理后端为 `BepuMmd`/`Bepu` 时为 `"bepu-runtime"`，为 `Bullet` 时为 `"metadata-only"`，未启用 `--verify` 时为 `null`；
-- `indoorLightsAdded`：通过 `--indoor-lights` 合成并写入场景的室内天花板 `Area` 区域光数量（整数，未启用或无室内环境或已有原生灯光时为 `0`）；
+- `indoorLightsAdded` 为实际写入的室内原生灯总数，含聚光灯与区域光。未启用、无合适舞台或已有原生灯时为 `0`。
 - `allowMissingDependencies`：是否开启了缺失贴图留空；
 - `skippedTextureCount` 与 `skippedTextures`：跳过贴图计数及明细数组，每项仅含 `{ "model", "slot", "reason" }`（`reason` 仅为固定枚举 `"missing"`、`"outside-model"` 或 `"skipped"`，不输出贴图文件名）；其中 `model` 已从 Yukiori 内部按绘制顺序排列的零基布局下标映射回 **PMM 角色编号（`PmmModel.Index`）**，与 `roles[].index`、`--role`、`--model-style` 及 `--model-header` 保持完全一致；
 - `mediaCount`：打包进入 `.pma` 的媒体轨数量；
