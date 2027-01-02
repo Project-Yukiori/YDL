@@ -9,21 +9,21 @@ record ShotPatch(string Snapshot, Edit[] Edits, Blink[] Blinks)
     {
         if (Edits is null || Edits.Any(e => e is null)) throw new InvalidDataException("invalid edit");
         if (Blinks is null || Blinks.Any(b => b is null)) throw new InvalidDataException("invalid blink");
-        var role = shot.Cast.Single(c=>c.Actor==scope.Actor);
-        var eyes = role.EyeTracks ?? [];
+        var eyes = shot.Cast.SelectMany(c => c.EyeTracks ?? []).ToHashSet();
         Require(!Edits.Any(e=>eyes.Contains(e.Track)),"use blink for declared eye tracks");
         var changes = Edits.ToList();
-        var ranges = new List<(int Start,int End)>();
+        var ranges = new List<(string Track,int Start,int End)>();
         foreach (var blink in Blinks)
         {
-            Require(role.BlinkTrack!=null && role.BlinkTrack==blink.Track,"undeclared blink");
+            var role = shot.Cast.SingleOrDefault(c => c.BlinkTrack != null && c.BlinkTrack == blink.Track)
+                ?? throw new InvalidDataException("undeclared blink");
             var keys = scene.Tracks[blink.Track];
             int i = Array.FindIndex(keys,k=>k.Frame==blink.Frame);
             Require(i>0 && i+1<keys.Length,"blink requires interior peak");
             int start = keys[i-1].Frame, end = keys[i+1].Frame;
-            Require(!ranges.Any(r=>r.Start<end && r.End>start),"overlapping blinks");
-            ranges.Add((start,end));
-            foreach (var id in eyes)
+            Require(!ranges.Any(r=>r.Track==blink.Track && r.Start<end && r.End>start),"overlapping blinks");
+            ranges.Add((blink.Track,start,end));
+            foreach (var id in role.EyeTracks ?? [])
             {
                 var existing = scene.Tracks[id];
                 var reader = MorphTiming.Evaluator(id,existing);

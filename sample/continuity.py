@@ -51,7 +51,7 @@ cli("continuity-sample",source)
 raw = source.read_bytes()
 tracks = cli("inspect",source,932)["timing"]["tracks"]
 offsets = {(t["track"],k["frame"]):k["offset"] for t in tracks for k in t["keys"]}
-scope = save("scope",dict(actor=7,start=0,end=261,tracks=["camera","m7/b1","m7/b4","m7/b6","m7/f0","m7/f1"],
+scope = save("scope",dict(actor=7,actors=[7,19],start=0,end=261,tracks=["camera","m19/f1","m7/b1","m7/b4","m7/b6","m7/f0","m7/f1"],
     locks=[dict(track="m7/b4",start=0,end=261),dict(track="m7/f1",start=52,end=53)],cuts=[19]))
 
 
@@ -209,6 +209,7 @@ refuse("foot","plant regression",dict(patch,snapshot=whole["digest"],edits=[
 refuse("speed","shot boundary velocity changed",dict(patch,edits=[
     dict(track="m7/b1",frame=20,action="turnZ",values=[10])]))
 refuse("other-eye","undeclared blink",dict(patch,blinks=[dict(track="m7/f2",frame=28)]))
+refuse("second-eye","use blink",dict(patch,edits=[dict(track="m19/f1",frame=12,action="weight",values=[1])]))
 refuse("manual-eye","use blink",dict(patch,edits=[dict(track="m7/f1",frame=12,action="weight",values=[1])]))
 refuse("transition","eye conflict m7/f1",dict(patch,blinks=[dict(track="m7/f1",frame=20)]))
 

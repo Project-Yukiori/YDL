@@ -1162,6 +1162,17 @@ def suite_3_extensionless_missing_textures_and_allow_missing_deps():
     d = out / "s3_missing_tex"
     d.mkdir()
 
+    local = d / "relative"
+    local.mkdir()
+    (local / "white.bmp").write_bytes(WHITE_BMP)
+    (local / "relative.pmx").write_bytes(build_multi_tex_pmx("Relative", (r".\white.bmp",)))
+    relative = local / "relative.pmm"
+    relative.write_bytes(build_pmm_v2(
+        [dict(index=0, name="Relative", pmx_path="relative.pmx", bone_names=["root"], morph_names=["smile"])],
+        last_frame=10))
+    cli("inspect", relative, 932)
+    passed("current-directory texture reference")
+
     # 3a. Positive workflow: white.bmp (present) + "lambert2" (missing extensionless) + "absent.png" (missing)
     vault = d / "SecretVaultM11Tex"
     vault.mkdir()

@@ -503,7 +503,7 @@ sealed record SpliceChange(
         return new PmmOutsideParent(0, target.Model, target.Bone);
     }
 
-    public static SpliceChange PlanChange(Template t, Scope scope, SpliceOp op, int last, ref long budget)
+    public static SpliceChange PlanChange(Template t, Scope scope, SpliceOp op, int last, ref long budget, bool replayStandalone)
     {
         string track = op.Track;
         Require(scope.Tracks.Contains(track), "outside splice selection");
@@ -559,7 +559,10 @@ sealed record SpliceChange(
         if (kind == SplicePartitionKind.Bone && action is "insert" or "delete" or "resample")
         {
             int slot = keys[0].ObjectIndex;
-            Require(!model!.ConstraintBoneIndices.Contains(slot) && !HasActiveOutsideParent(model, slot),
+            // Older standalone histories only guarded explicit subjects. Replay
+            // still verifies the exact native result against the stored digest.
+            bool legacySubject = replayStandalone && !model!.OutsideParentSubjectBoneIndices.Contains(slot);
+            Require(!model!.ConstraintBoneIndices.Contains(slot) && (legacySubject || !HasActiveOutsideParent(model, slot)),
                 "cannot splice constraint or outside-parent subject");
         }
         if (action == "resample")
@@ -924,7 +927,10 @@ sealed record SpliceChange(
             Require(left >= scope.Start && (tail ? right < scope.End : right <= scope.End), "influence outside splice selection");
             foreach (var g in scope.Locks)
             {
-                bool safe = g.Track != track || g.End <= left || (!tail && (kind == SplicePartitionKind.State ? g.Start >= right : g.Start > right));
+                bool pastSavedTail = replayStandalone && tail && action == "delete"
+                    && kind is SplicePartitionKind.Bone or SplicePartitionKind.Morph && g.Start > right;
+                bool safe = g.Track != track || g.End <= left || pastSavedTail
+                    || (!tail && (kind == SplicePartitionKind.State ? g.Start >= right : g.Start > right));
                 Require(safe, "manual lock in splice neighborhood");
             }
             long count = 2L * (right - left) + 1;

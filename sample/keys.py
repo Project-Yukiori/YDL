@@ -275,6 +275,22 @@ assert hold["frame"]==600 and hold["before"]["weight"]==0 and hold["after"]["wei
 assert cli("observe",ended,save("end-control",dict(actor=7,start=598,end=601,tracks=["m7/f0"],detail=True)))["traces"][0]["last"]["weight"]==.5
 ok("terminal deletions update derived model end, preserve other actor duration and hold through 600")
 
+# A saved single-step deletion from the previous editor can have a lock
+# strictly beyond the project end. New edits still protect the held tail.
+prior=branch("future",dict(scope,locks=[dict(track="m7/f0",start=601,end=602)]))
+reject("future-tail",prior,request(prior,drop),"manual lock")
+legacy=read(ended)
+legacy["scope"]=read(prior)["scope"]
+legacy["history"][0]["splice"]["revision"]=cli("info",prior)["revision"]
+saved=out/"old-tail.ydlp"
+saved.write_text(json.dumps(legacy),encoding="utf-8")
+old_revision=cli("info",saved)["revision"]
+cli("export",saved,out/"old-tail.pmm")
+assert (out/"old-tail.pmm").read_bytes()==(out/"last.pmm").read_bytes()
+cli("undo",saved,old_revision,out/"old-original.ydlp")
+assert (out/"old-original.ydlp").read_bytes()==prior.read_bytes()
+ok("legacy deletion beyond-end lock reopens, exports and undoes exactly")
+
 # Original outgoing interpolation remains untouched when removal reconnects the anchors.
 erase=[dict(track=action["track"],frame=action["frame"],action="delete") for action in (smile,arm)]
 restored,_,_=apply(first,request(first,erase),"remove",False)

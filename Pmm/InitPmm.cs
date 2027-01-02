@@ -934,6 +934,11 @@ internal static class InitPmm
                     Path.TrimEndingDirectorySeparator(pmmDir));
             string storedPath = underOutDir ? Path.GetRelativePath(pmmDir, a.FullPath) : a.FullPath;
 
+            var encodedPath = EncodePmmString(storedPath, codepage, fixedWidth: 256);
+            // A fallback encoding may produce valid bytes naming a different local file.
+            Require(encodedPath.Value == storedPath || (!underOutDir && fullMapPath != null),
+                $"actor {i} model path does not round-trip in the selected code page");
+
             var boneNames = new PmmString[pmx.Bones.Count];
             var initialBones = new PmmBoneKeyframe[pmx.Bones.Count];
             var boneStates = new PmmBoneState[pmx.Bones.Count];
@@ -1349,7 +1354,7 @@ internal static class InitPmm
                 Index = (byte)i,
                 Name = EncodePmmString(modelName, codepage),
                 EnglishName = EncodePmmString(englishName, codepage),
-                Path = EncodePmmString(storedPath, codepage, fixedWidth: 256),
+                Path = encodedPath,
                 FixedTrackCount = 0,
                 BoneNames = boneNames,
                 MorphNames = morphNames,

@@ -13,8 +13,8 @@
           Preferred manifest form forwarded as `--pmx-map <manifest.json>`.
       -Pmx <bindings...>
           Optional repeatable bindings, accepting either:
-            1) "actor=record=absolute-file.pmx" strings, e.g. -Pmx "0=HEXRECORD=C:\Models\A.pmx"
-            2) Raw 3-token groups (actor, record, absolute-file.pmx), e.g. -Pmx 0, "HEXRECORD", "C:\Models\A.pmx"
+            1) "actor=record=absolute-file.pmx" strings, e.g. -Pmx "0=HEXRECORD=$absolutePmxPath"
+            2) Raw 3-token groups (actor, record, absolute-file.pmx), e.g. -Pmx 0, "HEXRECORD", "$absolutePmxPath"
 
 .EXAMPLE
     .\pmm-to-pma.ps1 .\scene.pmm -ClassifyOnly

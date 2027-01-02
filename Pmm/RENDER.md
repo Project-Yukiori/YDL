@@ -28,7 +28,7 @@
 
 ### 1. 内置渲染风格（`style` / `modelStyles`）
 
-`Ydl.Pmm` 直接内置 Yukiori 的四套渲染风格插件与着色器，既可作为场景全局默认（`style`），也可按 PMM 角色编号单独覆盖（`modelStyles`）：
+`Ydl.Pmm` 直接内置 Yukiori 的四套渲染风格插件与着色器，既可作为场景全局默认（`style`），也可按 PMM 角色编号单独覆盖（`modelStyles`）。带有 PMM 控制数据的 `.pma` 沿用原始角色编号，绘制顺序不影响编号。没有此数据时使用从零开始的场景对象序号。
 
 | 风格 ID | 说明 |
 | --- | --- |
@@ -145,7 +145,7 @@ dotnet $dll --report-v1 init-pmm scene/recipe.json scene/new_scene.pmm --emit-pm
 - `physicsMode`：默认 `0`，允许 `0..3`（对应 PMM 物理开关模式）。
 - `fps`：默认 `30`，有限实数 `(0, 240]`。
 - `actors`：必填数组（`1..255` 个角色），每项包含：
-  - `path`：必填，以 `.pmx` 结尾（相对路径按配方文件所在目录解析；若位于输出 `.pmm` 目录内则以相对路径写入 PMM，否则按完整路径写入并可配合 `--emit-pmx-map` 使用）。
+  - `path`：必填，以 `.pmx` 结尾（相对路径按配方文件所在目录解析；若位于输出 `.pmm` 目录内则以相对路径写入 PMM，否则按完整路径写入并可配合 `--emit-pmx-map` 使用）。本地路径必须能按所选代码页原样读回，否则创建前会拒绝，请换用适合的代码页或重命名文件。
   - `position`：`[x, y, z]`，默认 `[0, 0, 0]`；写入名为 `"全ての親"` 的骨骼（不存在时回退至 `0` 号骨骼）。
   - `rotationDeg`（`[rx, ry, rz]` 度数）与 `rotationQuat`（`[x, y, z, w]` 非零四元数）**互斥**，不可同时提供。
   - `initialMorphs`：`{ "<morphName>": weight }` 字典；要求权重有限且表情名在 PMX 中唯一存在（未知或重名即拒绝）。
@@ -321,7 +321,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json video-presets scene/take.pm
   4. 扩展名与参数校验均作用于**最终生效值**：例如 `master` 默认 `encoder: "hevc"`（要求 `.mp4`，传 `.avi` 会被拒绝），但显式覆盖 `"encoder": "raw"` 时即合法接受 `.avi`；任何显式覆盖仍须满足字段合法性约束（如 `width`/`height` 须为 `64..3840` 偶数）。
 - **交互式询问握手（`qualityPreset: "ask"` 或 `promptOnly: true`）**：
   - 当请求设置 `qualityPreset: "ask"` 或 `promptOnly: true` 时，`render-video` 仅校验请求/场景帧窗并返回询问握手对象 `{ exported: false, actionRequired: "ask_user", requestedPreset, startFrame, endFrame, sceneDurationFrames, presets, userPrompt }`；
-  - 此握手路径**无需硬件 GPU**（`YDL_RENDERER=cpu` 下可直接成功）、**无需 `YDL_FFMPEG`/`YDL_FFPROBE`**，且**绝不写入或改动任何输出文件**（即使目标目录尚不存在或目标路径已存在）；
+  - 此握手路径**无需硬件 GPU**（`YDL_RENDERER=cpu` 下可直接成功）、**无需 `YDL_FFMPEG`/`YDL_FFPROBE`**，读取 `.pma` 时只在内存中校验包和读取时间线，不解包到临时目录。模型和贴图的可渲染性在实际渲染时检查。握手**绝不写入或改动任何输出文件**（即使目标目录尚不存在或目标路径已存在）；
   - 矛盾组合 `qualityPreset: "ask"` 且显式 `promptOnly: false`，以及未知 `qualityPreset` 值，均直接拒绝。
 - **被动 `videoExportPrompt` 挂钩范围**：
   - `render-frames`（CLI、CLI `--report-v1` 及 MCP `render_frames` 的 `render.videoExportPrompt`）、`pipeline-apply`（仅实际应用时返回，`pipeline-preview` 不返回）以及 `export-pma` 均在成功响应中附带 `videoExportPrompt`；
@@ -359,7 +359,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-video scene/take.pmm
 | `encoder` | `string` | 预设值 / `"h264"` | `"h264"`（须配 `.mp4`）、`"hevc"`（须配 `.mp4`）或 `"raw"`（须配 `.avi`），显式传入时覆盖 `qualityPreset` |
 | `quality` | `int` | 预设值 / `18` | 质量参数（`0..51`），显式传入时覆盖 `qualityPreset` |
 | `speed` | `string` | 预设值 / `"fast"` | `"fast"`、`"balanced"` 或 `"slow"`，显式传入时覆盖 `qualityPreset` |
-| `threads` | `int` | `8` | 编码线程数（`1..64`） |
+| `threads` | `int` | 可用处理器数，上限 64 | 编码线程数（`1..64`） |
 | `antialiasing` | `string` | 预设值 / `"smaa"` | `"smaa"`、`"msaa4x"`、`"taa"`、`"fxaa"` 或 `"off"`，显式传入时覆盖 `qualityPreset` |
 | `shadowResolution` | `int` | 预设值 / `2048` | `0`、`1024`、`2048` 或 `4096`，显式传入时覆盖 `qualityPreset` |
 | `physicsMode` | `string` | `"bepu"` | `"bepu"` 或 `"off"` |

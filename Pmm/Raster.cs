@@ -364,6 +364,8 @@ static class Raster
         return output;
     }
 
+    internal const int MaxPngDimension = 16384;
+
     internal static byte[] DrawRgba(OriginalFrameScene frame, SceneCamera camera, int width, int height, int scale = 1)
     {
         Template.Require(width is >= 1 and <= 4096 && height is >= 1 and <= 4096 && scale is >= 1 and <= 4,
@@ -378,14 +380,15 @@ static class Raster
         for (int i = 0; i < points.Length; i++)
         {
             var p = Vector4.Transform(new Vector4(vertices[i].Position, 1), view);
-            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.W)
-                || p.W <= camera.Near || p.W > camera.Far)
+            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.W) || !float.IsFinite(p.Z)
+                || (camera.VerticalFovDegrees == null ? p.Z is < 0 or > 1 : p.W <= camera.Near || p.W > camera.Far))
                 continue;
             float sx = (1 + p.X / p.W) * w * .5f;
             float sy = (1 - p.Y / p.W) * h * .5f;
             if (!float.IsFinite(sx) || !float.IsFinite(sy) || MathF.Abs(sx) > 1_000_000f || MathF.Abs(sy) > 1_000_000f)
                 continue;
-            points[i] = new(sx, sy, 1 / p.W);
+            // Orthographic W is constant. Reverse normalized depth for the same near-wins test.
+            points[i] = new(sx, sy, camera.VerticalFovDegrees == null ? 1 - p.Z : 1 / p.W);
             valid[i] = true;
         }
         var depth = new float[checked(w * h)];
@@ -426,10 +429,12 @@ static class Raster
                         float u = (float)e0.At(x, y) / area, v = (float)e1.At(x, y) / area, t = (float)e2.At(x, y) / area;
                         if (u < 0 || v < 0 || t < 0) continue;
                         int k = y * w + x;
-                        u *= a.Z; v *= b.Z; t *= c.Z;
-                        float z = u + v + t;
+                        float z = u * a.Z + v * b.Z + t * c.Z;
                         if (z < depth[k]) continue;
-                        u /= z; v /= z; t /= z;
+                        if (camera.VerticalFovDegrees != null)
+                        {
+                            u = u * a.Z / z; v = v * b.Z / z; t = t * c.Z / z;
+                        }
                         var uv = va.Uv * u + vb.Uv * v + vc.Uv * t;
                         var tex = diffuse == null ? Vector4.One : Sample(diffuse, uv);
                         if (tex.W * host.EgColor.W < material.AlphaCutoff) continue;
@@ -461,7 +466,7 @@ static class Raster
 
     internal static void SaveRgbaPngAtomic(string path, int width, int height, ReadOnlySpan<byte> rgba)
     {
-        Template.Require(width > 0 && height > 0 && width <= 16384 && height <= 16384
+        Template.Require(width > 0 && height > 0 && width <= MaxPngDimension && height <= MaxPngDimension
             && rgba.Length == checked(width * height * 4), "invalid RGBA image buffer");
         string fullPath = Path.GetFullPath(path);
         string dir = Path.GetDirectoryName(fullPath) ?? throw new InvalidDataException("invalid output path");

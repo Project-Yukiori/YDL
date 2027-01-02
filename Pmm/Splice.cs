@@ -100,7 +100,7 @@ static class Splice
         return (scene,report);
     }
 
-    public static (Template Scene,Scope Scope,object Report) ApplyWithScope(Template source,Scope scope,string revision,SpliceRequest request)
+    public static (Template Scene,Scope Scope,object Report) ApplyWithScope(Template source,Scope scope,string revision,SpliceRequest request, bool replayStandalone = false)
     {
         if (request==null) throw new InvalidDataException("stale splice or actor binding");
         Require(revision==request.Revision,"stale splice or actor binding");
@@ -146,7 +146,7 @@ static class Splice
         long budget=request.SampleBudget;
         var changes=new List<SpliceChange>(ops.Length);
         foreach (var op in ops)
-            changes.Add(SpliceChange.PlanChange(source,scope,op,last,ref budget));
+            changes.Add(SpliceChange.PlanChange(source,scope,op,last,ref budget, replayStandalone));
 
         int[] declaredCuts=changes
             .SelectMany(c=>c.DeclaredCuts ?? [])

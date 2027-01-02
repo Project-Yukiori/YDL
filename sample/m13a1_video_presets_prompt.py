@@ -594,6 +594,13 @@ local_recipe = save_json(proj_dir / "recipe_local_t8w4.json", dict(
 local_pmm = proj_dir / "local_scene_b3j9.pmm"
 cli("init-pmm", local_recipe, local_pmm, env=ENV_CPU_NO_FF, canaries=CANARIES)
 
+# A name encodable only in the other code page must not silently point to a different file.
+cross_name = "汉.pmx"
+(proj_dir / cross_name).write_bytes(local_pmx.read_bytes())
+bad_recipe = save_json(proj_dir / "cross.json", dict(codepage=932, actors=[dict(path=cross_name)]))
+cli("init-pmm", bad_recipe, proj_dir / "cross.pmm", error="model path", env=ENV_CPU_NO_FF)
+assert not (proj_dir / "cross.pmm").exists()
+
 local_scope = save_json(proj_dir / "scope.json", dict(
     actor=0,
     start=0,
@@ -674,7 +681,9 @@ vp_ext_rep = report_cli(
 assert vp_ext_rep == vp_ext
 assert_recursive_camel_case(vp_ext_rep)
 
-vp_pma = cli("video-presets", local_pma, env=ENV_CPU_NO_FF, canaries=CANARIES)
+# A regular file in place of TEMP makes attempts to unpack the PMA fail.
+no_temp = dict(ENV_CPU_NO_FF, TEMP=str(local_pma.resolve()), TMP=str(local_pma.resolve()))
+vp_pma = cli("video-presets", local_pma, env=no_temp, canaries=CANARIES)
 assert_catalog(vp_pma, expected_duration=60, expected_start=0, expected_end=60, canaries=CANARIES)
 vp_pma_rep = report_cli("video-presets", local_pma, env=ENV_CPU_NO_FF, command="video-presets", canaries=CANARIES)
 assert vp_pma_rep == vp_pma
@@ -768,7 +777,7 @@ rv_pmm = cli("render-video", local_pmm, 932, req_ask, missing_dir_out, env=ENV_C
 assert rv_pmm == rv_ask_missing
 assert not missing_dir_out.parent.exists()
 
-rv_pma = cli("render-video", local_pma, req_prompt_master, missing_dir_out, env=ENV_CPU_NO_FF, canaries=CANARIES)
+rv_pma = cli("render-video", local_pma, req_prompt_master, missing_dir_out, env=no_temp, canaries=CANARIES)
 assert rv_pma == rv_po_master
 assert not missing_dir_out.parent.exists()
 

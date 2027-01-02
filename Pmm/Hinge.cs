@@ -61,8 +61,20 @@ static class Hinge
     {
         var actor = scene.Doc.Models.Single(m => id.StartsWith($"m{m.Index}/b", StringComparison.Ordinal));
         var bone = scene.Models[actor.Index].Model.Bones[scene.Bound(id).PmxIndex];
+        return Axis(bone, id, axis);
+    }
+
+    internal static Vector3 Axis(PmxBone bone, string id, string axis)
+    {
         Require(bone.Flags.HasFlag(PmxBoneFlags.AllowRotate), "rotation disabled " + id);
         var (x, y, z) = LocalBasis(bone, id);
+        // Single-axis history stored the angle, so reproduce the original writer's
+        // exact normalized Z when the bone met its orthogonality requirement.
+        if (axis == "Z" && bone.Flags.HasFlag(PmxBoneFlags.LocalAxis))
+        {
+            var original = Unit(bone.LocalZAxis);
+            if (Math.Abs(Vector3.Dot(x, original)) <= 1e-6) z = original;
+        }
         var direction = axis switch
         {
             "X" => x, "Y" => y, "Z" => z,

@@ -520,6 +520,11 @@ static class FkPoseChecks
             ("oblique-arm", new Vector3(-0.7358f, -0.6767f, 0.0271f), new Vector3(0.0200f, 0.0184f, 0.9996f)),
         };
 
+        var legacyZ = new Vector3(5e-7f, 0, 1);
+        var legacy = MakeBone(Vector3.UnitX, legacyZ, PmxBoneFlags.LocalAxis | PmxBoneFlags.AllowRotate);
+        Check(Hinge.Axis(legacy, "legacy", "Z") == Vector3.Normalize(legacyZ) &&
+              Hinge.LocalBasis(legacy, "multi").Z == Vector3.UnitZ, "single-axis history preserves original Z bits");
+
         var plainBone = MakeBone(Vector3.Zero, Vector3.Zero, PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowControl);
         Check(Hinge.TryLocalBasis(plainBone, out var px, out var py, out var pz) &&
             px == Vector3.UnitX && py == Vector3.UnitY && pz == Vector3.UnitZ &&

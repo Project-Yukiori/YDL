@@ -10,6 +10,7 @@ jobs:
     runs-on: windows-latest
     env:
       YDL_RENDERER: cpu
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -118,6 +119,7 @@ jobs:
       - name: Verify directional FK candidates and equal-position counterexamples
         run: |
           dotnet Pmm/Checks/bin/Release/net10.0-windows/Ydl.RasterChecks.dll --fk-pose
+          if ($LASTEXITCODE) { throw 'FK pose checks failed' }
           python -B sample/pose_solve.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll solve-result pose-solve-result
       - name: Check encoded FK limits and local samples under rotating parents
         run: python -B sample/fk_limits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll limits-result

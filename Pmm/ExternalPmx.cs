@@ -133,7 +133,8 @@ sealed class ExternalPmx
             ReadOnlySpan<char> segment = token.AsSpan(segStart, i - segStart);
             segStart = i + 1;
             if (segment.IsEmpty) continue;
-            if (segment.SequenceEqual(".") || segment.SequenceEqual("..")) return true;
+            if (segment.SequenceEqual(".") && i < token.Length) continue;
+            if (segment.SequenceEqual("..")) return true;
             if (segment[^1] is '.' or ' ') return true;
         }
         return false;

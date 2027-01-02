@@ -27,8 +27,8 @@ dotnet $dll @bind inspect $take 932
 ```json
 {
   "actors": [
-    { "actor": 7, "record": "<64-hex>", "file": "C:\\models\\lead.pmx" },
-    { "actor": 19, "record": "<64-hex>", "file": "C:\\models\\support.pmx" }
+    { "actor": 7, "record": "<64-hex>", "file": "<absolute-path-to-lead.pmx>" },
+    { "actor": 19, "record": "<64-hex>", "file": "<absolute-path-to-support.pmx>" }
   ]
 }
 ```

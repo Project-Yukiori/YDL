@@ -678,7 +678,7 @@ internal static class YukioriRender
             _ => throw new InvalidDataException("speed must be fast, balanced or slow")
         };
 
-        int threads = req.Threads ?? 8;
+        int threads = req.Threads ?? Math.Clamp(Environment.ProcessorCount, 1, 64);
         Require(threads is >= 1 and <= 64, "threads must be in 1..64");
 
         string antialiasing = resolved.Antialiasing;
@@ -1181,84 +1181,21 @@ internal static class YukioriRender
             RejectReparsePointsSafe(pmaToLoad);
             Require(File.Exists(pmaToLoad), "PMA input file not found");
 
-            string workTemp = Path.Combine(Path.GetTempPath(), "ydl-presets-" + Guid.NewGuid().ToString("N"));
             try
             {
-                Directory.CreateDirectory(workTemp);
-                string extractCache = Path.Combine(workTemp, "extract");
-                PmaLoadedProject loaded;
-                try
-                {
-                    loaded = PmaProjectStore.Load(
-                        pmaToLoad,
-                        extractCache,
-                        LoadPackagedModelMetadataOnly,
-                        new PmaNoOpPhysicsProvider());
-                }
-                catch (InvalidDataException)
-                {
-                    throw new InvalidDataException("invalid or corrupt PMA project");
-                }
-                catch (SceneProjectAssetException ex)
-                {
-                    for (Exception? cur = ex.InnerException; cur != null; cur = cur.InnerException)
-                    {
-                        if (cur is IOException ioEx && AssetPathSafety.IsReparsePointError(ioEx))
-                            throw new InvalidDataException("path must not traverse reparse points");
-                        if (cur is InvalidDataException or NotSupportedException or FormatException or PmxFormatException or EndOfStreamException)
-                            throw new InvalidDataException("invalid scene asset or texture");
-                    }
-                    throw new IOException("failed to load PMA package");
-                }
-                catch (IOException ex) when (AssetPathSafety.IsReparsePointError(ex))
-                {
-                    throw new InvalidDataException("path must not traverse reparse points");
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    throw new IOException("failed to load PMA package");
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    throw new InvalidDataException("failed to load PMA project");
-                }
-
-                using (loaded)
-                {
-                    return checked((int)Math.Min(loaded.Session.DurationFrames, int.MaxValue));
-                }
+                return PmaProjectStore.ReadTimelineDuration(pmaToLoad);
             }
-            finally
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                TryDeleteDirectory(workTemp);
+                throw new IOException("failed to load PMA package");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                throw new InvalidDataException("invalid or corrupt PMA project");
             }
         }
 
         throw new InvalidDataException("expected .pma, .ydlp or .pmm input");
-    }
-
-    private static SceneAnimationModelAsset LoadPackagedModelMetadataOnly(string pmxPath, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        string fullPmx = Path.GetFullPath(pmxPath);
-        AssetPathSafety.RejectReparsePoints(fullPmx);
-        string modelDir = Path.GetDirectoryName(fullPmx)!;
-
-        PmxModel model;
-        using (var input = File.OpenRead(fullPmx))
-        {
-            model = Path.GetExtension(fullPmx).Equals(".pmd", StringComparison.OrdinalIgnoreCase)
-                ? PmdPmxAdapter.Convert(PmdReader.Read(input), modelDir)
-                : PmxReader.Read(input);
-        }
-
-        var (surface, outline) = PmxCharacterLoader.PrepareRestPose(model, loadTexture: _ => null);
-        var rest = new OriginalFrameScene(
-            surface,
-            outline,
-            new(Vector4.One, Matrix4x4.Identity, new(0, 0, -10), 30, 1),
-            materials: PmxOriginalFrameAdapter.FromMaterials(model));
-        return new SceneAnimationModelAsset(model, rest);
     }
 
     private sealed class PreparedRenderProject(PmaLoadedProject loaded, int indoorLightsAdded) : IDisposable
@@ -1369,10 +1306,11 @@ internal static class YukioriRender
                 var session = loaded.Session;
                 var pmxByObjectId = MapModelsToObjectIds(session, loadedModelsInOrder);
 
-                foreach (int actorIdx in modelStyles.Keys)
-                    Require(actorIdx >= 0 && actorIdx < session.Objects.Count, $"unknown actor {actorIdx}");
-                foreach (int actorIdx in roles.Keys)
-                    Require(actorIdx >= 0 && actorIdx < session.Objects.Count, $"unknown actor {actorIdx}");
+                // PMM actor IDs need not be contiguous or follow the PMA draw order.
+                var actorIds = session.PmmControls?.ModelIndices.ToDictionary(pair => (int)pair.Value, pair => pair.Key)
+                    ?? session.Objects.Select((obj, index) => (obj.Id, index)).ToDictionary(p => p.index, p => p.Id);
+                foreach (int actorIdx in modelStyles.Keys.Concat(roles.Keys))
+                    Require(actorIds.ContainsKey(actorIdx), $"unknown actor {actorIdx}");
 
                 if (roles.Count > 0)
                 {
@@ -1380,7 +1318,7 @@ internal static class YukioriRender
                     {
                         foreach (var (actorIdx, purpose) in roles)
                         {
-                            var obj = edit.Composition.Objects[actorIdx];
+                            var obj = edit.Composition.Objects.Single(item => item.Id == actorIds[actorIdx]);
                             edit.Composition.SetObjectMetadata(obj.Id, obj.Name, purpose.Role);
                             edit.Lighting.SetModelRole(obj.Key, purpose.Role, purpose.EnvironmentIndoor, purpose.PhysicalStage);
                         }
@@ -1394,7 +1332,7 @@ internal static class YukioriRender
                         if (style != null)
                             edit.DefaultStyle = new RenderingPresetReference(style);
                         foreach (var (actorIdx, styleId) in modelStyles)
-                            edit.ModelOverrides[session.Objects[actorIdx].Id] = new RenderingPresetReference(styleId);
+                            edit.ModelOverrides[actorIds[actorIdx]] = new RenderingPresetReference(styleId);
                     });
                 }
 

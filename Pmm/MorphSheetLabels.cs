@@ -146,6 +146,7 @@ internal static class MorphSheetLabels
         TextOptions.SetTextRenderingMode(visual, TextRenderingMode.Grayscale);
         TextOptions.SetTextHintingMode(visual, TextHintingMode.Fixed);
 
+        maxTilesPerPage = Math.Min(maxTilesPerPage, maxCols * (Raster.MaxPngDimension / tileSize));
         int pageCount = (tiles.Count + maxTilesPerPage - 1) / maxTilesPerPage;
         var pages = new MorphSheetPageResult[pageCount];
 

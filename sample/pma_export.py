@@ -2004,6 +2004,15 @@ def test_suite_8_round1_regressions():
     assert r6_exp["verified"] is True and r6_exp["skippedTextureCount"] == 1
     assert r6_exp["skippedTextures"] == [dict(model=19, slot=0, reason="missing")], r6_exp["skippedTextures"]
 
+    # Render overrides use PMM actor IDs even after serialization in draw order.
+    overrides = dict(frames=[0], width=128, height=128, physicsMode="off", allowMissingDependencies=True,
+                     modelStyles={"19": "star-rail"}, roles={"7": "prop"})
+    cli("render-frames", r6_pma, save_json(r6_dir / "overrides.json", overrides), r6_dir / "frames")
+    overrides["roles"] = {"0": "prop"}
+    cli("render-frames", r6_pma, save_json(r6_dir / "unknown.json", overrides),
+        r6_dir / "unknown", error="unknown actor 0")
+    assert not (r6_dir / "unknown").exists()
+
     # --- R1.7 (Critic P0 #1): External PMX non-texture exfiltration guard (secret.txt) ---
     r7_dir = sdir / "r7_exfil_guard"
     r7_proj = r7_dir / "proj"

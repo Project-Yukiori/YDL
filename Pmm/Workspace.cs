@@ -140,17 +140,17 @@ static class Workspace
             else
             {
                 var prior = book with { History = book.History[..i] };
-                ReplayStep(step, prior, ref current, ref scope);
+                ReplayStep(step, prior, ref current, ref scope, standalone: true);
             }
         }
         return (book, current, scope, Hash(Encode(book)));
     }
 
-    static void ReplayStep(Step step, Book prior, ref Template current, ref Scope scope)
+    static void ReplayStep(Step step, Book prior, ref Template current, ref Scope scope, bool standalone = false)
     {
         if (step.Keys is { } splice)
         {
-            var res = Splice.ApplyWithScope(current, scope, Hash(Encode(prior)), splice.Splice);
+            var res = Splice.ApplyWithScope(current, scope, Hash(Encode(prior)), splice.Splice, replayStandalone: standalone);
             current = res.Scene;
             scope = res.Scope;
             Require(Hash(current.Bytes) == splice.Output, "splice replay differs");

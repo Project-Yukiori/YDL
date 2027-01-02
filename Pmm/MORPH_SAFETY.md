@@ -32,7 +32,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 | 聚类标识 | 纯几何划分依据 | 互斥与叠权规则 |
 | --- | --- | --- |
 | `mouth_primary` | 覆盖主口部/上下唇核心跨度的主要口型变形（如大张口、主要母音口型等全局口部开合形变） | **严格互斥**：同一帧存在 `>= 2` 个有效权重达到 `activeThreshold` 的 `mouth_primary` 表情时，触发 `MUTUAL_EXCLUSION_CONFLICT` |
-| `mouth_modifier` | 局部唇缘、嘴角拉动或局部口部微调变形（影响范围明显局部化于主口型之内） | **允许与 1 个 `mouth_primary` 叠加**（不触发互斥冲突，仅当两者有效权重之和超过 `overstackLimit` 时触发 `MORPH_OVERSTACK`）；当 `>= 2` 个 `mouth_modifier` 存在顶点重叠（`>= 0.25`）且主导位移方向一致（`dot > 0.5`）时，触发 **`MUTUAL_EXCLUSION_CONFLICT`**（`cluster: "mouth_modifier"`） |
+| `mouth_modifier` | 局部唇缘、嘴角拉动或局部口部微调变形（影响范围明显局部化于主口型之内） | **允许与 1 个 `mouth_primary` 叠加**（不触发互斥冲突，仅当两条活跃轨的原始权重之和超过 `overstackLimit` 时触发 `MORPH_OVERSTACK`）；当 `>= 2` 个 `mouth_modifier` 存在顶点重叠（`>= 0.25`）且主导位移方向一致（`dot > 0.5`）时，触发 **`MUTUAL_EXCLUSION_CONFLICT`**（`cluster: "mouth_modifier"`） |
 | `eyelid_*` | 眼睑变形表情按**空间顶点重叠度（spatial overlap）**自动聚类切分生成的子簇（如左眼睑与右眼睑分属独立子簇） | 左右单眼眨眼（Wink）因移动顶点集合在空间上互不重叠，**自然分离到不同 `eyelid_*` 簇，可同时组合且不误报冲突**；作用于同一重叠眼睑子簇的多个表情同时激活或叠权超限时，触发 `MUTUAL_EXCLUSION_CONFLICT` / `MORPH_OVERSTACK` |
 | `eyebrow_*` | 眉部变形表情按**空间顶点重叠度**自动切分生成的子簇 | 空间分离的左右眉控制可独立叠加；同一重叠眉部子簇上的竞争表情或超限叠权触发 `MUTUAL_EXCLUSION_CONFLICT` / `MORPH_OVERSTACK` |
 | `decal_or_sparse_overlay` | 稀疏头部贴片/装饰覆盖层：移动顶点数 **`<= 64`** **或** 占头部总顶点数 **`< 0.5%`** | 独立于口/眼/眉主互斥聚类，避免泪滴、汗珠、腮红片、局部高光贴片误触主面部互斥；同步标注 `SPARSE_HEAD_OVERLAY` 与粗粒度头部子区域 |
@@ -71,7 +71,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 | Finding Code | 触发条件 | 建议复核动作 |
 | --- | --- | --- |
 | `MUTUAL_EXCLUSION_CONFLICT` | 同一严格互斥聚类（`mouth_primary` 或同一空间重叠 `eyelid_*` / `eyebrow_*` 子簇）同帧存在 `>= 2` 个有效权重 `>= activeThreshold` 的表情；**或** `>= 2` 个 `mouth_modifier` 存在顶点重叠（`>= 0.25`）且主导位移方向一致（`dot > 0.5`，报告 `cluster: "mouth_modifier"`） | 错开相邻表情的淡入/淡出关键帧，避免同向重叠修饰叠加，或改用单个 `mouth_primary` 搭配 1 个 `mouth_modifier`；若符合下方**洁净短交叉淡变**条件，则自动降级为 `severity: "info"`（`isCrossfade: true`）并计入 `counts.crossfadeTransitions` |
-| `MORPH_OVERSTACK` | 空间重叠连通组（顶点重叠 `>= 0.20`）、同属口部区域（如 `1 mouth_primary + 1 mouth_modifier` 组合）或同一严格互斥聚类中的活跃表情有效权重之和超过 `overstackLimit`（默认 `1.05`） | 调低次要通道权重，必要时用 `blend` 复核三角面是否自交 |
+| `MORPH_OVERSTACK` | 空间重叠连通组（顶点重叠 `>= 0.20`）、同属口部区域（如 `1 mouth_primary + 1 mouth_modifier` 组合）或同一严格互斥聚类中的活跃表情轨的原始权重之和超过 `overstackLimit`（默认 `1.05`） | 调低次要通道权重，必要时用 `blend` 复核三角面是否自交 |
 | `PUPIL_SCALE_CAUTION` | 至少一个携带 `PUPIL_SCALE_RISK` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`），`severity: "caution"`，计入 `counts.pupilScale` | 对照 `render-morph-sheet` 的 `[!PUPIL]` 缩略图与实际帧渲染，确认瞳孔尺寸符合预期 |
 | `EYE_WIDEN_CAUTION` | 至少一个携带 `EYE_WIDEN_RISK` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`），`severity: "caution"`，计入 `counts.eyeWiden` | 对照 `render-morph-sheet` 的 `[WIDEN]` 缩略图，确认眼白暴露比例与睁大眼幅符合表演意图，避免与闭眼/眯眼表情混叠 |
 | `EYE_OVERLAY_CAUTION` | 至少一个携带 `EYE_OVERLAY_OR_SWAP` 标记的表情在审计帧/组合中处于激活状态（`>= activeThreshold`），计入 `counts.eyeOverlay` | 对照 `render-morph-sheet` 的 `[EYE]` 缩略图，确认无重叠眼片、透明穿帮或双层高光冲突 |
@@ -113,7 +113,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `activeThreshold` | `number` | `0.05` | 判定表情处于活跃状态的最小有效权重阈值（过滤极小插值尾迹） |
-| `overstackLimit` | `number` | `1.05` | 同簇/重叠叠权触发 `MORPH_OVERSTACK` 的有效权重和上限 |
+| `overstackLimit` | `number` | `1.05` | 同簇/重叠叠权触发 `MORPH_OVERSTACK` 的活跃轨原始权重和上限 |
 | `detail` | `bool` | `false` | 控制输出粒度：默认 `false` 仅输出**摘要优先（Summary-first）**的连续区间列表；设为 `true` 时额外包含逐帧明细 |
 | `includeOtherPanel` | `bool` | `true` | 是否纳入经头部相关性筛选的 PMX Panel 4（其他/その他）表情；设为 `false` 时仅审计 Panel 1–3（眉/眼/口） |
 
@@ -122,7 +122,7 @@ PMX 表情不仅包含直接修改顶点、材质、UV 或骨骼的基础表情�
 长镜头中逐帧倾倒表情权重会导致报告体积剧增，因此 `detail: false`（默认）将连续满足同一发现条件的帧自动合并为左闭右开区间 **`[start, end)`**，并为每个区间汇报：
 - **`start` / `end`**：左闭右开连续帧区间 `[start, end)`；
 - **`peakFrame`**：该区间内冲突/叠权/风险权重最显著的峰值帧号；
-- **`peakWeights`**：峰值帧上触发该发现的各表情轨道及其有效权重（其中 PMX 2.1 `Flip` 表情按 `SelectFlipSlot` 精确展开）。
+- **`peakWeights`**：峰值帧上触发该发现的各表情轨道及其原始权重。展开结果用于判断活跃状态和聚类（其中 PMX 2.1 `Flip` 表情按 `SelectFlipSlot` 精确展开）。
 
 需要排查单帧过渡细节或逐帧曲线时，将 `morphSafety.detail` 设为 `true` 即可同时取得逐帧记录。
 

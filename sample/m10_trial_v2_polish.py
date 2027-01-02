@@ -2199,7 +2199,7 @@ def suite_4_allowed_property_json_diagnostics(pmx_path: Path):
     ext_scope = save_json(proj_dir / "scope.json", dict(actor=0, start=0, end=11, tracks=["m0/b0"], locks=[]))
     ext_book = proj_dir / "scene.ydlp"
 
-    path_canary_key = r"C:\PrivateCanaryDir\Model.pmx"
+    path_canary_key = str(proj_dir.resolve() / "PrivateCanaryDir" / "Model.pmx")
     path_canaries_s4 = (b"SecretVaultJsonM10", b"SecretMapJsonM10", b"PrivateCanaryDir")
     canaries = (
         *path_canaries_s4,
