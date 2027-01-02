@@ -5,10 +5,14 @@
 ```powershell
 $dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
 $take = 'scene/take.pmm'
-$inventory = dotnet $dll assets $take 932 | ConvertFrom-Json
+$inventory = dotnet $dll assets $take auto | ConvertFrom-Json
+if ($LASTEXITCODE) { throw '先按下文核对编码' }
+$page = $inventory.encoding.codePage
 $inventory.actors | Format-List index,name,file,native,record
 $inventory.other
 ```
+
+若 [编码诊断](READBACK.md) 返回 `ambiguous`，查明来源后把上面的 `auto` 改成明确的 `932` 或 `936` 再运行。下文沿用已核对的 `$page`。
 
 `native` 说明原引用在当前工程中的状态。绝对引用和越界引用显示为 `outside project`。命令只检查记录指向的项目内文件，不会搜索相似名称。用显示的编号和记录指纹选择一个本地 PMX。指纹取自角色编号和 PMM 路径记录原始字节，与候选文件的 SHA-256 不同。
 
@@ -18,8 +22,8 @@ $b = $inventory.actors | Where-Object index -eq 19
 $lead = (Get-Item -LiteralPath 'models/lead.pmx').FullName
 $other = (Get-Item -LiteralPath 'models/support.pmx').FullName
 $bind = @('--pmx', 7, $a.record, $lead, '--pmx', 19, $b.record, $other)
-dotnet $dll @bind assets $take 932
-dotnet $dll @bind inspect $take 932
+dotnet $dll @bind assets $take $page
+dotnet $dll @bind inspect $take $page
 ```
 
 角色较多时也可以把绑定写进本地 JSON 清单，用 `--pmx-map manifest.json` 一次性传入（可多次传入或与 `--pmx` 混用，角色号不能重复）：
@@ -38,21 +42,21 @@ dotnet $dll @bind inspect $take 932
 核对每个 `candidate` 的模型名、摘要和贴图状态。预检只列候选，轨道是否唯一匹配由 `inspect` 检查。首次导入前需要人确认角色与模型的对应关系，兼容的同名模型也可能有不同的外观。缺件先补齐。项目内仍能解析的角色可以省去对应的参数。
 
 ```powershell
-dotnet $dll @bind import $take 932 scene/scope.json scene/take.ydlp
+dotnet $dll @bind import $take $page scene/scope.json scene/take.ydlp
 dotnet $dll @bind info scene/take.ydlp
 dotnet $dll @bind observe scene/take.ydlp scene/query.json
 dotnet $dll @bind preview scene/take.ydlp scene/edit.json
 # 核对预览后，将返回的 token 填到下一行。
 dotnet $dll @bind apply scene/take.ydlp scene/edit.json TOKEN scene/edited.ydlp
 dotnet $dll @bind export scene/edited.ydlp scene/copy.pmm
-dotnet $dll @bind inspect scene/copy.pmm 932
+dotnet $dll @bind inspect scene/copy.pmm $page
 ```
 
 - 每次调用都要在子命令前显式给出 `--pmx` 或 `--pmx-map` 前缀。支持全部 50 条工作流命令：`assets`、`bindings`、`inspect`、`import`、`info`、`seam`、`diagnose`、`observe`、`blend`、`advise`、`retime-preview`、`retime-expression`、`retime-compare`、`retime-apply`、`splice-preview`、`splice-apply`、`preview`、`impact`、`compare`、`apply`、`undo`、`export`、`pma-classify`、`export-pma`、`render-frames`、`render-video`、`render-morph-sheet`、`camera`、`solve-preview`、`solve-apply`、`layers-preview`、`layers-apply`、`snapshot`、`continuity`、`shot-preview`、`shot-apply`、`vmd-draft`、`vmd-preview`、`vmd-copy`、`detach-preview`、`detach-apply`、`grip-preview`、`grip-apply`、`handoff-preview`、`handoff-apply`、`clip-extract`、`clip-preview`、`clip-apply`、`feedback` 与 `mcp`。其中 `render-frames` 与 `render-video` 在处理 `.pmm` / `.ydlp` 输入时支持外部 PMX 前缀，对自包含的 `.pma` 输入则拒绝外部前缀；`render-morph-sheet` 在处理 `.pmm` / `.ydlp` 输入时支持外部 PMX 前缀，对独立 `.pmx` 输入则拒绝外部前缀；`vmd-draft` 同样强制同目录安全（源 `.vmd`、请求 `.json` 与新草稿 `.json` 均须与 `.ydlp` 位于同一目录，拒绝重解析点且绝不覆盖既有文件）与全路径脱敏（回执、草稿 JSON、`--report-v1` 与错误文本均不回显外部库或清单路径）。`continuity` 会用同一份外部选择同时打开前后两个工程，因此两工程共享相同角色编号和原始 PMM 路径记录。插键、动作库、交接、反馈等请求中的 `revision` 来自带前缀的 `info` / `feedback summary`，`modelSha256` 取自 `observe` 的 `profile.modelSha256` 或 `info` 的 `:pmx/编号`。`init-pmm`（可用 `--emit-pmx-map` 为新建 PMM 生成外部清单）、`legacy-inspect`、`export-vmd`、`import-vmd`、`clip-list` 以及 `sample` / `*-sample` 生成命令仍拒绝外部 PMX 前缀。脚本、工程、请求 JSON 和 MCP 工具参数均不能自行授予读外部文件的权限。不要把含本地路径的命令行、清单文件或终端历史公开。
 - 只读指定 PMX 及其目录内实际引用的本地贴图。拒绝网络路径、父级跳转、重解析点及非贴图扩展名。识别 png、bmp、jpg、jpeg、tga、gif、tif、tiff、sph、spa、dds。对于模型目录内**无扩展名且磁盘上不存在**的导模残留材质/贴图引用（例如 `"lambert2"`），`assets` 汇报为 `"missing"`（而非 `"unsafe external texture"`），默认 `inspect` 与 `import` 拒绝并提示 `"missing dependency"`；而磁盘上**真实存在**的无扩展名文件、同扩展名目录、任意非贴图扩展名（即使不存在，如 `"evil.txt"` / `.json`）以及任何指向模型目录外的贴图引用（包括 `"../outside.png"`、`"../lambert2"` 等父级跳转或绝对路径）在外部 `--pmx` / `--pmx-map` 模式下（含 `assets`、`inspect`、`import`、`pma-classify`、`export-pma`、`render-frames`、`render-video` 与 `render-morph-sheet`）一律严格拒绝并汇报 `"unsafe external texture"` / `"unsafe non-texture file"`，**无论是否传入 `--allow-missing-dependencies` / `allowMissingDependencies: true` 均不放行**（`export-pma` 中的 `outside-model` 跳过路径仅适用于未启用外部 PMX 绑定的本地模式下、良性父级相对且扩展名合法的目录外贴图引用）。
 - **缺失贴图容忍（`--allow-missing-dependencies`）**：当模型缺失合法贴图或存在上述不存在的无扩展名残留引用时，可对 `inspect` 与 `import` 显式传入尾随开关：
-  - `inspect <input.pmm> <932|936> --allow-missing-dependencies`
-  - `import <input.pmm> <932|936> <scope.json> <new.ydlp> --allow-missing-dependencies`
+  - `inspect <input.pmm> <auto|932|936> --allow-missing-dependencies`
+  - `import <input.pmm> <auto|932|936> <scope.json> <new.ydlp> --allow-missing-dependencies`
   导入后 `.ydlp` 会记录缺失贴图的完整性占位摘要，后续 `info`、`feedback summary`、`splice-preview`/`splice-apply`、`observe`、`pma-classify` 与 `render-frames`（自动继承或显式 `allowMissingDependencies: true`）均可直接操作该 `.ydlp`；若此前缺失的贴图在导入后于磁盘上新增或变更，`info` 等重开检查会严格触发 `"changed dependency"`。能核对摘要不保证当前解码器可预览。外部模式下所有非业务错误（包括 I/O 与重解析点拒绝）均会脱敏，避免泄露外部库或清单路径。写出路径受工程目录约束：`advise`、`compare`、`retime-compare`、`clip-extract`、`export-pma`（目标 `.pma` 须直接保存在源 `.pmm` 或 `.ydlp` 所在模板目录内，拒绝重解析点且绝不覆盖既有文件，详见[Modern .pma 导出与角色分类](PMA.md)）、`render-frames` 与 `render-morph-sheet`（输出目录须直接位于源模板目录内）、`render-video`（输出视频及可选 `contactSheetPath` 均须直接位于源模板目录内，详见[场景创建与 Modern V2 渲染](RENDER.md)）与 `feedback preview ... --frames` 等输出均须直接保存在工程同目录。`pma-classify` 与 `export-pma` 的 JSON 输出、跳过贴图摘要（仅含 `model`/`slot`/`reason`，其中 `model` 为 PMM 角色号）及错误文本均严格去路径，零外部库路径或清单文件名泄露。
 - 新工程用 `:pmx/编号` 和 `:pmx/编号/贴图序号` 记录摘要，不持久化外部路径或清单文件名。旧工程仍用原相对键，多个角色共用的资源须保持相同内容。搬迁后可重新选择相同内容的文件。模板、模型或贴图变化时停止，保留旧版。确需更换内容时请重新导入并复核。
 - **原生 PMM 副本保留模板中的原引用**，包括原有的绝对路径。外部选择不会写进 `.ydlp`、`.ydlm` 或导出的 `.pmm`（`export-pma` 会将所需模型与贴图字节自包含打包进 `.pma`，同样不持久化外部路径或清单文件名）。独立打开原生 `.pmm` 时可能缺件或指向其他同名文件，请先核对原引用。在 Ydl.Pmm 中另读副本时再次传入前缀。
@@ -72,7 +76,7 @@ python -B sample/external_workflow.py $dll external-workflow-result
 $dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'
 python -B sample/bindings.py $dll bindings-result
 $take = 'bindings-result/project/mixed.pmm'
-$r = dotnet $dll bindings $take 932 | ConvertFrom-Json
+$r = dotnet $dll bindings $take $page | ConvertFrom-Json
 foreach ($a in $r.actors) {
     $a | Format-List index,name,record,status,modelName,sha256,unique
     ($a.bones + $a.morphs) | Where-Object { $_.issues.Count } | ConvertTo-Json -Depth 6
@@ -80,7 +84,7 @@ foreach ($a in $r.actors) {
 # 手工确认要用的文件后，按角色编号和原始记录做单次选择
 $record = ($r.actors | Where-Object index -eq 7).record
 $file = (Resolve-Path bindings-result/project/actor.pmx).Path
-dotnet $dll --pmx 7 $record $file bindings $take 932
+dotnet $dll --pmx 7 $record $file bindings $take $page
 ```
 
 示例输出保存在测试生成的 `bindings-result/report.json`。角色 7 的 `m7/b1` 有两种读法，`m7/b0` 和 `m7/b5` 争用同一个目标，角色 19 仍可逐项查看。单独换回模型后，PMM 中重复的轨道仍须核对。

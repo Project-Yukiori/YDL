@@ -91,12 +91,9 @@ static class BindingAudit
         return table;
     }
 
-    public static object Report(string input, int page, ExternalPmx? selection, CliReport? cli = null)
+    public static object Report(string input, int? page, ExternalPmx? selection, CliReport? cli = null)
     {
-        cli?.At("arguments", 2);
-        Require(page is 932 or 936, "expected 932 or 936");
-        cli?.At("open", 1);
-        var (doc, folder) = ExternalPmx.OpenTemplate(input, page, selection);
+        var (doc, folder, encoding) = ExternalPmx.OpenInput(input, page, selection);
         var actors = doc.Models.OrderBy(m => m.Index).ThenBy(ExternalPmx.Record, StringComparer.Ordinal).Select(m =>
         {
             string? chosen = selection?.FileFor(m);
@@ -113,7 +110,7 @@ static class BindingAudit
         if (cli != null)
             return new
             {
-                codePage = doc.AnsiCodePage,
+                encoding = encoding.Summary(), codePage = doc.AnsiCodePage,
                 unique = actors.All(a => a.unique),
                 actors = actors.Select(a => new
                 {
@@ -123,7 +120,7 @@ static class BindingAudit
             };
         return new
         {
-            doc.AnsiCodePage,
+            encoding, doc.AnsiCodePage,
             unique = actors.All(a => a.unique),
             actors = actors.Select(a => new
             {

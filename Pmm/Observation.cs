@@ -23,7 +23,9 @@ record ObservationRequest(int Actor, string[] Tracks, int Start, int End, bool D
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     PhysicsAuditRequest? Physics = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    FluidityAuditRequest? Fluidity = null);
+    FluidityAuditRequest? Fluidity = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool EyeLandmarks = false);
 
 static class Observation
 {
@@ -141,6 +143,7 @@ static class Observation
         if (request.Fluidity != null)
             FluidityAudit.ValidateRequest(request.Fluidity);
 
+        var eyes = request.EyeLandmarks ? new EyeLandmarks(scene, actor) : null;
         var profile = ModelProfile.Measure(scene, actor, request);
         var doc = ForPlayback(scene.Doc);
         var playbackDoc = request.Physics != null && doc.Settings.PhysicsSimulationMode != 0
@@ -169,6 +172,8 @@ static class Observation
             if (f == request.Start) playback.Seek(f);
             else playback.Advance(f, 1.0 / 30);
             bool isCutAfterPrev = cuts.Contains(f - 1);
+            var eyePoints = eyes?.Sample(playback);
+            if (eyePoints is { } points) eyes!.Add(f, points);
             var origin = reference?.Invoke(playback);
             var poses = readers.Select(read => read(playback)).ToArray();
             rhythm?.Add(poses);
@@ -188,6 +193,7 @@ static class Observation
                 using var fresh = scene.Playback(playbackDoc, bonesOnly: true);
                 fresh.Seek(f);
                 bool equal = origin == reference?.Invoke(fresh) && poses.SequenceEqual(readers.Select(read => read(fresh)));
+                if (eyes != null) equal &= eyePoints == eyes.Sample(fresh);
                 if (contact != null) equal &= measurement == contact.Sample(fresh);
                 if (intent != null)
                 {
@@ -235,7 +241,7 @@ static class Observation
             physicsOutcome != null || fluidityOutcome != null;
         object full;
         object summary;
-        if (!hasM13a)
+        if (!hasM13a && eyes == null)
         {
             full = morphSafety == null
                 ? intent != null
@@ -272,6 +278,7 @@ static class Observation
         else
         {
             var fullDict = new Dictionary<string, object?> { ["observation"] = report };
+            if (eyes != null) fullDict["eyeLandmarks"] = eyes.Report();
             if (intent != null) fullDict["poseIntent"] = intent.Report();
             if (contact != null) fullDict["contact"] = contact.Report();
             if (rhythm != null) fullDict["rhythm"] = rhythm.Report();
@@ -299,6 +306,7 @@ static class Observation
                 ["hasContact"] = contact != null,
                 ["hasPoseIntent"] = intent != null
             };
+            if (eyes != null) summaryDict["eyeLandmarks"] = eyes.Summary();
             if (morphSafety != null) summaryDict["hasMorphSafety"] = true;
             if (anatomyOutcome != null)
             {

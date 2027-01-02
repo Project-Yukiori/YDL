@@ -1,5 +1,7 @@
 # Yukiori Director Language
 
+[创作前后核对原始键与眼位](Pmm/READBACK.md) 从 PMM 编码诊断开始，直接查邻键、局部四元数和入段曲线，再用同帧眼中点复查动作。
+
 [普通命令的结构化结果](CLI_REPORT.md) 可选 `--report-v1`，统一读取执行状态、确认值与错误位置。
 
 [延后笑容和重采样手臂](Pmm/KEYS.md) 直接增删 PMM 的局部骨骼和表情记录。

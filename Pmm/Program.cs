@@ -13,7 +13,7 @@ try
 {
     var selection = ExternalPmx.Read(ref args, cli);
     cli?.Select(args,
-        "import-vmd", "export-vmd", "assets", "inspect", "import", "info",
+        "import-vmd", "export-vmd", "keys", "assets", "inspect", "import", "info",
         "diagnose", "preview", "apply", "compare", "undo", "export",
         "pma-classify", "export-pma", "init-pmm", "render-frames", "render-video", "video-presets", "render-morph-sheet",
         "bindings", "legacy-inspect", "observe", "camera", "blend", "seam", "impact", "retime-expression",
@@ -22,24 +22,24 @@ try
     if (args is ["mcp", ..]) return McpServer.Run(args[1..], selection);
     if (args is ["feedback", ..]) return FeedbackCli.Run(args[1..], selection);
 
-    int Page(string page)
+    int? InputPage(string page, bool allowAuto = true)
     {
         cli?.At("arguments", 2);
-        int value = int.Parse(page);
+        int? value = allowAuto && page == "auto" ? null : int.Parse(page);
+        Require(value is null or 932 or 936, "expected auto, 932 or 936");
         cli?.At("open", 1);
         return value;
     }
 
     void Inspect(Template template)
     {
-        var inspection = template.Inspect();
-        if (cli == null) Print(inspection);
+        if (cli == null) Print(template.Inspect());
         else if (template.MissingTextureCount > 0)
             cli.Success(new { sha256 = Hash(template.Bytes), actorCount = template.Doc.Models.Count,
                 trackCount = template.Tracks.Count, codePage = template.Doc.AnsiCodePage,
-                missingDependencies = template.MissingTextureCount });
+                encoding = template.TextEvidence.Summary(), missingDependencies = template.MissingTextureCount });
         else cli.Success(new { sha256 = Hash(template.Bytes), actorCount = template.Doc.Models.Count,
-            trackCount = template.Tracks.Count, codePage = template.Doc.AnsiCodePage });
+            trackCount = template.Tracks.Count, codePage = template.Doc.AnsiCodePage, encoding = template.TextEvidence.Summary() });
     }
 
     switch (args)
@@ -134,23 +134,27 @@ try
             break;
         case ["legacy-inspect", _, _]:
         case ["legacy-inspect", _, _, _]:
-            var legacy = LegacyInspect.Read(args[1], Page(args[2]), args.Length == 4 ? args[3] : null, cli);
+            var legacy = LegacyInspect.Read(args[1], InputPage(args[2], allowAuto: false)!.Value, args.Length == 4 ? args[3] : null, cli);
             if (cli == null) Print(legacy);
             else cli.Success(legacy);
             break;
+        case ["keys", _, _]:
+        case ["keys", _, _, _]:
+            KeyReadback.Run(args, args.Length == 4 ? InputPage(args[2]) : null, selection, cli);
+            break;
         case ["bindings", var input, var page]:
-            var bindings = BindingAudit.Report(input, Page(page), selection, cli);
+            var bindings = BindingAudit.Report(input, InputPage(page), selection, cli);
             if (cli == null) Print(bindings);
             else cli.Success(bindings);
             break;
         case ["assets", var input, var page]:
-            var inventory = ExternalPmx.Inventory(input, Page(page), selection, cli != null);
+            var inventory = ExternalPmx.Inventory(input, InputPage(page), selection, cli != null);
             if (cli == null) Print(inventory);
             else cli.Success(inventory);
             break;
         case ["inspect", _, _]:
         case ["inspect", _, _, "--allow-missing-dependencies"]:
-            Inspect(new Template(args[1], Page(args[2]), selection: selection,
+            Inspect(new Template(args[1], InputPage(args[2]), selection: selection,
                 allowMissingDependencies: args.Length == 4));
             break;
         case ["import", _, _, _, _]:
@@ -159,7 +163,7 @@ try
             bool allowMissing = args.Length == 6;
             cli?.At("arguments", 1);
             Require(Path.GetExtension(importInput).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
-            var source = new Template(importInput, Page(importPage), selection: selection,
+            var source = new Template(importInput, InputPage(importPage), selection: selection,
                 allowMissingDependencies: allowMissing);
             cli?.At("scope", 3, jsonInput: true);
             var scope = Load<Scope>(importPolicy);
@@ -404,9 +408,19 @@ try
         case ["pipeline-apply", _, _, _, _]:
             Pipeline.Run(args, selection, cli);
             break;
-        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] [--pmx-map manifest.json ...] assets pmm page | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | vmd-copy project request.json token --accept-loss new.vmd [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | pipeline-preview project pipeline.json | pipeline-apply project pipeline.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page [--allow-missing-dependencies] | import pmm page scope.json new.ydlp [--allow-missing-dependencies] | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm | pma-classify project | pma-classify pmm page | export-pma project new.pma [--physics Bullet|BepuMmd|Bepu] [--style id] [--model-style actor=id] [--role actor=spec] [--model-header actor=name] [--indoor-lights] [--allow-missing-dependencies] [--verify] | export-pma pmm page new.pma [options...] | init-pmm recipe.json new.pmm [--emit-pmx-map new.json] | render-frames project|pma request.json newDir | render-frames pmm page request.json newDir | render-video project|pma request.json new.mp4|.avi | render-video pmm page request.json new.mp4|.avi | video-presets [project|pma] | video-presets pmm page | render-morph-sheet model.pmx|project.ydlp request.json output | render-morph-sheet pmm page request.json output");
+        default: throw new ArgumentException("[--pmx actor record absolute-file.pmx ...] [--pmx-map manifest.json ...] keys project query.json | keys pmm auto|932|936 query.json | assets pmm auto|932|936 | bindings pmm page | legacy-inspect pmm page [metadata.json] | vmd-draft project source.vmd request.json new.json | vmd-preview project request.json [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | vmd-copy project request.json token --accept-loss new.vmd [--model-header shortName] [--codepage 932|936] [--skip-unencodable-tracks] | import-vmd vmd new.ydlp [locks.json] | export-vmd project new.vmd [--motion-only] | solve-preview project request.json | solve-apply project request.json token new.ydlp | splice-preview project request.json | splice-apply project request.json token new.ydlp | pipeline-preview project pipeline.json | pipeline-apply project pipeline.json token new.ydlp | retime-preview project timing.json | retime-expression project timing.json query.json | retime-compare project timing.json token newDir selection.json | retime-apply project timing.json token new.ydlp | inspect pmm page [--allow-missing-dependencies] | import pmm page scope.json new.ydlp [--allow-missing-dependencies] | impact-sample new.pmm | feedback-sample new.pmm | feedback summary|query-range|audit|preview|confirm ... | layers-preview project scene.ydl | layers-apply project scene.ydl token new.ydlp | clip-list folder | clip-extract project request new.ydlm | clip-preview project clip placement | clip-apply project clip placement token new.ydlp | grip-sample new.pmm middle|tail | grip-preview project request.json | grip-apply project request.json token output | detach-sample new.pmm parent-first|child-first | detach-preview project request.json | detach-apply project request.json token output | handoff-sample new.pmm | handoff-preview project snapshot scene.ydl | handoff-apply project snapshot scene.ydl token output | continuity-sample new.pmm | snapshot project shot.json | continuity project snapshot nextProject nextSnapshot seam.json | shot-preview project snapshot patch | shot-apply project snapshot patch token output | camera-sample new.pmm | contact-sample new.pmm | rhythm-sample new.pmm natural|shuffle|slide | camera project request.json | blend project request.json | observe project request.json | info project | seam project request.json | diagnose project | advise project intent.json new.json | preview project edits.json | impact project edits.json selection.json | compare project edits.json token newDir 20,30,34 | apply project edits.json token new.ydlp | undo project revision new.ydlp | export project new.pmm | pma-classify project | pma-classify pmm page | export-pma project new.pma [--physics Bullet|BepuMmd|Bepu] [--style id] [--model-style actor=id] [--role actor=spec] [--model-header actor=name] [--indoor-lights] [--allow-missing-dependencies] [--verify] | export-pma pmm page new.pma [options...] | init-pmm recipe.json new.pmm [--emit-pmx-map new.json] | render-frames project|pma request.json newDir | render-frames pmm page request.json newDir | render-video project|pma request.json new.mp4|.avi | render-video pmm page request.json new.mp4|.avi | video-presets [project|pma] | video-presets pmm page | render-morph-sheet model.pmx|project.ydlp request.json output | render-morph-sheet pmm page request.json output");
     }
     return 0;
+}
+catch (PmmText.Failure ex)
+{
+    if (cli != null)
+    {
+        cli.At("encoding", 2);
+        return cli.Fail(ex);
+    }
+    Console.Error.WriteLine(System.Text.Encoding.UTF8.GetString(Encode(new { error = ex.Message, encoding = ex.Detail })));
+    return 1;
 }
 catch (Exception ex) when (cli != null)
 {
