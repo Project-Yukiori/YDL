@@ -47,13 +47,22 @@ static class Clock
         return false;
     }
 
-    public static Dictionary<string, PmmKeyframe[]> Tracks(Template source)
+    public static Dictionary<string, PmmKeyframe[]> Tracks(Template source) =>
+        Tracks(source.Doc, new(source.Tracks));
+
+    public static Dictionary<string, PmmKeyframe[]> Tracks(PmmDocument doc)
     {
-        var tracks = new Dictionary<string, PmmKeyframe[]>(source.Tracks);
+        var tracks = new Dictionary<string, PmmKeyframe[]>();
+        foreach (var m in doc.Models) AddModelTracks(tracks, m);
+        AddCameraTrack(tracks, doc);
+        return Tracks(doc, tracks);
+    }
+
+    static Dictionary<string, PmmKeyframe[]> Tracks(PmmDocument doc, Dictionary<string, PmmKeyframe[]> tracks)
+    {
         void Add(string name, PmmKeyframe initial, IEnumerable<PmmKeyframe> extra) =>
             tracks.Add(name, extra.Prepend(initial).OrderBy(k => k.Frame).ToArray());
 
-        var doc = source.Doc;
         foreach (var model in doc.Models)
             Add($"m{model.Index}/state", model.InitialModelKeyframe, model.ModelKeyframes);
         foreach (var a in doc.Accessories)

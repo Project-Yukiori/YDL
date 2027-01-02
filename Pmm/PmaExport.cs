@@ -1505,7 +1505,8 @@ static class PmaExport
             }
 
             var purpose = finalPurposes[m.Index];
-            string displayName = string.IsNullOrWhiteSpace(m.Name.Value) ? $"Model {m.Index}" : m.Name.Value;
+            string displayName = PmmText.Display(m.Name);
+            if (string.IsNullOrWhiteSpace(displayName)) displayName = $"Model {m.Index}";
 
             var item = layout.Add(displayName, fullPmxPath, purpose.Role, restScene);
             lighting.SetModelRole(item.Key, purpose.Role, purpose.EnvironmentIndoor, purpose.PhysicalStage);

@@ -8,10 +8,11 @@ static class BindingAudit
     public sealed record Row(string Id, PmmString Raw, IReadOnlyList<PmmNameCandidate> Meanings,
         Target[] Candidates, string? Previous, LocalAxisBasis? LocalAxis = null)
     {
+        public string DisplayName => Meanings is [var only] ? only.Value : Raw.Value;
         public string RawHex => Convert.ToHexString(Raw.RawBytes.ToArray());
         public object Readings => Meanings.Select(c => new { page = c.AnsiCodePage, name = c.Value });
-        public Template.Binding? Binding { get; } = Candidates is [var match] && Previous == null
-            ? new(Id, Raw.Value, match.Index, match.Name, LocalAxis) : null;
+        public Template.Binding? Binding => Candidates is [var match] && Previous == null
+            ? new(Id, DisplayName, match.Index, match.Name, LocalAxis) : null;
         public int DistinctCandidateNames => Candidates.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count();
         public bool IsAmbiguousEncoding => Candidates.Length > 1 && DistinctCandidateNames > 1;
         public bool IsDuplicateOnly => Binding == null && Candidates.Length > 0 && DistinctCandidateNames == 1;
@@ -19,7 +20,7 @@ static class BindingAudit
         // The first-error CLI contract predates the full report.
         public object Failure(int actor) => new
         {
-            actor, id = Id, name = Raw.Value, rawHex = RawHex, readings = Readings,
+            actor, id = Id, name = DisplayName, rawHex = RawHex, readings = Readings,
             candidates = Candidates.Select(c => new { name = c.Name, index = c.Index }), previous = Previous
         };
     }
@@ -82,7 +83,7 @@ static class BindingAudit
             if (issues.Count > 0) affected++;
             return new
             {
-                row.Id, name = row.Raw.Value, row.RawHex, row.Readings, issues, row.Previous,
+                row.Id, name = row.DisplayName, row.RawHex, row.Readings, issues, row.Previous,
                 binding = issues.Count == 0 ? row.Binding : null,
                 candidates = model == null ? Array.Empty<object>() : row.Candidates.Select(c => Describe(model, kind, c)).ToArray()
             };
@@ -91,12 +92,9 @@ static class BindingAudit
         return table;
     }
 
-    public static object Report(string input, int page, ExternalPmx? selection, CliReport? cli = null)
+    public static object Report(string input, int? page, ExternalPmx? selection, CliReport? cli = null)
     {
-        cli?.At("arguments", 2);
-        Require(page is 932 or 936, "expected 932 or 936");
-        cli?.At("open", 1);
-        var (doc, folder) = ExternalPmx.OpenTemplate(input, page, selection);
+        var (doc, folder, encoding) = ExternalPmx.OpenInput(input, page, selection);
         var actors = doc.Models.OrderBy(m => m.Index).ThenBy(ExternalPmx.Record, StringComparer.Ordinal).Select(m =>
         {
             string? chosen = selection?.FileFor(m);
@@ -105,7 +103,7 @@ static class BindingAudit
             var morphs = Table(m.Index, "f", m.MorphNames, pmx, pmx?.Morphs.Select(f => f.Name), out bool morphsOk, out int morphIssueCount);
             return new
             {
-                m.Index, name = m.Name.Value, record = ExternalPmx.Record(m), external = chosen != null,
+                m.Index, name = PmmText.Display(m.Name), record = ExternalPmx.Record(m), external = chosen != null,
                 status, sha256, modelName = pmx?.Name, unique = bonesOk && morphsOk, bones, morphs,
                 boneCount = bones.Length, boneIssueCount, morphCount = morphs.Length, morphIssueCount
             };
@@ -113,7 +111,7 @@ static class BindingAudit
         if (cli != null)
             return new
             {
-                codePage = doc.AnsiCodePage,
+                encoding = encoding.Summary(), codePage = doc.AnsiCodePage,
                 unique = actors.All(a => a.unique),
                 actors = actors.Select(a => new
                 {
@@ -123,7 +121,7 @@ static class BindingAudit
             };
         return new
         {
-            doc.AnsiCodePage,
+            encoding, doc.AnsiCodePage,
             unique = actors.All(a => a.unique),
             actors = actors.Select(a => new
             {

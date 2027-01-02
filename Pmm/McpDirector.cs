@@ -556,7 +556,7 @@ internal sealed class McpDirector : IMcpBridge
         actors = scene.Doc.Models.Select(m => new
         {
             m.Index,
-            name = m.Name.Value,
+            name = PmmText.Display(m.Name),
             pmxName = scene.Models[m.Index].Model.Name,
             modelSha256 = ModelProfile.ModelHash(scene, m.Index),
             bones = m.BoneNames.Select((_, i) => scene.Bound($"m{m.Index}/b{i}")).ToArray(),
@@ -568,7 +568,7 @@ internal sealed class McpDirector : IMcpBridge
         accessories = scene.Doc.Accessories.Select(a => new
         {
             a.Index,
-            name = a.Name.Value,
+            name = PmmText.Display(a.Name),
             sha256 = AccessoryHash(scene, a),
             visible = a.Visible || a.InitialKeyframe.Visible || a.Keyframes.Any(k => k.Visible)
         }).ToArray(),
@@ -623,7 +623,7 @@ internal sealed class McpDirector : IMcpBridge
                     actors = scene.Doc.Models.Select(m => new
                     {
                         index = m.Index,
-                        name = m.Name.Value,
+                        name = PmmText.Display(m.Name),
                         pmxName = scene.Models[m.Index].Model.Name,
                         modelSha256 = ModelProfile.ModelHash(scene, m.Index),
                         boneCount = m.BoneNames.Count,
@@ -632,7 +632,7 @@ internal sealed class McpDirector : IMcpBridge
                     accessories = scene.Doc.Accessories.Select(a => new
                     {
                         index = a.Index,
-                        name = a.Name.Value,
+                        name = PmmText.Display(a.Name),
                         sha256 = AccessoryHash(scene, a)
                     }).ToArray(),
                     clips = book.History.Where(s => s.Clip != null)

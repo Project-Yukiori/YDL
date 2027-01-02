@@ -74,7 +74,7 @@ sealed class ExternalPmx
             }
         }
         cli?.At("arguments");
-        Require(args is ["video-presets", ..] or ["assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
+        Require(args is ["video-presets", ..] or ["keys" or "assets" or "bindings" or "inspect" or "import" or "info" or "seam" or "diagnose" or "observe" or "blend" or "advise" or
             "retime-preview" or "retime-expression" or "retime-compare" or "retime-apply" or "splice-preview" or "splice-apply" or
             "pipeline-preview" or "pipeline-apply" or "preview" or "impact" or "compare" or "apply" or "undo" or "export" or
             "pma-classify" or "export-pma" or "render-frames" or "render-video" or "render-morph-sheet" or
@@ -212,30 +212,36 @@ sealed class ExternalPmx
     // Missing parts do not stop preflight. Never search for alternatives.
     internal static (PmmDocument Doc, string Folder) OpenTemplate(string input, int page, ExternalPmx? selection)
     {
+        var (doc, folder, _) = OpenInput(input, page, selection);
+        return (doc, folder);
+    }
+
+    internal static (PmmDocument Doc, string Folder, PmmText Encoding) OpenInput(string input, int? page, ExternalPmx? selection)
+    {
         var path = Path.GetFullPath(input);
         Require(Path.GetExtension(path).Equals(".pmm", StringComparison.OrdinalIgnoreCase), "expected PMM template");
         AssetPathSafety.RejectReparsePoints(path);
         var folder = Path.GetDirectoryName(path)!;
-        var doc = Parse(File.ReadAllBytes(path), page);
+        var (doc, encoding) = PmmText.Read(File.ReadAllBytes(path), page);
         selection?.Validate(doc, folder);
-        return (doc, folder);
+        return (doc, folder, encoding);
     }
 
-    public static object Inventory(string input, int page, ExternalPmx? selection, bool summary = false)
+    public static object Inventory(string input, int? page, ExternalPmx? selection, bool summary = false)
     {
-        var (doc, folder) = OpenTemplate(input, page, selection);
+        var (doc, folder, encoding) = OpenInput(input, page, selection);
         var actors = doc.Models.Select(m =>
         {
             string? chosen = selection?.FileFor(m);
             var native = ModelTexturePath.Resolve(folder, m.Path.Value);
-            return new { m.Index, name = m.Name.Value, record = Record(m), file = Path.GetFileName(m.Path.Value),
+            return new { m.Index, name = PmmText.Display(m.Name), record = Record(m), file = Path.GetFileName(m.Path.Value),
                 native = Status(native), external = chosen != null, candidate = Candidate(chosen ?? native, chosen != null) };
         }).ToArray();
-        if (summary) return new { actors = actors.Select(a => new { index = a.Index, a.record, a.native, a.external }) };
+        if (summary) return new { encoding = encoding.Summary(), actors = actors.Select(a => new { index = a.Index, a.record, a.native, a.external }) };
         var other = doc.Accessories.Select(a => a.Path)
             .Concat([doc.Settings.AudioPath, doc.Settings.VideoPath, doc.Settings.ImagePath])
             .Where(p => p.Value.Length != 0)
             .Select(p => new { file = Path.GetFileName(p.Value), status = Status(ModelTexturePath.Resolve(folder, p.Value)) });
-        return new { actors, other, notice = Notice };
+        return new { encoding, actors, other, notice = Notice };
     }
 }

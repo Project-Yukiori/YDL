@@ -31,8 +31,13 @@ sealed class ShotState
     readonly Dictionary<string,(PmmMorphKeyframe[] Keys,MmdMorphMotionAdapter Read)> faces = new();
     readonly Dictionary<int,Contact[]> probes = new();
 
-    public ShotState(Template scene, Shot shot)
+    readonly Dictionary<int, string> accessoryNames;
+    public string AccessoryName(int index) => accessoryNames[index];
+
+    public ShotState(Template scene, Shot shot, bool legacyNames)
     {
+        accessoryNames = scene.Doc.Accessories.ToDictionary(a => (int)a.Index,
+            a => legacyNames ? a.Name.Value : PmmText.Display(a.Name));
         this.scene = scene;
         this.shot = shot;
         Require(shot.Cast != null && shot.Cast.All(c => c != null), "incomplete or duplicate cast");
@@ -215,7 +220,7 @@ sealed class ShotState
             var parent = pose.ParentModelIndex<0 ? Matrix4x4.Identity :
                 play.GetBoneWorldTransform(pose.ParentModelIndex,pose.ParentBoneIndex);
             world[id] = World(PmmAccessoryScene.WorldTransform(pose,parent));
-            bindings[id] = new { a.Name.Value, pose.ParentModelIndex, pose.ParentBoneIndex,
+            bindings[id] = new { value = AccessoryName(a.Index), pose.ParentModelIndex, pose.ParentBoneIndex,
                 pose.Visible, pose.Opacity, pose.Scale, a.AddBlendEnabled };
         }
         world["camera"] = World(Observation.Camera(play).World!.Value);

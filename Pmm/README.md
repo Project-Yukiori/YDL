@@ -1,6 +1,8 @@
 # 用已有 PMM 调整一段表演
 
-[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖全部 36 条 `Ydl.Pmm` 命令，包括新建工程（`init-pmm`）、导入导出、原子事务流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、Modern V2 帧、视频与表情图谱渲染及预设查询（`render-frames` / `render-video` / `video-presets` / `render-morph-sheet`）、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查。
+[动手前先读原键、邻键和眼位](READBACK.md)。从 `assets scene.pmm auto` 开始，用 `keys` 核对局部旋转和曲线，用 `observe` 的 `eyeLandmarks` 区分眼中点与控制骨，再复查改稿。
+
+[结构化命令结果](../CLI_REPORT.md) 介绍如何在显式 PMX 选择（`--pmx` / `--pmx-map`）前启用 `--report-v1`，现已覆盖37 条 `Ydl.Pmm` 命令，包括新建工程（`init-pmm`）、导入导出、原子事务流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、Modern V2 帧、视频与表情图谱渲染及预设查询（`render-frames` / `render-video` / `video-presets` / `render-morph-sheet`）、观测、构图、组合表情、曲线接缝、空间影响、重定时（含表情过渡）、FK 求解、VMD 往返、绑定审计与旧版 PMM 0001 检查。
 
 [扩展骨骼与镜头通道](CHANNELS.md) 说明骨骼位移 `y`/`z`、曲线 `curveY`/`curveZ`/`curveRotation` 以及镜头旋转 `rotX`/`rotY`/`rotZ`、`fov`、`perspective`、`easeRotation`、`easeFov` 的原生字节编辑规则。
 
@@ -28,7 +30,7 @@
 
 [表情安全分析与目录图谱](MORPH_SAFETY.md) 说明纯几何、模型无关的面部表情聚类与风险审计（零表情名黑名单：`Group` / PMX 2.1 `Flip` 静态并集编目 + `SelectFlipSlot` 精确时间线求值、`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`、去均值连通岛混合虹膜 `PUPIL_SCALE_RISK` / 巩膜纵向扩张 `EYE_WIDEN_RISK`（`[WIDEN]` / `EYE_WIDEN_CAUTION`） / `EYE_OVERLAY_OR_SWAP` / `SPARSE_HEAD_OVERLAY`、洁净短交叉淡变 `crossfadeTransitions` 自动降级、`observe.morphSafety`、`blend` 增量摘要与 `render-morph-sheet` 的 `morph-sheet.json` 图谱工作流）。
 
-Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、原子流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、帧/视频/表情图谱渲染与预设查询（`render-frames` / `render-video` / `video-presets` / `render-morph-sheet`）、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 等全部 53 条工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
+Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑。此文件采用 YDL-PMM/1 外部模板格式，保管时需同时保留原 PMM 和项目内素材的相对位置。模型库独立存放时可用 `--pmx` 或 `--pmx-map` [逐角色或按清单指定外部 PMX](RELINK.md)，覆盖导入、原子流水线（`pipeline-preview` / `pipeline-apply`）、PMA 分类与导出、帧/视频/表情图谱渲染与预设查询（`render-frames` / `render-video` / `video-presets` / `render-morph-sheet`）、观测、相机、求解、分层、连续性、VMD 复制与草稿回填（`vmd-draft`）、解绑、换手、交接、动作库、返修反馈与本地 MCP 及 `keys` 工程查询等工作流命令。根目录 Ydl 命令使用的 YDLP1 是独立的内嵌格式。两个入口不能互换。
 
 [从 VMD 提取普通补丁](../VMD.md#从-vmd-提取普通-pmm-补丁) 支持本地与 `--pmx`/`--pmx-map` 外部 PMX 工程，可预览并采用选定内部键的局部值。
 
@@ -83,7 +85,7 @@ python -B sample/yukiori_render.py yukiori-render-result
 
 ## 手动审阅和另存
 
-以下使用已生成的样例目录。自己的工程先按实际编码页运行 inspect，核对模型号、轨道、依赖与帧号，再另写 scope 和 intent。缺件或无法精确回写时停止。仅处理可信本地目录，操作期间保持工程和素材不变，使用新文件名。
+以下使用已生成的样例目录。自己的工程先用 `assets scene.pmm auto` 核对编码，再按实际编码页运行 inspect，核对模型号、轨道、依赖与帧号，再另写 scope 和 intent。缺件或无法精确回写时停止。仅处理可信本地目录，操作期间保持工程和素材不变，使用新文件名。
 
 ```powershell
 $dll = 'Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll'

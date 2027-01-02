@@ -297,6 +297,13 @@ internal static class RigRoles
     static string NormalizeName(string? value) =>
         NormalizeRawPreservingCase(value).ToLowerInvariant();
 
+    internal static string? LandmarkRole(string? name)
+    {
+        if (!AliasLookup.TryGetValue(NormalizeName(name), out var match)) return null;
+        // “eye center” alone does not establish that a bone controls both eyes.
+        return match is ("eyes", 1) ? null : match.Role;
+    }
+
     static bool ContainsBoundedAsciiToken(string text, string token)
     {
         int start = 0;

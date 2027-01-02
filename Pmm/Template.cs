@@ -50,13 +50,19 @@ sealed class Template
 
     public Template Rebuild(byte[] data) => new(FileName, Doc.AnsiCodePage, data, selection, Files, AllowMissingDependencies);
 
-    public Template(string path, int page, byte[]? data = null, ExternalPmx? selection = null,
+    readonly PmmText? inputText;
+    public PmmText TextEvidence => inputText ?? (PmmText.Analyze(Doc, Doc.AnsiCodePage) with { CodePage = Doc.AnsiCodePage });
+
+    public Template(string path, int? page, byte[]? data = null, ExternalPmx? selection = null,
         Dictionary<string, string>? expected = null, bool allowMissingDependencies = false)
     {
         FileName = Path.GetFullPath(path);
         AssetPathSafety.RejectReparsePoints(FileName);
         Bytes = data ?? File.ReadAllBytes(FileName);
-        Doc = Parse(Bytes, page);
+        if (data == null && expected == null)
+            (Doc, inputText) = PmmText.Read(Bytes, page);
+        else
+            Doc = Parse(Bytes, page ?? throw new InvalidDataException("expected saved code page"));
         AllowMissingDependencies = allowMissingDependencies;
         string folder = Path.GetDirectoryName(FileName)!;
         this.selection = selection;
@@ -136,13 +142,10 @@ sealed class Template
             var (model, asset) = LoadModel(m);
             Bind(m.Index, "b", m.BoneNames, model.Bones.Select(b => b.Name), model.Bones);
             Models.Add(m.Index, (model, asset));
-            foreach (var group in PmmMotionAdapter.ResolveTracks(m.InitialBoneKeyframes, m.BoneKeyframes, m.BoneNames.Count, "bone").GroupBy(x => x.Track))
-                Add($"m{m.Index}/b{group.Key}", group.Select(x => x.Key));
-            foreach (var group in PmmMotionAdapter.ResolveTracks(m.InitialMorphKeyframes, m.MorphKeyframes, m.MorphNames.Count, "morph").GroupBy(x => x.Track))
-                Add($"m{m.Index}/f{group.Key}", group.Select(x => x.Key));
+            AddModelTracks(Tracks, m);
             BindMorphs(m, model.Morphs.Select(f => f.Name));
         }
-        Add("camera", Doc.Camera.Keyframes.Prepend(Doc.Camera.InitialKeyframe));
+        AddCameraTrack(Tracks, Doc);
         foreach (var accessory in Doc.Accessories) TrackLocal(accessory.Path.Value);
         foreach (var media in new[] { Doc.Settings.AudioPath, Doc.Settings.VideoPath, Doc.Settings.ImagePath })
             if (media.Value.Length != 0) TrackLocal(media.Value);
@@ -177,7 +180,7 @@ sealed class Template
             return new
             {
                 id,
-                name = row.Raw.Value,
+                name = row.DisplayName,
                 ambiguous = true,
                 candidates = row.Candidates.Select(c => new { name = c.Name, index = c.Index }).ToArray()
             };
@@ -238,17 +241,29 @@ sealed class Template
         }
     }
 
-    void Add(string id, IEnumerable<PmmKeyframe> keys)
+    internal static void AddCameraTrack(Dictionary<string, PmmKeyframe[]> tracks, PmmDocument doc) =>
+        Add(tracks, "camera", doc.Camera.Keyframes.Prepend(doc.Camera.InitialKeyframe));
+
+    internal static void AddModelTracks(Dictionary<string, PmmKeyframe[]> tracks, PmmModel m)
+    {
+        foreach (var group in PmmMotionAdapter.ResolveTracks(m.InitialBoneKeyframes, m.BoneKeyframes, m.BoneNames.Count, "bone").GroupBy(x => x.Track))
+            Add(tracks, $"m{m.Index}/b{group.Key}", group.Select(x => x.Key));
+        foreach (var group in PmmMotionAdapter.ResolveTracks(m.InitialMorphKeyframes, m.MorphKeyframes, m.MorphNames.Count, "morph").GroupBy(x => x.Track))
+            Add(tracks, $"m{m.Index}/f{group.Key}", group.Select(x => x.Key));
+    }
+
+    static void Add(Dictionary<string, PmmKeyframe[]> tracks, string id, IEnumerable<PmmKeyframe> keys)
     {
         var ordered = keys.OrderBy(k => k.Frame).ToArray();
         Require(ordered.Select(k => k.Frame).Distinct().Count() == ordered.Length, "duplicate frame " + id);
-        Tracks.Add(id, ordered);
+        tracks.Add(id, ordered);
     }
 
     sealed record InspectionReport(
         int Version,
         string? ExternalNotice,
         int AnsiCodePage,
+        PmmText Encoding,
         string Sha256,
         Dictionary<string, string> Dependencies,
         IEnumerable<object> Actors,
@@ -271,12 +286,13 @@ sealed class Template
         Doc.Version,
         selection == null ? null : ExternalPmx.Notice,
         Doc.AnsiCodePage,
+        TextEvidence,
         Hash(Bytes),
         Files,
         Doc.Models.Select(m => (object)new
         {
             m.Index,
-            name = m.Name.Value,
+            name = PmmText.Display(m.Name),
             bones = m.BoneNames.Select((n, i) => bindings[$"m{m.Index}/b{i}"]),
             morphs = m.MorphNames.Select((n, i) => InspectMorphRow(m.Index, i)),
             ikKeys = m.ModelKeyframes.Count + 1,
