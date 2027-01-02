@@ -43,14 +43,14 @@
 - **`"off"`**：纯运动学求值，不启动刚体物理，输出中汇报 `"physicsBackend": "off"`。
 - **`preRollFrames`**（整数，默认 `0`，范围 `0..300`）：按源时间轴每秒 30 帧预跑，视频从首个输出帧回推，单帧渲染从各目标帧分别回推。早于第 0 帧的部分保持第 0 帧姿态，每帧额外进行 4 个物理步，不移动镜头或输出时间戳。视频的 `simulationTicks` 包括这些步数；当 `physicsMode == "off"` 且 `preRollFrames > 0` 时直接拒绝。
 
-### 3. 室内面光源自动合成（`--indoor-lights` / `indoorLights`）
+### 3. 室内自动布光
 
-在 `export-pma` 中传入 `--indoor-lights`，或在 `render-frames` / `render-video` 请求 JSON 中设置 `"indoorLights": true` 时：
+`export-pma` 的 `--indoor-lights` 与 `render-frames`、`render-video` 的 `"indoorLights": true` 使用同一套布光。默认关闭。导出会将灯保存到新 PMA，渲染只改本次会话。已保存的灯即使不开此选项也会生效。
 
-1. 扫描场景中所有分类为室内环境（`Role == Environment` 且 `EnvironmentIndoor == true`，包括自动分类或 `roles` 覆盖）的模型，计算室内世界包围盒，并收集角色（优先 `Character`）的世界焦点位置；
-2. 若当前场景尚无任何原生灯光，围绕角色焦点（无角色时取室内中心 `50% × 50%` 区域）对室内网格执行 `5×5` 垂直射线投射，求得实际地坪与**最低内天花板高度**（忽略上方外屋顶/尖顶壳层），随后在内天花板严格下方按房间长宽比与焦点分布自动合成 **`1..4` 盏暖色 `SceneLightKind.Area` 区域光**（垂直照向地面，仅将离角色焦点最近的主光开启阴影投射，无焦点时取中间灯）；
-3. 若场景环境光强度 `environmentStrength < 0.20`，保守抬升至 `0.22`，避免封闭室内画面全黑或过曝；
-4. 若场景中无室内模型或已存在手工灯光，则不做修改，返回 `"indoorLightsAdded": 0`。
+1. 仅对分类或手动指定为 `Environment` 且 `EnvironmentIndoor == true` 的舞台布光。已有任何原生灯（包括已关闭的灯）就不再追加。
+2. 按初始角色位置和局部地坪确定固定世界焦点。无角色时可用其他非环境对象，均缺失时从舞台中心或大型舞台的原点附近采样。镜头运动不会重排灯位。
+3. 仅将室内舞台几何交给 `Yukiori.Core.StageLightLayout.Create`。空间足够时生成投影的斜向主光（`Spot`）、不投影的柔和补光（`Area`）和按覆盖需要分布的次级聚光灯。没有安全斜照路径时使用区域光。沿用局部层高限制以排除外层天空盒，预留一个角色补光名额，最多新增 31 盏灯。
+4. `indoorLightsAdded` 只统计本次新增的灯。成功添加且 `environmentStrength < 0.20` 时才将其提升至 `0.22`，保留曝光。无可用灯位时返回 `0`。
 
 ### 4. Modern V2 渲染管线对齐与安全校验
 
@@ -226,7 +226,7 @@ dotnet $dll --report-v1 --pmx-map scene/pmx-map.json render-frames scene/take.pm
 | `modelStyles` | `object` | 无 | `{ "<actorIndex>": "<styleId>" }` 逐角色风格覆盖 |
 | `roles` | `object` | 无 | `{ "<actorIndex>": "<roleSpec>" }` 逐角色分类覆盖（同 `export-pma --role`） |
 | `modelHeaders` | `object` | 自动合成短头 | `{ "<actorIndex>": "<shortName>" }` 逐角色 VMD 20 字节头覆盖（适用于 `.pmm`/`.ydlp`）。省略或未覆盖某角色且原模型名超 20 字节/不可编码时，自动为内部临时 `.pma` 合成安全短 VMD 头名；若显式传入无效或超长值则拒绝并在错误中指明 `modelHeaders`（而非 `--model-header`） |
-| `indoorLights` | `bool` | `false` | 为室内环境自动合成 `1..4` 盏天棚 `Area` 区域光 |
+| `indoorLights` | `bool` | `false` | 按室内舞台几何自动布光，保留已有原生灯 |
 | `allowMissingDependencies` | `bool` | `false` | 允许缺失/越界贴图（含不存在的无扩展名残留名如 `"lambert2"`）留空（适用于 `.pmm`/`.ydlp`；由 `import ... --allow-missing-dependencies` 生成的 `.ydlp` 亦可直接配合渲染） |
 | `contactSheet` | `bool` | `false` | 为所有渲染帧额外拼接输出 `contact_sheet.png` |
 

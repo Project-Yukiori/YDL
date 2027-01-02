@@ -6,7 +6,7 @@ Covers 5 comprehensive test suites using 100% self-authored synthetic PMX/TGA/PN
    CP932 rotationQuat recipes, --emit-pmx-map parity, byte-exact roundtrip, inspect/bindings/import/
    pma-classify compatibility, plus full negative rejection matrix.
 2. export-pma: --verify --physics BepuMmd --indoor-lights (real managed BepuMmd runtime verification
-   and native ceiling Area light synthesis in project.mmdscene), Bullet metadata-only verify, and
+   and native stage light placement in project.mmdscene), Bullet metadata-only verify, and
    default unverified/no-indoor-lights baselines.
 3. render-frames: CPU kinematic path (YDL_RENDERER=cpu, physicsMode=off) across .pma/.pmm/.ydlp
    with PNG + contact_sheet.png verification, full negative gate matrix, and hardware D3D12 Modern V2
@@ -646,12 +646,16 @@ assert exp_bepu["style"] == "star-rail", exp_bepu
 assert exp_bepu["physics"] == "BepuMmd" and exp_bepu["actorCount"] == 2, exp_bepu
 assert bepu_indoor_pma.is_file() and exp_bepu["sha256"] == sha256_file(bepu_indoor_pma), exp_bepu
 
-# Inspect exported .pma ZIP (project.mmdscene) to prove native Area lights + conservative indoor environmentStrength (0.20..0.30)
+# Inspect exported .pma ZIP (project.mmdscene) to prove a native key and fill + conservative indoor environmentStrength (0.20..0.30)
 _, pma_scene = inspect_pma_scene(bepu_indoor_pma)
 pma_lights = pma_scene["layout"]["lights"]
-assert len(pma_lights) == exp_bepu["indoorLightsAdded"] and len(pma_lights) >= 1, pma_lights
-assert all(l["kind"] == "Area" and l["enabled"] is True for l in pma_lights), pma_lights
-assert any(l["castShadows"] is True for l in pma_lights), pma_lights
+assert len(pma_lights) == exp_bepu["indoorLightsAdded"] == 10, pma_lights
+key, fill, *pools = pma_lights
+assert all(l["enabled"] is True for l in pma_lights), pma_lights
+assert key["kind"] == "Spot" and key["castShadows"] is True, key
+assert fill["kind"] == "Area" and fill["castShadows"] is False, fill
+assert key["intensity"] > fill["intensity"] > 0, pma_lights
+assert all(l["kind"] == "Spot" and l["castShadows"] is True for l in pools), pools
 assert 0.20 <= pma_scene["layout"]["settings"]["environmentStrength"] <= 0.30, pma_scene["layout"]["settings"]
 
 # Bullet --verify reports physicsVerified == "metadata-only" and indoorLightsAdded == 0
@@ -668,7 +672,7 @@ assert exp_noverify["indoorLightsAdded"] == 0, exp_noverify
 _, pma_scene_nolights = inspect_pma_scene(noverify_pma)
 assert pma_scene_nolights["layout"]["lights"] == [], pma_scene_nolights["layout"]["lights"]
 
-passed("Suite 2: export-pma --verify BepuMmd (bepu-runtime) + --indoor-lights (Area lights) + Bullet metadata-only")
+passed("Suite 2: export-pma --verify BepuMmd (bepu-runtime) + --indoor-lights (angled key and fill) + Bullet metadata-only")
 
 
 # =====================================================================
@@ -706,6 +710,17 @@ for label, prefix, input_args, fdir in [
     cs = rf["contactSheet"]
     assert cs is not None and cs["file"] == "contact_sheet.png" and cs["frameCount"] == 3, (label, cs)
     assert_valid_png(fdir / cs["file"], expected_sha256=cs["sha256"])
+
+# Explicitly requesting lights on an already lit PMA preserves the authored layout.
+# A previously unlit PMA gets the same layout as a fresh export, in memory only.
+relight_req = save_json(s3_dir / "relight.json", dict(
+    frames=[0], width=320, height=240, physicsMode="off", indoorLights=True,
+))
+for source, expected in [(bepu_indoor_pma, 0), (bullet_pma, len(pma_lights))]:
+    original = sha256_file(source)
+    result = cli("render-frames", source, relight_req, s3_dir / source.stem, env=cpu_env)
+    assert result["indoorLightsAdded"] == expected, result
+    assert sha256_file(source) == original
 
 # 3B: Negative gates (always run)
 # 1. Existing output dir refused (sentinel untouched)
@@ -794,7 +809,7 @@ if renderer_mode != "cpu":
     gpu_pmm_dir = s1_dir / "gpu_pmm_star_rail"
     r_pmm = cli("--pmx-map", pmx_map, "render-frames", scene_pmm, 936, gpu_req_pmm, gpu_pmm_dir)
     assert r_pmm["backend"] == "d3d12" and r_pmm["modernV2"] is True, r_pmm
-    assert r_pmm["physicsBackend"] == "BepuMmd" and r_pmm["indoorLightsAdded"] >= 1, r_pmm
+    assert r_pmm["physicsBackend"] == "BepuMmd" and r_pmm["indoorLightsAdded"] == len(pma_lights), r_pmm
     assert r_pmm["sceneDrawCalls"] > 0, r_pmm
     for fentry in r_pmm["frames"]:
         assert_valid_png(gpu_pmm_dir / fentry["file"], expected_sha256=fentry["sha256"], expected_size=(640, 360))
@@ -915,7 +930,7 @@ if renderer_mode != "cpu" and have_ff:
     assert rv["backend"] == "d3d12" and rv["modernV2"] is True, rv
     assert rv["physicsBackend"] == "BepuMmd" and rv["encoder"] == "h264", rv
     assert rv["completedFrames"] == 16 and rv["simulationTicks"] >= 60, rv
-    assert rv["indoorLightsAdded"] >= 1, rv
+    assert rv["indoorLightsAdded"] == len(pma_lights), rv
     val = rv["validation"]
     assert val["decoded"] is True and val["codec"] == "h264" and val["frames"] == 16, val
     assert out_mp4.is_file() and rv["sha256"] == sha256_file(out_mp4), rv

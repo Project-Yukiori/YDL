@@ -521,174 +521,34 @@ static class PmaExport
         foreach (var obj in session.Objects)
             purposes[obj.Id] = session.GetModelPurpose(obj.Id);
 
-        if (!TryComputeIndoorRoomBounds(session.Objects, pmxByObjectId, purposes, out _, out _))
+        var stages = session.Objects.Where(obj =>
+            purposes[obj.Id] is { Role: ModelRole.Environment, EnvironmentIndoor: true }
+            && pmxByObjectId.TryGetValue(obj.Id, out var model) && model.Faces.Count > 0).ToArray();
+        if (!TryComputeIndoorRoomBounds(stages, pmxByObjectId, out var min, out var max))
             return 0;
 
-        var focusPositions = CollectActorFocusPositions(session, pmxByObjectId, purposes);
+        // Keep the initial focus fixed in world space. Actors inform the focus but never
+        // participate in the stage survey (a character's head is not a ceiling).
+        var positions = CollectActorFocusPositions(session, pmxByObjectId, purposes);
+        var focus = FindIndoorFocus(stages, pmxByObjectId, min, max, positions);
+        var stage = SceneCompositionEditor.FromObjects(stages, selected: null).Frame;
+        // Match automatic stage imports, leaving one active slot for a character fill.
+        const int remaining = SceneLightingSnapshot.MaxActiveLights - 1;
+        var lights = StageLightLayout.Create(stage, focus, count: remaining)
+            // A survey through an open wall can reach an enclosing sky dome. Overhead
+            // lights use the surveyed floor-to-ceiling height as their aim distance.
+            .Where(light => light.Position.Y < max.Y && light.EffectiveAimDistance < MaxLocalRoomHeight)
+            .ToArray();
+        if (lights.Length == 0) return 0;
 
-        int added = 0;
-        session.Edit(edit => added = ApplyIndoorLights(edit, pmxByObjectId, purposes, focusPositions));
-        return added;
+        var snapshot = session.Lighting.WithLights(lights);
+        if (snapshot.Settings.EnvironmentStrength < 0.20f)
+            snapshot = snapshot.WithSettings(new SceneLightingSettings(0.22f, snapshot.Settings.ExposureEv));
+        session.Edit(edit => edit.Lighting.ReplaceSnapshot(snapshot));
+        return lights.Length;
     }
 
-    internal static int ApplyIndoorLights(
-        SceneProjectEdit edit,
-        IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
-        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId,
-        IReadOnlyList<Vector3>? focusPositions = null)
-    {
-        ArgumentNullException.ThrowIfNull(edit);
-        ArgumentNullException.ThrowIfNull(pmxByObjectId);
-        ArgumentNullException.ThrowIfNull(purposesByObjectId);
-
-        if (edit.Lighting.Snapshot.Lights.Count > 0) return 0;
-        if (!TryComputeIndoorRoomBounds(edit.Composition.Objects, pmxByObjectId, purposesByObjectId, out var min, out var max))
-            return 0;
-
-        var interior = AnalyzeIndoorInterior(
-            edit.Composition.Objects,
-            pmxByObjectId,
-            purposesByObjectId,
-            min,
-            max,
-            focusPositions);
-
-        float effMinX = interior.EffectiveRoomMinX;
-        float effMaxX = interior.EffectiveRoomMaxX;
-        float effMinZ = interior.EffectiveRoomMinZ;
-        float effMaxZ = interior.EffectiveRoomMaxZ;
-        float effSizeX = MathF.Max(effMaxX - effMinX, 1f);
-        float effSizeZ = MathF.Max(effMaxZ - effMinZ, 1f);
-
-        bool alongX = effSizeX >= effSizeZ;
-        float longMin = alongX ? effMinX : effMinZ;
-        float longMax = alongX ? effMaxX : effMaxZ;
-        float longSpan = alongX ? effSizeX : effSizeZ;
-        float shortMin = alongX ? effMinZ : effMinX;
-        float shortMax = alongX ? effMaxZ : effMaxX;
-        float shortSpan = alongX ? effSizeZ : effSizeX;
-        float focusLongSpan = alongX ? interior.FocusSpanX : interior.FocusSpanZ;
-
-        float effectiveFloorY = interior.EffectiveFloorY;
-        float effectiveCeilingY = interior.EffectiveCeilingY;
-        float actualHeight = MathF.Max(effectiveCeilingY - effectiveFloorY, 1f);
-        float roomHeight = MathF.Max(actualHeight, 4f);
-        float clearance = Math.Clamp(actualHeight * 0.08f, MathF.Min(1.0f, actualHeight * 0.25f), 4.0f);
-        float yLight = effectiveCeilingY - clearance;
-        yLight = MathF.Max(yLight, effectiveFloorY + actualHeight * 0.5f);
-
-        int n = Math.Clamp((int)MathF.Round(longSpan / MathF.Max(shortSpan, 1f)), 1, 4);
-
-        float crossPos = interior.HasFocus
-            ? Math.Clamp(alongX ? interior.FocusCenterZ : interior.FocusCenterX, shortMin + shortSpan * 0.25f, shortMax - shortSpan * 0.25f)
-            : 0.5f * (shortMin + shortMax);
-
-        Span<float> longPositions = stackalloc float[n];
-        if (n == 1)
-        {
-            longPositions[0] = interior.HasFocus
-                ? Math.Clamp(alongX ? interior.FocusCenterX : interior.FocusCenterZ, longMin + longSpan * 0.15f, longMax - longSpan * 0.15f)
-                : 0.5f * (longMin + longMax);
-        }
-        else if (interior.HasFocus)
-        {
-            float focusLong = alongX ? interior.FocusCenterX : interior.FocusCenterZ;
-            float maxHalf = 0.5f * longSpan * ((n - 1f) / n);
-            float desiredHalf = MathF.Min(
-                maxHalf,
-                MathF.Max(focusLongSpan * 0.5f + roomHeight, shortSpan * 0.75f * (n - 1f) * 0.5f));
-            float safeMin = longMin + longSpan * 0.10f;
-            float safeMax = longMax - longSpan * 0.10f;
-            float clampedHalf = MathF.Min(desiredHalf, 0.5f * MathF.Max(safeMax - safeMin, 0f));
-            float centerLo = safeMin + clampedHalf;
-            float centerHi = safeMax - clampedHalf;
-            float stripCenter = centerLo >= centerHi
-                ? 0.5f * (safeMin + safeMax)
-                : Math.Clamp(focusLong, centerLo, centerHi);
-            for (int i = 0; i < n; i++)
-            {
-                float t = (float)i / (n - 1);
-                longPositions[i] = stripCenter - clampedHalf + 2f * clampedHalf * t;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < n; i++)
-            {
-                float frac = (i + 0.5f) / n;
-                longPositions[i] = longMin + longSpan * frac;
-            }
-        }
-
-        int shadowIndex = n / 2;
-        if (interior.HasFocus)
-        {
-            float bestDistSq = float.PositiveInfinity;
-            for (int i = 0; i < n; i++)
-            {
-                float lx = alongX ? longPositions[i] : crossPos;
-                float lz = alongX ? crossPos : longPositions[i];
-                float dx = lx - interior.FocusCenterX;
-                float dz = lz - interior.FocusCenterZ;
-                float dSq = dx * dx + dz * dz;
-                if (dSq < bestDistSq)
-                {
-                    bestDistSq = dSq;
-                    shadowIndex = i;
-                }
-            }
-        }
-
-        var warmColor = new Vector3(1.0f, 0.94f, 0.86f);
-        var areaSize = new Vector2(
-            Math.Clamp(shortSpan * 0.35f, 4f, 24f),
-            Math.Clamp((longSpan / n) * 0.4f, 4f, 24f));
-        float diag = MathF.Sqrt(effSizeX * effSizeX + roomHeight * roomHeight + effSizeZ * effSizeZ);
-        float range = Math.Clamp(MathF.Max(diag * 0.9f, roomHeight * 2.2f), 40f, 450f);
-        float intensity = Math.Clamp(1.35f / MathF.Sqrt(n), 0.85f, 1.35f);
-
-        for (int i = 0; i < n; i++)
-        {
-            float cx = alongX ? longPositions[i] : crossPos;
-            float cz = alongX ? crossPos : longPositions[i];
-            var pos = new Vector3(cx, yLight, cz);
-            var target = new Vector3(cx, effectiveFloorY, cz);
-
-            var light = new NativeSceneLight(
-                Id: Guid.NewGuid(),
-                Name: $"Indoor Ceiling {i + 1}",
-                Kind: SceneLightKind.Area,
-                Position: pos,
-                Rotation: Quaternion.Identity,
-                Color: warmColor,
-                Intensity: intensity,
-                Range: range,
-                Enabled: true,
-                CastShadows: i == shadowIndex,
-                Receivers: null,
-                AreaSize: areaSize);
-            edit.Lighting.Add(SceneLightAim.AimAt(light, target));
-        }
-
-        var currentSettings = edit.Lighting.Snapshot.Settings;
-        if (currentSettings.EnvironmentStrength < 0.20f)
-            edit.Lighting.UpdateSettings(new SceneLightingSettings(0.22f, currentSettings.ExposureEv));
-
-        return n;
-    }
-
-    private readonly record struct IndoorInteriorAnalysis(
-        float EffectiveFloorY,
-        float EffectiveCeilingY,
-        float EffectiveRoomMinX,
-        float EffectiveRoomMaxX,
-        float EffectiveRoomMinZ,
-        float EffectiveRoomMaxZ,
-        bool HasFocus,
-        float FocusCenterX,
-        float FocusCenterZ,
-        float FocusSpanX,
-        float FocusSpanZ);
+    private const float MaxLocalRoomHeight = 250f;
 
     private readonly record struct RayVerticalHit(double Y, double Ny, bool TwoSided);
 
@@ -864,10 +724,9 @@ static class PmaExport
         return (bestTrans, bestRot);
     }
 
-    private static IndoorInteriorAnalysis AnalyzeIndoorInterior(
+    private static Vector3 FindIndoorFocus(
         IEnumerable<EditableSceneObject> objects,
         IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
-        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId,
         Vector3 min,
         Vector3 max,
         IReadOnlyList<Vector3>? focusPositions)
@@ -881,8 +740,6 @@ static class PmaExport
         bool originInY = min.Y <= 0f && max.Y >= 0f;
 
         bool hasFocus = false;
-        float focusCenterX = roomMidX;
-        float focusCenterZ = roomMidZ;
         float focusSpanX = 0f;
         float focusSpanZ = 0f;
 
@@ -915,12 +772,10 @@ static class PmaExport
             if (validCount > 0)
             {
                 hasFocus = true;
-                focusCenterX = (float)(sumX / validCount);
-                focusCenterZ = (float)(sumZ / validCount);
                 focusSpanX = (float)(fMaxX - fMinX);
                 focusSpanZ = (float)(fMaxZ - fMinZ);
-                anchorX = focusCenterX;
-                anchorZ = focusCenterZ;
+                anchorX = sumX / validCount;
+                anchorZ = sumZ / validCount;
                 if (double.IsFinite(fMinY))
                     anchorY = Math.Clamp(fMinY, min.Y, max.Y);
             }
@@ -978,20 +833,14 @@ static class PmaExport
         double stepZ = (sampleMaxZ - sampleMinZ) / GridN;
         if (stepX <= 1e-6 || stepZ <= 1e-6)
         {
-            return new IndoorInteriorAnalysis(
-                min.Y, max.Y,
-                min.X, max.X, min.Z, max.Z,
-                hasFocus, focusCenterX, focusCenterZ, focusSpanX, focusSpanZ);
+            return FocusAt(min.Y, max.Y);
         }
 
-        var indoorMeshes = new List<(PmxModel Pmx, Matrix4x4 World, bool HasWorld)>();
-        foreach (var obj in objects)
+        Vector3 FocusAt(float floor, float ceiling)
         {
-            if (!purposesByObjectId.TryGetValue(obj.Id, out var purpose)) continue;
-            if (purpose.Role != ModelRole.Environment || purpose.EnvironmentIndoor != true) continue;
-            if (!pmxByObjectId.TryGetValue(obj.Id, out var pmx)) continue;
-            if (pmx.Faces.Count == 0 || pmx.Vertices.Count == 0) continue;
-            indoorMeshes.Add((pmx, obj.World, obj.World != Matrix4x4.Identity));
+            // Use the standard MMD working height above the local floor, inside low rooms.
+            float y = floor + MathF.Min(10f, (ceiling - floor) * .5f);
+            return new((float)anchorX, y, (float)anchorZ);
         }
 
         Span<double> rayX = stackalloc double[GridN];
@@ -1008,9 +857,11 @@ static class PmaExport
 
         var hitsPerRay = new List<RayVerticalHit>?[CellCount];
 
-        for (int m = 0; m < indoorMeshes.Count; m++)
+        foreach (var obj in objects)
         {
-            var (pmx, world, hasWorld) = indoorMeshes[m];
+            var pmx = pmxByObjectId[obj.Id];
+            var world = obj.World;
+            bool hasWorld = !world.IsIdentity;
             var vertices = pmx.Vertices;
             int vertexCount = vertices.Count;
             var faces = pmx.Faces;
@@ -1241,7 +1092,7 @@ static class PmaExport
                 ? localRayFloorY
                 : (isLargeStage ? anchorY : (double.IsFinite(globalRayFloorY) ? globalRayFloorY : min.Y));
             double minCeilingY = refFloorY + 12.0;
-            double maxLocalCeilingY = refFloorY + 250.0;
+            double maxLocalCeilingY = refFloorY + MaxLocalRoomHeight;
             double lowestLocalDownCeiling = double.PositiveInfinity;
             double lowestLocalAnyCeiling = double.PositiveInfinity;
             double lowestGlobalDownCeiling = double.PositiveInfinity;
@@ -1311,7 +1162,7 @@ static class PmaExport
                             elevFloor = h.Y;
                     }
                     double elevCeilMin = elevFloor + 12.0;
-                    double elevCeilMax = elevFloor + 250.0;
+                    double elevCeilMax = elevFloor + MaxLocalRoomHeight;
                     double elevCeil = double.PositiveInfinity;
                     for (int i = 0; i < hits.Count; i++)
                     {
@@ -1349,7 +1200,7 @@ static class PmaExport
         if (!float.IsFinite(effectiveFloorY) || !float.IsFinite(effectiveCeilingY)
             || effectiveCeilingY <= effectiveFloorY + 1f)
         {
-            if (isLargeStage && size.Y > 250f)
+            if (isLargeStage && size.Y > MaxLocalRoomHeight)
             {
                 effectiveFloorY = (float)Math.Clamp(anchorY, min.Y, Math.Max(min.Y, max.Y - 1f));
                 effectiveCeilingY = MathF.Min(max.Y, effectiveFloorY + 60f);
@@ -1368,401 +1219,7 @@ static class PmaExport
             effectiveCeilingY = Math.Clamp(effectiveCeilingY, ceilMin, max.Y);
         }
 
-        // Pass 2: Measure local inner room wall extents on -X, +X, -Z, +Z around (anchorX, anchorZ)
-        // so lighting placement, area size, and range match the playable interior rather than an outer skybox.
-        var (effMinX, effMaxX, effMinZ, effMaxZ) = MeasureLocalInnerRoomWalls(
-            indoorMeshes,
-            min,
-            max,
-            anchorX,
-            anchorZ,
-            effectiveFloorY,
-            effectiveCeilingY);
-
-        return new IndoorInteriorAnalysis(
-            effectiveFloorY,
-            effectiveCeilingY,
-            effMinX,
-            effMaxX,
-            effMinZ,
-            effMaxZ,
-            hasFocus,
-            focusCenterX,
-            focusCenterZ,
-            focusSpanX,
-            focusSpanZ);
-    }
-
-    private static (float MinX, float MaxX, float MinZ, float MaxZ) MeasureLocalInnerRoomWalls(
-        List<(PmxModel Pmx, Matrix4x4 World, bool HasWorld)> indoorMeshes,
-        Vector3 min,
-        Vector3 max,
-        double anchorX,
-        double anchorZ,
-        float effectiveFloorY,
-        float effectiveCeilingY)
-    {
-        Vector3 size = max - min;
-        bool largeX = size.X > 200f;
-        bool largeZ = size.Z > 200f;
-
-        float defaultMinX = largeX ? (float)Math.Max(min.X, anchorX - 60.0) : min.X;
-        float defaultMaxX = largeX ? (float)Math.Min(max.X, anchorX + 60.0) : max.X;
-        float defaultMinZ = largeZ ? (float)Math.Max(min.Z, anchorZ - 60.0) : min.Z;
-        float defaultMaxZ = largeZ ? (float)Math.Min(max.Z, anchorZ + 60.0) : max.Z;
-
-        double roomH = (double)effectiveCeilingY - effectiveFloorY;
-        if (indoorMeshes.Count == 0 || !double.IsFinite(roomH) || roomH < 1.0)
-            return (defaultMinX, defaultMaxX, defaultMinZ, defaultMaxZ);
-
-        double wallBandLo = effectiveFloorY + Math.Min(4.0, 0.20 * roomH);
-        double wallBandHi = effectiveCeilingY - Math.Min(2.0, 0.15 * roomH);
-        if (wallBandHi <= wallBandLo + 0.1)
-        {
-            wallBandLo = effectiveFloorY + 0.20 * roomH;
-            wallBandHi = effectiveCeilingY - 0.15 * roomH;
-        }
-
-        const int HeightCount = 5;
-        const int OffsetCount = 5;
-        const int RayCount = HeightCount * OffsetCount;
-        const double MinWallDist = 2.0;
-        const double MaxWallDist = 260.0;
-
-        ReadOnlySpan<double> heightFracs = [0.20, 0.40, 0.60, 0.75, 0.88];
-        ReadOnlySpan<double> offsetFracs = [-1.0, -0.5, 0.0, 0.5, 1.0];
-        Span<double> rayYs = stackalloc double[HeightCount];
-        for (int i = 0; i < HeightCount; i++)
-            rayYs[i] = wallBandLo + (wallBandHi - wallBandLo) * heightFracs[i];
-
-        double latMaxZ = Math.Clamp(Math.Min(size.Z * 0.25, 12.0), 0.5, 12.0);
-        double latMaxX = Math.Clamp(Math.Min(size.X * 0.25, 12.0), 0.5, 12.0);
-        double zLoClamp = min.Z + Math.Min(0.5, size.Z * 0.1);
-        double zHiClamp = max.Z - Math.Min(0.5, size.Z * 0.1);
-        double xLoClamp = min.X + Math.Min(0.5, size.X * 0.1);
-        double xHiClamp = max.X - Math.Min(0.5, size.X * 0.1);
-
-        Span<double> rayZsForX = stackalloc double[OffsetCount];
-        Span<double> rayXsForZ = stackalloc double[OffsetCount];
-        for (int i = 0; i < OffsetCount; i++)
-        {
-            rayZsForX[i] = zLoClamp < zHiClamp ? Math.Clamp(anchorZ + offsetFracs[i] * latMaxZ, zLoClamp, zHiClamp) : anchorZ;
-            rayXsForZ[i] = xLoClamp < xHiClamp ? Math.Clamp(anchorX + offsetFracs[i] * latMaxX, xLoClamp, xHiClamp) : anchorX;
-        }
-
-        double minRy = rayYs[0], maxRy = rayYs[HeightCount - 1];
-        double minRz = rayZsForX[0], maxRz = rayZsForX[OffsetCount - 1];
-        double minRx = rayXsForZ[0], maxRx = rayXsForZ[OffsetCount - 1];
-
-        double ceilYLo = effectiveCeilingY - 6.0;
-        double ceilYHi = effectiveCeilingY + 6.0;
-        double ceilMinFloorY = effectiveFloorY + Math.Min(8.0, 0.5 * roomH);
-        const double CeilCentroidRadius = 180.0;
-        const double CeilVertexRadius = 200.0;
-        var localCeilingTris = new List<(double MinX, double MaxX, double MinZ, double MaxZ)>();
-
-        Span<double> nearNegX = stackalloc double[RayCount];
-        Span<double> nearPosX = stackalloc double[RayCount];
-        Span<double> nearNegZ = stackalloc double[RayCount];
-        Span<double> nearPosZ = stackalloc double[RayCount];
-        Span<double> nearNegXAny = stackalloc double[RayCount];
-        Span<double> nearPosXAny = stackalloc double[RayCount];
-        Span<double> nearNegZAny = stackalloc double[RayCount];
-        Span<double> nearPosZAny = stackalloc double[RayCount];
-        nearNegX.Fill(double.PositiveInfinity);
-        nearPosX.Fill(double.PositiveInfinity);
-        nearNegZ.Fill(double.PositiveInfinity);
-        nearPosZ.Fill(double.PositiveInfinity);
-        nearNegXAny.Fill(double.PositiveInfinity);
-        nearPosXAny.Fill(double.PositiveInfinity);
-        nearNegZAny.Fill(double.PositiveInfinity);
-        nearPosZAny.Fill(double.PositiveInfinity);
-
-        for (int m = 0; m < indoorMeshes.Count; m++)
-        {
-            var (pmx, world, hasWorld) = indoorMeshes[m];
-            var vertices = pmx.Vertices;
-            int vertexCount = vertices.Count;
-            var faces = pmx.Faces;
-
-            int matIdx = 0;
-            int matFaceEnd = 0;
-            bool matTwoSided = false;
-
-            for (int f = 0; f < faces.Count; f++)
-            {
-                while (f >= matFaceEnd && matIdx < pmx.Materials.Count)
-                {
-                    var mat = pmx.Materials[matIdx++];
-                    matFaceEnd += Math.Max(0, mat.FaceVertexCount / 3);
-                    matTwoSided = (mat.DrawMode & PmxDrawModeFlags.BothFaces) != 0;
-                }
-                bool twoSided = f < matFaceEnd && matTwoSided;
-
-                var face = faces[f];
-                if ((uint)face.A >= (uint)vertexCount || (uint)face.B >= (uint)vertexCount || (uint)face.C >= (uint)vertexCount)
-                    continue;
-                Vector3 a = vertices[face.A].Position;
-                Vector3 b = vertices[face.B].Position;
-                Vector3 c = vertices[face.C].Position;
-                if (!float.IsFinite(a.X) || !float.IsFinite(a.Y) || !float.IsFinite(a.Z)
-                    || !float.IsFinite(b.X) || !float.IsFinite(b.Y) || !float.IsFinite(b.Z)
-                    || !float.IsFinite(c.X) || !float.IsFinite(c.Y) || !float.IsFinite(c.Z))
-                {
-                    continue;
-                }
-
-                if (hasWorld)
-                {
-                    a = Vector3.Transform(a, world);
-                    b = Vector3.Transform(b, world);
-                    c = Vector3.Transform(c, world);
-                    if (!float.IsFinite(a.X) || !float.IsFinite(a.Y) || !float.IsFinite(a.Z)
-                        || !float.IsFinite(b.X) || !float.IsFinite(b.Y) || !float.IsFinite(b.Z)
-                        || !float.IsFinite(c.X) || !float.IsFinite(c.Y) || !float.IsFinite(c.Z))
-                    {
-                        continue;
-                    }
-                }
-
-                double triMinY = Math.Min(a.Y, Math.Min(b.Y, c.Y));
-                double triMaxY = Math.Max(a.Y, Math.Max(b.Y, c.Y));
-                bool inWallBand = triMaxY >= minRy - 1e-5 && triMinY <= maxRy + 1e-5;
-                bool inCeilBand = triMaxY >= ceilYLo && triMinY <= ceilYHi && triMinY >= ceilMinFloorY;
-                if (!inWallBand && !inCeilBand)
-                    continue;
-
-                double e1x = (double)b.X - a.X, e1y = (double)b.Y - a.Y, e1z = (double)b.Z - a.Z;
-                double e2x = (double)c.X - a.X, e2y = (double)c.Y - a.Y, e2z = (double)c.Z - a.Z;
-                double nxRaw = e1y * e2z - e1z * e2y;
-                double nyRaw = e1z * e2x - e1x * e2z;
-                double nzRaw = e1x * e2y - e1y * e2x;
-                double lenSq = nxRaw * nxRaw + nyRaw * nyRaw + nzRaw * nzRaw;
-                if (!double.IsFinite(lenSq) || lenSq <= 1e-12)
-                    continue;
-
-                double invLen = 1.0 / Math.Sqrt(lenSq);
-                double ny = nyRaw * invLen;
-
-                // Record local inner-ceiling face footprints to bound open panoramic window sides cleanly.
-                if (inCeilBand && (ny < -0.25 || (twoSided && Math.Abs(ny) > 0.25)))
-                {
-                    double cy = ((double)a.Y + b.Y + c.Y) / 3.0;
-                    if (cy >= ceilYLo && cy <= ceilYHi)
-                    {
-                        double cx = ((double)a.X + b.X + c.X) / 3.0;
-                        double cz = ((double)a.Z + b.Z + c.Z) / 3.0;
-                        if (Math.Abs(cx - anchorX) <= CeilCentroidRadius && Math.Abs(cz - anchorZ) <= CeilCentroidRadius)
-                        {
-                            double triMinX = Math.Min(a.X, Math.Min(b.X, c.X));
-                            double triMaxX = Math.Max(a.X, Math.Max(b.X, c.X));
-                            double triMinZ = Math.Min(a.Z, Math.Min(b.Z, c.Z));
-                            double triMaxZ = Math.Max(a.Z, Math.Max(b.Z, c.Z));
-                            if (Math.Max(Math.Abs(triMinX - anchorX), Math.Abs(triMaxX - anchorX)) <= CeilVertexRadius
-                                && Math.Max(Math.Abs(triMinZ - anchorZ), Math.Abs(triMaxZ - anchorZ)) <= CeilVertexRadius)
-                            {
-                                localCeilingTris.Add((triMinX, triMaxX, triMinZ, triMaxZ));
-                            }
-                        }
-                    }
-                }
-
-                if (!inWallBand || Math.Abs(ny) >= 0.35)
-                    continue;
-
-                double nx = nxRaw * invLen;
-                double nz = nzRaw * invLen;
-
-                // Horizontal X-rays (intersect YZ triangle; Cramer det = e1y*e2z - e2y*e1z = nxRaw)
-                if (Math.Abs(nx) > 0.35 && Math.Abs(nxRaw) > 1e-12)
-                {
-                    double triMinZ = Math.Min(a.Z, Math.Min(b.Z, c.Z));
-                    double triMaxZ = Math.Max(a.Z, Math.Max(b.Z, c.Z));
-                    if (triMaxZ >= minRz - 1e-5 && triMinZ <= maxRz + 1e-5)
-                    {
-                        double invDet = 1.0 / nxRaw;
-                        for (int yi = 0; yi < HeightCount; yi++)
-                        {
-                            double hy = rayYs[yi];
-                            if (hy < triMinY - 1e-5 || hy > triMaxY + 1e-5) continue;
-                            double dy = hy - a.Y;
-                            int rowBase = yi * OffsetCount;
-                            for (int oi = 0; oi < OffsetCount; oi++)
-                            {
-                                double rz = rayZsForX[oi];
-                                if (rz < triMinZ - 1e-5 || rz > triMaxZ + 1e-5) continue;
-                                double dz = rz - a.Z;
-                                double u = (dy * e2z - e2y * dz) * invDet;
-                                if (u < -1e-5 || u > 1.0 + 1e-5) continue;
-                                double v = (e1y * dz - dy * e1z) * invDet;
-                                if (v < -1e-5 || u + v > 1.0 + 1e-5) continue;
-
-                                double hitX = a.X + u * e1x + v * e2x;
-                                if (!double.IsFinite(hitX)) continue;
-                                double d = hitX - anchorX;
-                                int ri = rowBase + oi;
-                                if (d <= -MinWallDist && d >= -MaxWallDist)
-                                {
-                                    double ad = -d;
-                                    if (ad < nearNegXAny[ri]) nearNegXAny[ri] = ad;
-                                    if ((twoSided || nx > 0.35) && ad < nearNegX[ri]) nearNegX[ri] = ad;
-                                }
-                                else if (d >= MinWallDist && d <= MaxWallDist)
-                                {
-                                    if (d < nearPosXAny[ri]) nearPosXAny[ri] = d;
-                                    if ((twoSided || nx < -0.35) && d < nearPosX[ri]) nearPosX[ri] = d;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Horizontal Z-rays (intersect XY triangle; Cramer det = e1x*e2y - e2x*e1y = nzRaw)
-                if (Math.Abs(nz) > 0.35 && Math.Abs(nzRaw) > 1e-12)
-                {
-                    double triMinX = Math.Min(a.X, Math.Min(b.X, c.X));
-                    double triMaxX = Math.Max(a.X, Math.Max(b.X, c.X));
-                    if (triMaxX >= minRx - 1e-5 && triMinX <= maxRx + 1e-5)
-                    {
-                        double invDet = 1.0 / nzRaw;
-                        for (int yi = 0; yi < HeightCount; yi++)
-                        {
-                            double hy = rayYs[yi];
-                            if (hy < triMinY - 1e-5 || hy > triMaxY + 1e-5) continue;
-                            double dy = hy - a.Y;
-                            int rowBase = yi * OffsetCount;
-                            for (int oi = 0; oi < OffsetCount; oi++)
-                            {
-                                double rx = rayXsForZ[oi];
-                                if (rx < triMinX - 1e-5 || rx > triMaxX + 1e-5) continue;
-                                double dx = rx - a.X;
-                                double u = (dx * e2y - e2x * dy) * invDet;
-                                if (u < -1e-5 || u > 1.0 + 1e-5) continue;
-                                double v = (e1x * dy - dx * e1y) * invDet;
-                                if (v < -1e-5 || u + v > 1.0 + 1e-5) continue;
-
-                                double hitZ = a.Z + u * e1z + v * e2z;
-                                if (!double.IsFinite(hitZ)) continue;
-                                double d = hitZ - anchorZ;
-                                int ri = rowBase + oi;
-                                if (d <= -MinWallDist && d >= -MaxWallDist)
-                                {
-                                    double ad = -d;
-                                    if (ad < nearNegZAny[ri]) nearNegZAny[ri] = ad;
-                                    if ((twoSided || nz > 0.35) && ad < nearNegZ[ri]) nearNegZ[ri] = ad;
-                                }
-                                else if (d >= MinWallDist && d <= MaxWallDist)
-                                {
-                                    if (d < nearPosZAny[ri]) nearPosZAny[ri] = d;
-                                    if ((twoSided || nz < -0.35) && d < nearPosZ[ri]) nearPosZ[ri] = d;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        static double? DetectWallPlane(
-            ReadOnlySpan<double> preferred,
-            ReadOnlySpan<double> fallback,
-            double anchor,
-            double sign,
-            float boundMin,
-            float boundMax)
-        {
-            var samples = new List<double>(preferred.Length);
-            for (int i = 0; i < preferred.Length; i++)
-            {
-                if (double.IsFinite(preferred[i]))
-                    samples.Add(preferred[i]);
-            }
-            if (samples.Count < 3)
-            {
-                samples.Clear();
-                for (int i = 0; i < fallback.Length; i++)
-                {
-                    if (double.IsFinite(fallback[i]))
-                        samples.Add(fallback[i]);
-                }
-            }
-            if (samples.Count < 3)
-                return null;
-
-            double dist = ComputeMedian(samples);
-            double worldPlane = anchor + sign * dist;
-            return double.IsFinite(worldPlane) ? Math.Clamp(worldPlane, boundMin, boundMax) : null;
-        }
-
-        double? hitMinX = DetectWallPlane(nearNegX, nearNegXAny, anchorX, -1.0, min.X, max.X);
-        double? hitMaxX = DetectWallPlane(nearPosX, nearPosXAny, anchorX, +1.0, min.X, max.X);
-        double? hitMinZ = DetectWallPlane(nearNegZ, nearNegZAny, anchorZ, -1.0, min.Z, max.Z);
-        double? hitMaxZ = DetectWallPlane(nearPosZ, nearPosZAny, anchorZ, +1.0, min.Z, max.Z);
-
-        // Compute the inner-ceiling horizontal footprint strictly within any detected closed walls.
-        double ceilMinX = double.PositiveInfinity, ceilMaxX = double.NegativeInfinity;
-        double ceilMinZ = double.PositiveInfinity, ceilMaxZ = double.NegativeInfinity;
-        for (int i = 0; i < localCeilingTris.Count; i++)
-        {
-            var ct = localCeilingTris[i];
-            if (hitMinX is double wm && ct.MaxX <= wm + 0.5) continue;
-            if (hitMaxX is double wp && ct.MinX >= wp - 0.5) continue;
-            if (hitMinZ is double zm && ct.MaxZ <= zm + 0.5) continue;
-            if (hitMaxZ is double zp && ct.MinZ >= zp - 0.5) continue;
-            if (ct.MinX < ceilMinX) ceilMinX = ct.MinX;
-            if (ct.MaxX > ceilMaxX) ceilMaxX = ct.MaxX;
-            if (ct.MinZ < ceilMinZ) ceilMinZ = ct.MinZ;
-            if (ct.MaxZ > ceilMaxZ) ceilMaxZ = ct.MaxZ;
-        }
-
-        static float ResolveWallOrOpenSide(
-            double? detectedWall,
-            double? oppositeWall,
-            double ceilEdge,
-            double anchor,
-            double sign,
-            bool largeAxis,
-            float defaultPlane,
-            float boundMin,
-            float boundMax)
-        {
-            if (detectedWall is double w)
-                return (float)w;
-
-            // Open wall / panoramic window: bound to actual local inner-ceiling overhang first so lights
-            // never spill outside the room into mid-air; otherwise cap by opposite wall distance (<= 60u).
-            bool hasCeilEdge = double.IsFinite(ceilEdge) && (sign > 0.0 ? ceilEdge > anchor : ceilEdge < anchor);
-            if (hasCeilEdge)
-                return (float)Math.Clamp(ceilEdge, boundMin, boundMax);
-
-            if (oppositeWall is double opp && largeAxis)
-            {
-                double oppDist = Math.Abs(anchor - opp);
-                double capped = anchor + sign * Math.Min(oppDist, 60.0);
-                if (double.IsFinite(capped))
-                    return (float)Math.Clamp(capped, boundMin, boundMax);
-            }
-
-            return defaultPlane;
-        }
-
-        float effMinX = ResolveWallOrOpenSide(hitMinX, hitMaxX, ceilMinX, anchorX, -1.0, largeX, defaultMinX, min.X, max.X);
-        float effMaxX = ResolveWallOrOpenSide(hitMaxX, hitMinX, ceilMaxX, anchorX, +1.0, largeX, defaultMaxX, min.X, max.X);
-        float effMinZ = ResolveWallOrOpenSide(hitMinZ, hitMaxZ, ceilMinZ, anchorZ, -1.0, largeZ, defaultMinZ, min.Z, max.Z);
-        float effMaxZ = ResolveWallOrOpenSide(hitMaxZ, hitMinZ, ceilMaxZ, anchorZ, +1.0, largeZ, defaultMaxZ, min.Z, max.Z);
-
-        if (!float.IsFinite(effMinX) || !float.IsFinite(effMaxX) || effMaxX - effMinX < 4f)
-        {
-            effMinX = defaultMinX;
-            effMaxX = defaultMaxX;
-        }
-        if (!float.IsFinite(effMinZ) || !float.IsFinite(effMaxZ) || effMaxZ - effMinZ < 4f)
-        {
-            effMinZ = defaultMinZ;
-            effMaxZ = defaultMaxZ;
-        }
-
-        return (effMinX, effMaxX, effMinZ, effMaxZ);
+        return FocusAt(effectiveFloorY, effectiveCeilingY);
     }
 
     private static float ComputeMedian(List<double> values)
@@ -1778,7 +1235,6 @@ static class PmaExport
     private static bool TryComputeIndoorRoomBounds(
         IEnumerable<EditableSceneObject> objects,
         IReadOnlyDictionary<Guid, PmxModel> pmxByObjectId,
-        IReadOnlyDictionary<Guid, ModelPurpose> purposesByObjectId,
         out Vector3 min,
         out Vector3 max)
     {
@@ -1792,9 +1248,7 @@ static class PmaExport
 
         foreach (var obj in objects)
         {
-            if (!purposesByObjectId.TryGetValue(obj.Id, out var purpose)) continue;
-            if (purpose.Role != ModelRole.Environment || purpose.EnvironmentIndoor != true) continue;
-            if (!pmxByObjectId.TryGetValue(obj.Id, out var pmx)) continue;
+            var pmx = pmxByObjectId[obj.Id];
 
             Matrix4x4 world = obj.World;
             bool hasWorld = world != Matrix4x4.Identity;
@@ -2225,7 +1679,7 @@ static class PmaExport
                     modelStyles,
                     actorIdByIndex,
                     finalPurposes,
-                    indoorLightsAdded);
+                    session.Lighting.Lights);
             }
 
             cli?.At("save", outputIndex);
@@ -2552,7 +2006,7 @@ static class PmaExport
         IReadOnlyDictionary<byte, RenderingPresetReference> expectedModelStyles,
         IReadOnlyDictionary<byte, Guid> actorIdByIndex,
         IReadOnlyDictionary<byte, ModelPurpose> expectedPurposes,
-        int expectedIndoorLightsAdded)
+        IReadOnlyList<NativeSceneLight> expectedLights)
     {
         try
         {
@@ -2572,8 +2026,7 @@ static class PmaExport
             Require(verifiedSession.Settings.Physics.EffectiveBackend == expectedPhysics, "verified PMA physics backend mismatch");
             Require(verifiedSession.Settings.Physics.DefaultRigidBackend is null, "verified PMA physics default backend should be null");
             Require(verifiedSession.RenderingStyles.DefaultStyle == expectedDefaultStyle, "verified PMA default style mismatch");
-            if (expectedIndoorLightsAdded > 0)
-                Require(verifiedSession.Lighting.Lights.Count >= expectedIndoorLightsAdded, "verified PMA indoor lights mismatch");
+            Require(verifiedSession.Lighting.Lights.SequenceEqual(expectedLights), "verified PMA indoor lights mismatch");
             foreach (var (actorIdx, expectedStyle) in expectedModelStyles)
             {
                 Guid objectId = actorIdByIndex[actorIdx];

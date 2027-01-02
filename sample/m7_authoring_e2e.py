@@ -34,7 +34,7 @@ Runs cleanly under YDL_RENDERER=cpu with zero skips across all 10 suites:
 10. GAP-11 + Track C: large enclosed double-shell stage (MaxExtent=360 > 300, floor Y=0, inner
     ceiling Y=55, outer roof Y=144) + pre-morph shrunk prop (40x1x20 -> 16x0.5x8 at w=0.6) +
     humanoid character: pma-classify + export-pma --indoor-lights --verify --physics BepuMmd
-    (Area lights strictly below inner ceiling 45 < Y < 55, CastShadows on closest light,
+    (angled shadow key aimed at the character, fill and secondary lights below the inner ceiling,
     0.20 <= environmentStrength <= 0.30), outdoor skydome & open courtyard non-indoor controls,
     and corrupt-PMX .pma rejection under YDL_RENDERER=cpu (plain + --report-v1, zero leaks).
 """
@@ -3326,20 +3326,23 @@ def suite_10_gap11_and_track_c():
             return float(pos["x"]), float(pos["y"]), float(pos["z"])
         return float(pos[0]), float(pos[1]), float(pos[2])
 
-    for lt in lights:
-        assert lt["kind"] == "Area" and lt["enabled"] is True, lt
+    # The 55-unit room supports the full front-left throw. The actor mesh is
+    # centred 0.1 units ahead of its root. Neither the prop nor roof may shift it.
+    assert len(lights) == 31 and all(lt["enabled"] is True for lt in lights), lights
+    key, fill, *pools = lights
+    assert key["kind"] == "Spot" and key["castShadows"] is True, key
+    assert fill["kind"] == "Area" and fill["castShadows"] is False, fill
+    assert math.dist(light_xyz(fill), (char_x, 52.525, char_z + 0.1)) < 1e-4, fill
+    assert math.dist(light_xyz(key), (char_x - 33, 42.9, char_z + 0.1 - 24.75)) < 1e-4, key
+    # Rotate local -Z independently and reconstruct the saved world-space target.
+    x, y, z, w = key["rotation"]
+    direction = (-2 * (x*z + w*y), 2 * (w*x - y*z), 2 * (x*x + y*y) - 1)
+    target = [p + d * key["aimDistance"] for p, d in zip(light_xyz(key), direction)]
+    assert math.dist(target, (char_x, 11, char_z + 0.1)) < 1e-4, target
+    assert all(lt["kind"] == "Spot" and lt["castShadows"] is True for lt in pools), pools
+    for lt in [fill, *pools]:
         _, ly, _ = light_xyz(lt)
-        # Strictly below inner ceiling Y=55 (expected ~51.0), NEVER near outer roof Y=144 (~136)!
         assert 45.0 < ly < 55.0, (ly, lt)
-
-    shadow_lights = [i for i, lt in enumerate(lights) if lt["castShadows"] is True]
-    assert len(shadow_lights) == 1, lights
-    dists = [
-        (light_xyz(lt)[0] - char_x) ** 2 + (light_xyz(lt)[2] - char_z) ** 2
-        for lt in lights
-    ]
-    closest_idx = min(range(len(lights)), key=lambda i: dists[i])
-    assert shadow_lights[0] == closest_idx, (shadow_lights, closest_idx, dists, lights)
 
     env_strength = pma_scene["layout"]["settings"]["environmentStrength"]
     assert 0.20 <= env_strength <= 0.30, pma_scene["layout"]["settings"]

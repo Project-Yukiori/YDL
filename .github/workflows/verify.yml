@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Project-Yukiori/miku-dance-advance
-          ref: 421c57122f624c871b03fb3bf56f29713f5b7e11
+          ref: 395fd0e6c48d0013f2c31e569127f9740eae6d51
           path: upstream
           persist-credentials: false
           sparse-checkout: |
