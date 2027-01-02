@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Formats;
+using Yukiori.Physics;
 
 sealed record LocalAxisBasis(float[] X, float[] Y, float[] Z);
 
@@ -383,11 +384,8 @@ sealed class Template
         };
     }
 
-    public PmmProjectPlayback Playback(PmmDocument doc, bool bonesOnly = false)
+    (PmmProjectImportPlan Plan, Dictionary<int, OriginalFrameScene> RestScenes) PreparePlayback(PmmDocument doc)
     {
-        Require(bonesOnly || !doc.Settings.ImageEnabled && doc.Settings.VideoEnabledRaw == 0, "background media not rendered");
-        Require(doc.Settings.PhysicsSimulationMode == 0, "preview does not simulate physics");
-        Require(bonesOnly || !doc.Accessories.Any(a => a.Visible || a.InitialKeyframe.Visible || a.Keyframes.Any(k => k.Visible)), "visible accessory not rendered");
         var playbackDoc = SanitizeAmbiguousMorphsForPlayback(doc);
         var entries = new List<PreparedPmmModel>();
         var rest = new Dictionary<int, OriginalFrameScene>();
@@ -414,6 +412,25 @@ sealed class Template
             rest.Add(m.Index, new(surface, outline, options, materials: PmxOriginalFrameAdapter.FromMaterials(model)));
         }
         var plan = new PmmProjectImportPlan(doc, FileName, entries, [], []);
+        return (plan, rest);
+    }
+
+    public PmmProjectPlayback Playback(PmmDocument doc, bool bonesOnly = false)
+    {
+        Require(bonesOnly || !doc.Settings.ImageEnabled && doc.Settings.VideoEnabledRaw == 0, "background media not rendered");
+        Require(doc.Settings.PhysicsSimulationMode == 0, "preview does not simulate physics");
+        Require(bonesOnly || !doc.Accessories.Any(a => a.Visible || a.InitialKeyframe.Visible || a.Keyframes.Any(k => k.Visible)), "visible accessory not rendered");
+        var (plan, rest) = PreparePlayback(doc);
         return new(plan, rest, (_, _) => throw new NotSupportedException("physics"));
+    }
+
+    internal PmmProjectPlayback PlaybackWithPhysics(
+        PmmDocument doc,
+        Func<Vector3, float?, ICharacterPhysicsBackend> physicsFactory,
+        bool sharedPhysicsWorld = false)
+    {
+        ArgumentNullException.ThrowIfNull(physicsFactory);
+        var (plan, rest) = PreparePlayback(doc);
+        return new PmmProjectPlayback(plan, rest, physicsFactory, sharedPhysicsWorld);
     }
 }

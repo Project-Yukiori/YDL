@@ -12,7 +12,8 @@ record CameraQuery(int Actor, int Start, int End, Landmark[] Points,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? IgnoreActors = null,
     bool IgnoreSelfActor = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Step = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Frames = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? Frames = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CameraCraftRequest? Craft = null);
 
 static class CameraSafety
 {
@@ -90,6 +91,8 @@ static class CameraSafety
             Require(anchors.Any(p=>p.Name==o.Pivot) && o.From is >= -360 and <=360 && o.To is >= -360 and <=360 &&
                 o.From!=o.To && o.Segments is >=2 and <=3600 && (o.Radius==null || o.Radius>0 && float.IsFinite(o.Radius.Value)),
                 "invalid orbit");
+        if (r.Craft != null)
+            CameraCraftAudit.ValidateRequest(r.Craft);
         var doc = Observation.ForPlayback(scene.Doc);
         using var play = scene.Playback(doc,bonesOnly:true);
         Require(r.End-1<=play.DurationFrames,"window exceeds playback");
@@ -107,6 +110,30 @@ static class CameraSafety
         var current = new List<ViewSample>();
         var midpoints = new List<ViewSample>();
         var candidates = new List<ViewSample[]>();
+        var craftSamples = r.Craft == null ? null : new List<CameraCraftFrameSample>();
+        static (Vector3? Min, Vector3? Max) ComputeActorWorldAabb(PmmProjectPlayback p, int actor)
+        {
+            if (ContactGeometry.Slice(p, actor) is not { } slice)
+                return (null, null);
+            int vertexCount = slice.Model.Vertices.Count;
+            if (vertexCount == 0)
+                return (null, null);
+            var surface = p.Frame.Surface.Snapshot;
+            var world = surface.World;
+            var min = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+            var max = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+            bool any = false;
+            for (int i = 0; i < vertexCount; i++)
+            {
+                var pos = Vector3.Transform(surface.Vertices[slice.Vertex + i].Position, world);
+                if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z))
+                    continue;
+                min = Vector3.Min(min, pos);
+                max = Vector3.Max(max, pos);
+                any = true;
+            }
+            return any ? (min, max) : (null, null);
+        }
         ViewSample[] At(PmmProjectPlayback p, double f)
         {
             var geometry = stage.Sample(p);
@@ -145,6 +172,11 @@ static class CameraSafety
             {
                 play.Seek(f);
                 var samples = At(play, f);
+                if (craftSamples != null)
+                {
+                    var (aabbMin, aabbMax) = ComputeActorWorldAabb(play, r.Actor);
+                    craftSamples.Add(new CameraCraftFrameSample(f, play.Camera, play.CameraPose, aabbMin, aabbMax));
+                }
                 if (verifySet != null && verifySet.Contains(f))
                 {
                     using var fresh = scene.Playback(doc, bonesOnly: true);
@@ -168,6 +200,11 @@ static class CameraSafety
                     play.Advance(f,1d/60);
                 }
                 var samples = At(play,f);
+                if (craftSamples != null)
+                {
+                    var (aabbMin, aabbMax) = ComputeActorWorldAabb(play, r.Actor);
+                    craftSamples.Add(new CameraCraftFrameSample(f, play.Camera, play.CameraPose, aabbMin, aabbMax));
+                }
                 if (verifySet != null && verifySet.Contains(f))
                 {
                     using var fresh = scene.Playback(doc,bonesOnly:true);
@@ -178,6 +215,9 @@ static class CameraSafety
                 if (samples.Length>1) candidates.Add(samples[1..]);
             }
         }
+        CameraCraftOutcome? craftOutcome = r.Craft == null
+            ? null
+            : CameraCraftAudit.Evaluate(scene, scope, r.Actor, r.Start, r.End, craftSamples!, width, height, Cuts(scene, scope), r.Craft);
         var actual = current.ToArray();
         var pathSamples = current.Concat(midpoints).OrderBy(v=>v.Frame).ToArray();
         inspect?.Invoke(pathSamples);
@@ -194,52 +234,77 @@ static class CameraSafety
         int rayUncertain = rays.Count(p=>p.Visibility=="unknown");
         int rayClipped = rays.Count(p=>p.Visibility=="not cast");
         bool substitutedSavedLight = doc!=scene.Doc;
-        var report = new
+        var sampling = new
         {
-            revision, request = r, width, height, cuts, verified = verify,
-            substitutedSavedLight, warning = substitutedSavedLight ? Observation.StartupLightWarning : null,
-            sampling = new
-            {
-                fps = 30,
-                frameStep = r.Frames != null ? (int?)null : (r.Step ?? 1),
-                midpointStep = subsampled ? (double?)null : 0.5,
-                angleStep = r.Orbit is { } path ? (path.To - path.From) / path.Segments : (double?)null
-            },
-            units = "PMX world units, left-handed +Z camera, vertical degrees, fractional margins left top right bottom",
-            unknown = new[] {"between samples","unproven mesh interiors","physics","effects, lighting and final pixels"},
-            counts = new
-            {
-                views = all.Length, wallViews,
-                cast = rayCast, blocked = rayBlocked,
-                uncertain = rayUncertain, clipped = rayClipped
-            },
-            selfBlocked = raySelfBlocked, environmentBlocked = rayEnvironmentBlocked,
-            ranges = Ranges(pathSamples,cuts), current, midpoints,
-            pointRanges = anchors.Select((p, i) =>
-            {
-                var ptRays = actual.Select(v => v.Points[i]).ToArray();
-                return new
-                {
-                    p.Name,
-                    blocked = ptRays.Count(s => s.Visibility == "blocked"),
-                    selfBlocked = ptRays.Count(IsSelfBlocked),
-                    environmentBlocked = ptRays.Count(IsEnvironmentBlocked),
-                    ranges = Ranges(actual, cuts, i)
-                };
-            }),
-            orbits = candidates.Select(views=>new { frame = views[0].Frame, ranges = Ranges(views,cuts), views })
+            fps = 30,
+            frameStep = r.Frames != null ? (int?)null : (r.Step ?? 1),
+            midpointStep = subsampled ? (double?)null : 0.5,
+            angleStep = r.Orbit is { } path ? (path.To - path.From) / path.Segments : (double?)null
         };
-        var summary = new
+        const string units = "PMX world units, left-handed +Z camera, vertical degrees, fractional margins left top right bottom";
+        var unknown = new[] {"between samples","unproven mesh interiors","physics","effects, lighting and final pixels"};
+        var counts = new
         {
-            revision, actor = r.Actor, start = r.Start, end = r.End, width, height,
-            pointCount = anchors.Length, viewCount = all.Length,
-            availableViews = all.Count(v=>v.State=="available"),
-            blockedViews = all.Count(v=>v.State=="blocked"),
-            unknownViews = all.Count(v=>v.State=="unknown"),
-            wallViews, rayCast, rayBlocked, rayUncertain, rayClipped,
-            orbitFrameCount = candidates.Count, verifiedCount = verify.Length,
-            substitutedSavedLight
+            views = all.Length, wallViews,
+            cast = rayCast, blocked = rayBlocked,
+            uncertain = rayUncertain, clipped = rayClipped
         };
+        var ranges = Ranges(pathSamples,cuts);
+        var pointRanges = anchors.Select((p, i) =>
+        {
+            var ptRays = actual.Select(v => v.Points[i]).ToArray();
+            return new
+            {
+                p.Name,
+                blocked = ptRays.Count(s => s.Visibility == "blocked"),
+                selfBlocked = ptRays.Count(IsSelfBlocked),
+                environmentBlocked = ptRays.Count(IsEnvironmentBlocked),
+                ranges = Ranges(actual, cuts, i)
+            };
+        });
+        var orbits = candidates.Select(views=>new { frame = views[0].Frame, ranges = Ranges(views,cuts), views });
+        int availableViews = all.Count(v=>v.State=="available");
+        int blockedViews = all.Count(v=>v.State=="blocked");
+        int unknownViews = all.Count(v=>v.State=="unknown");
+        object report = craftOutcome == null
+            ? new
+            {
+                revision, request = r, width, height, cuts, verified = verify,
+                substitutedSavedLight, warning = substitutedSavedLight ? Observation.StartupLightWarning : null,
+                sampling, units, unknown, counts,
+                selfBlocked = raySelfBlocked, environmentBlocked = rayEnvironmentBlocked,
+                ranges, current, midpoints, pointRanges, orbits
+            }
+            : new
+            {
+                revision, request = r, width, height, cuts, verified = verify,
+                substitutedSavedLight, warning = substitutedSavedLight ? Observation.StartupLightWarning : null,
+                sampling, units, unknown, counts,
+                selfBlocked = raySelfBlocked, environmentBlocked = rayEnvironmentBlocked,
+                ranges, current, midpoints, pointRanges, orbits,
+                craft = craftOutcome.Report
+            };
+        object summary = craftOutcome == null
+            ? new
+            {
+                revision, actor = r.Actor, start = r.Start, end = r.End, width, height,
+                pointCount = anchors.Length, viewCount = all.Length,
+                availableViews, blockedViews, unknownViews,
+                wallViews, rayCast, rayBlocked, rayUncertain, rayClipped,
+                orbitFrameCount = candidates.Count, verifiedCount = verify.Length,
+                substitutedSavedLight
+            }
+            : new
+            {
+                revision, actor = r.Actor, start = r.Start, end = r.End, width, height,
+                pointCount = anchors.Length, viewCount = all.Length,
+                availableViews, blockedViews, unknownViews,
+                wallViews, rayCast, rayBlocked, rayUncertain, rayClipped,
+                orbitFrameCount = candidates.Count, verifiedCount = verify.Length,
+                substitutedSavedLight,
+                hasCraft = true,
+                craftSummary = craftOutcome.Summary
+            };
         return new(report, summary);
     }
 }

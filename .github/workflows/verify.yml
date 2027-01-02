@@ -183,3 +183,5 @@ jobs:
         run: python -B sample/m12_solver_indoor_workflow.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m12-solver-indoor-workflow-result
       - name: Verify M12.1 polish (zero-leak allowed JSON, pipeline Pass 0 & solve summaries, splice-to-solve boundary projection & asymmetric ramps)
         run: python -B sample/m12_1_polish.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m12-1-polish-result
+      - name: Verify M13A director audits (anatomy, floor, self-collision, CPU BepuMmd physics, fluidity, camera craft)
+        run: python -B sample/m13a_director_audits.py Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll m13a-director-audits-result

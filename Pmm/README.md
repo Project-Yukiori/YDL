@@ -16,7 +16,7 @@
 
 [原生稀疏键编辑](KEYS.md) 支持骨骼、表情、`camera` 与 `mN/state` 状态轨（`outsideParents` 支持 `"-1"`/`"model"` 整模槽）的 `insert`/`delete`/`resample`/`append`/`upsert`（含多帧批量、激活态外部亲精确校验与仅含首帧轨道）、**声明式表情包络**（`action: "envelope"`，支持 4 点/5 点/平台保持与 `envelopes: [...]` 批量非重叠包络及防慢渗前保零锚点）、镜头单次与批量原子 `cut`（自动同步 `scope.cuts`，支持 `declareCut: false` 退出）、多角色 `scope.json`（`actors`）以及普通 `preview`/`apply` 的 `allowBoundary: true` 边界键 opt-in。
 
-**原子事务流水线（`pipeline-preview` / `pipeline-apply`）** 支持在单次原子事务中顺序编排多个写步骤（`steps: [{ kind: "splice"|"solve"|"retime", request }]`，自动串联修订与模型摘要）并附带只读诊断（`diagnostics: [{ kind: "observe"|"camera"|"blend", request }]`）：执行 Step 0 前先执行 **Pass 0 前置静态校验**，一次性核对全部 `steps[]` 与 `diagnostics[]` 的必填字段与合法属性（任一尾部诊断缺必填项或带未知键即快速失败并报 `pipeline diagnostic N (<kind>) failed: ...`，零金丝雀回显）；`pipeline-preview` 零写盘返回 `baseRevision`、`nextRevision`、域隔离 `approvalToken`、`stepCount`、`diagnosticCount` 与各步/诊断结果（`solve` 步骤在 `steps[i]` 摘要中直接透传 `peakError`、`maxError` 及开启 `snapToSurface: true` 时的 `snappedTargetPoint`）；任意步骤失败立即整体回滚并定位 `pipeline step N`；`pipeline-apply <project.ydlp> <pipeline.json> <approvalToken> <output.ydlp>` 同样透传上述 `steps[i]` 摘要并将整批提交为单条 `PipelineStep` 历史记录，支持一次 `undo` 完整回退到基线版本，且全面支持 `--pmx` / `--pmx-map` 与 `--report-v1`。
+**原子事务流水线（`pipeline-preview` / `pipeline-apply`）** 支持在单次原子事务中顺序编排多个写步骤（`steps: [{ kind: "splice"|"solve"|"retime", request }]`，自动串联修订与模型摘要）并附带只读诊断（`diagnostics: [{ kind: "observe"|"camera"|"blend", request }]`，完整支持 `observe.anatomy`/`floor`/`selfCollision`/`physics`/`fluidity` 与 `camera.craft` 等 M13A 导演审计段）：执行 Step 0 前先执行 **Pass 0 前置静态校验**，一次性核对全部 `steps[]` 与 `diagnostics[]` 的必填字段、参数边界与合法属性（任一尾部诊断缺必填项、参数越界或带未知键即快速失败并报 `pipeline diagnostic N (<kind>) failed: ...`，零金丝雀回显）；`pipeline-preview` 零写盘返回 `baseRevision`、`nextRevision`、域隔离 `approvalToken`、`stepCount`、`diagnosticCount` 与各步/诊断结果（`solve` 步骤在 `steps[i]` 摘要中直接透传 `peakError`、`maxError` 及开启 `snapToSurface: true` 时的 `snappedTargetPoint`）；任意步骤失败立即整体回滚并定位 `pipeline step N`；`pipeline-apply <project.ydlp> <pipeline.json> <approvalToken> <output.ydlp>` 同样透传上述 `steps[i]` 摘要并将整批提交为单条 `PipelineStep` 历史记录，支持一次 `undo` 完整回退到基线版本，且全面支持 `--pmx` / `--pmx-map` 与 `--report-v1`。
 
 [微调接触与视线](SOLVE.md) 支持 `contact + targetWorld`、同角色自接触（自动排除求解链蒙皮三角面）、`LocalAxis` 骨零权重骨表情（单轴与同骨多轴）、可选 `allowSubordinateIk: true`（从属跟随 IK，默认以纯轨道 ID `ik coupled: m<actor>/b<slot>` 拒绝）、`snapToSurface: true`（自动吸附目标表面并返回顶层 `snappedTargetPoint`）、`allowMultiAxisNeighbors: true`（支持 `splice` 写入 `rotationDeg` 边界键后的 2/3 轴边界投影并原样保留保护帧姿态）以及对称/非对称过渡帧 `rampInFrames` / `rampOutFrames`（在过渡帧继续严格执行连续性与 `protect` 审计）。
 
@@ -38,9 +38,9 @@ Ydl.Pmm 在原工程旁新建 .ydlp 记录选区、依赖摘要及逐次编辑�
 
 [按速度或目标长度重定时](TIMING.md) 使用同一模板和历史。它统一调整各角色与场景事件的时间，普通手动方案仍只编辑已选角色及轨道。
 
-[观测动作与模型](OBSERVE.md) 按帧窗核对指锁、外部亲跟动、成对切镜与可选 `morphSafety` 表情安全区间审计，从顶点变形区分同名表情。
+[观测动作与模型](OBSERVE.md) 按帧窗核对指锁、外部亲跟动、成对切镜，从顶点变形区分同名表情，并支持可选 `morphSafety` 表情安全审计以及 M13A 导演体检审计（`anatomy` 解剖学合理性、`floor` 穿地/浮空/脚滑、`selfCollision` 自穿模与道具穿模、`physics` 纯 CPU 无头 `BepuMmd` 物理审计与切镜豁免、`fluidity` 曲线流畅度/眨眼/眼先头后/齐落检测）。
 
-[摄影机与舞台](CAMERA.md) 从同一工程只读查询构图、自遮挡与环境遮挡细分（`selfBlocked`/`environmentBlocked`）、穿墙、可选角色忽略（`ignoreActors`/`ignoreSelfActor`）、`step`/`frames` 子采样和候选环绕角度。
+[摄影机与舞台](CAMERA.md) 从同一工程只读查询构图、自遮挡与环境遮挡细分（`selfBlocked`/`environmentBlocked`）、穿墙、可选角色忽略（`ignoreActors`/`ignoreSelfActor`）、`step`/`frames` 子采样、候选环绕角度以及可选 `craft` 摄影机运镜与剪辑工艺审计（出框、过小构图、碎切/高切镜密度、微缩放/微抖动、超限环绕与外部亲手工键漂移）。
 
 [局部动作库与跨骨架复用](RETARGET.md) 把已验证的单轴动作另存为本地片段，按目标骨架比例换算接触点并核验世界误差。
 

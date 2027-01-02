@@ -47,3 +47,47 @@ dotnet $cli camera camera-result/orbit/take.ydlp camera-result/orbit/view.json
 - 根据材质双面标记、面朝向、漫反射透明度、UV、纹理采样和 AlphaCutoff 记录 back、hole、unknown、opaque。半透明、加法混合、无法证明的纹理因子和顶点透明度记未知。附件纹理限已绑定在工程资源清单的本地文件，缺少绑定时相应命中记未知。背面剔除和镂空不阻断视线。另有确定实心遮挡时仍判该射线被挡。
 - walls 检查启用表面的几何，按实体网格处理背面与贴图孔洞。eye 为眼点接触，near plane 为有限近裁矩形与三角形相交，near clearance 为眼点到近裁面间保守矩形盒的其余接触。此盒包含部分透视视锥外空间。附件逐连通片核闭合与凸性，确认眼点在内部时记 inside。位于包围盒内且无法证明内部时记未知。PMX 仅核表面相交。透明度为零或被材质阈值整体剔除的面不参与。近裁盒检查与射线可见性分别报告。
 - 使用引擎单精度姿态和投影，碰撞及交点使用双精度几何运算。贴边、共面与极小尺度应回看画面。未覆盖像素级混合、轮廓、屏幕特效、外部媒体、真实物理与未采样位置。没有 GPU 成片或实时播放验证。
+
+## 摄影机运镜与剪辑工艺审计（`craft`）
+
+可在 `CameraQuery` 中加入可选对象 `craft`，对同一采样窗口 `[start, end)` 同步执行导演镜头工艺体检（出框、过小构图、高频碎切、过短镜头、无目的微缩放/微抖动、连续超限环绕旋转以及外部亲挂载相机的手工键漂移）。**省略 `craft` 时，`camera` 的普通 JSON 输出与 `--report-v1` 原有摘要保持零变更。**未知属性触发零泄露 `(allowed: ...)` 诊断，且在 `pipeline-preview` Pass 0 阶段即可前置拦截非法参数。
+
+```json
+{
+  "actor": 0,
+  "start": 0,
+  "end": 200,
+  "points": [
+    {"name": "head", "bone": "m0/b8", "local": [0.0, 0.5, 0.0]},
+    {"name": "chest", "bone": "m0/b6", "local": [0.0, 0.5, 0.0]}
+  ],
+  "craft": {
+    "minShotFrames": 60,
+    "maxCutsPer1000Frames": 6.0,
+    "minOutOfFrameFrames": 5,
+    "microZoomMaxDelta": 4.0,
+    "microJitterMaxDeg": 2.5,
+    "maxContinuousOrbitDeg": 180.0,
+    "parentedManualKeyWarning": 3,
+    "detail": false
+  }
+}
+```
+
+- **请求参数**：
+  - `minShotFrames`（默认 `60`）：单镜最短帧数下限，低于该值触发 `SHORT_CUT`；
+  - `maxCutsPer1000Frames`（默认 `6.0`）：每千帧允许的最大切镜密度，超限触发 `HIGH_CUT_DENSITY`；
+  - `minOutOfFrameFrames`（默认 `5`）：角色世界包围盒连续出框触发 `ACTOR_OUT_OF_FRAME` 的最小帧数；
+  - `microZoomMaxDelta`（默认 `4.0`）：同镜内小幅往返或无目的微缩放的距离变动阈值（触发 `MICRO_ZOOM`）；
+  - `microJitterMaxDeg`（默认 `2.5`）：同镜内小幅抖动转角阈值（触发 `MICRO_JITTER`）；
+  - `maxContinuousOrbitDeg`（默认 `180.0`）：单镜内连续绕主体旋转角度上限，超限触发 `EXCESSIVE_ORBIT_SPIN`；
+  - `parentedManualKeyWarning`（默认 `3`）：挂载外部亲的相机上连续手工关键帧数达到或超过该阈值时触发 `PARENTED_CAMERA_MANUAL_DRIFT`；
+  - `detail`（默认 `false`）：是否附加逐镜头/逐区间详细采样信息。
+- **输出结构（`report["craft"]`）**：
+  - `summary`：`{ warningCount, shotCount, cutsPer1000Frames, outOfFrameIntervals, shortCutCount, excessiveOrbitCount, parentedManualDrift }`；
+  - `warnings`：`[{ code, ... }]`。
+- **发现码（8 项）**：`ACTOR_OUT_OF_FRAME`、`ACTOR_TINY_IN_FRAME`、`HIGH_CUT_DENSITY`、`SHORT_CUT`、`MICRO_ZOOM`、`MICRO_JITTER`、`EXCESSIVE_ORBIT_SPIN`、`PARENTED_CAMERA_MANUAL_DRIFT`。
+
+```powershell
+python -B sample/m13a_director_audits.py $cli m13a-director-audits-result
+```

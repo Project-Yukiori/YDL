@@ -62,7 +62,7 @@ regions 是当前模型静止空间中含边界的长方体。hits 统计移动�
 
 - 比较 original.json 和 adjusted.json 的第 30 帧。手指局部姿态在浮点误差内相同，世界位置随手臂改变。第 50 至 58 帧手臂停顿，第 59 帧转动 16 度。第 19、20 帧切镜两态与后续平滑推镜分开统计。对照 other.json 的同名「笑い」，一个模型移动嘴角，另一个移动眼区。
 - 比较 linked.json 与 follow.json。导出的 PMM 字节只变动 19 号角色第 450 帧手臂旋转。7 号角色手腕从第 432 帧挂到对方手臂，第 456 帧解除。期间手腕朝向与手指世界位置随之变化。aligned.json 将片段速度减为四分之一，眨眼峰从 444 移到 516 帧，切镜从 449/450 移到 539/540 帧。逐个对齐事件复核。
-- 只支持关闭物理的工程。查询不渲染画面，不测接触、穿插、脚滑、道具关系、遮挡、实际可见性、音频同步或光照。附属物和背景仍须可定位并通过摘要核对。模型状态中的 visible 只表示键值。
+- 默认运动学观测（未启用 `physics`）面向关闭物理的工程，不渲染画面，不评估实际像素可见性、音频同步或光照；需检查骨架解剖、脚底接地与脚滑、自穿模/道具穿模、纯 CPU 无头 `BepuMmd` 物理或曲线流畅度时，可按需启用下方 `anatomy`、`floor`、`selfCollision`、`physics` 与 `fluidity` 可选审计段。附属物和背景仍须可定位并通过摘要核对。模型状态中的 visible 只表示键值。
 - 自制重定时样本保存态光向量为零，播放器在首次 Seek 前需初始化场景。仅遇到该零向量且首光键方向有效时，在内存中借用该方向初始化，报告 substitutedSavedLight 和 warning。保留时间线所有光键，首键也无效则拒绝。该处理只用于观测，原稿、导出与渲染比较保持原行为。
 
 ## 指定位置后复核姿态
@@ -119,4 +119,84 @@ anchorFraming 与 view.points 的 margins 依次为距左、上、右、下边�
   - `overstackLimit`（默认 `1.05`）：同聚类或重叠区域有效权重叠加触发 `MORPH_OVERSTACK` 的上限；
   - `detail`（默认 `false`）：默认以**摘要优先**方式将连续发现帧归并为左闭右开区间 `[start, end)`，仅汇报各区间的 `peakFrame` 与 `peakWeights`；设为 `true` 时额外输出逐帧详细记录；
   - `includeOtherPanel`（默认 `true`）：是否将通过头部相关性筛选的 PMX Panel 4（其他）表情纳入审计（设为 `false` 时仅审计眉/眼/口 Panel 1–3）。
-- **求值与输出结构**：静态编目对 `Group` 与 PMX 2.1 `Flip` 槽位取递归并集，时间线逐帧审计对 `Flip` 表情按 `SelectFlipSlot` 精确选槽求值；检测 `MUTUAL_EXCLUSION_CONFLICT`、`MORPH_OVERSTACK`、`PUPIL_SCALE_CAUTION`（含去均值连通岛混合虹膜缩瞳检测）、`EYE_WIDEN_CAUTION`（`severity: "caution"`，`counts.eyeWiden`，对应巩膜 `EyeWhite` 纵向扩张的 `EYE_WIDEN_RISK`）与 `EYE_OVERLAY_CAUTION`。对于洁净短交叉淡变（`1..6` 帧、恰好 2 轨、在 `[ivStart - 1, ivEnd]` 上严格反向单调淡出/淡入且 `peakWeightSum <= overstackLimit`），`MUTUAL_EXCLUSION_CONFLICT` 自动降级为 `severity: "info"` 并标注 `isCrossfade: true`，计入 `counts.crossfadeTransitions` 而非 `counts.mutualExclusion`（平叠、`>= 7` 帧、超限或 `>= 3` 轨重叠仍保持 `severity: "warning"` 计入 `counts.mutualExclusion`）。传入 `morphSafety` 时，普通模式以 `{ observation, ..., morphSafety }` 顶层封装返回（可与 `poseIntent`、`contact`、`rhythm` 并存），`--report-v1` 摘要附加 `hasMorphSafety: true`。完整聚类规则（`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`）与风险标记定义见[表情安全分析与目录图谱](MORPH_SAFETY.md)。
+- **求值与输出结构**：静态编目对 `Group` 与 PMX 2.1 `Flip` 槽位取递归并集，时间线逐帧审计对 `Flip` 表情按 `SelectFlipSlot` 精确选槽求值；检测 `MUTUAL_EXCLUSION_CONFLICT`、`MORPH_OVERSTACK`、`PUPIL_SCALE_CAUTION`（含去均值连通岛混合虹膜缩瞳检测）、`EYE_WIDEN_CAUTION`（`severity: "caution"`，`counts.eyeWiden`，对应巩膜 `EyeWhite` 纵向扩张的 `EYE_WIDEN_RISK`）与 `EYE_OVERLAY_CAUTION`。对于洁净短交叉淡变（`1..6` 帧、恰好 2 轨、在 `[ivStart - 1, ivEnd]` 上严格反向单调淡出/淡入且 `peakWeightSum <= overstackLimit`），`MUTUAL_EXCLUSION_CONFLICT` 自动降级为 `severity: "info"` 并标注 `isCrossfade: true`，计入 `counts.crossfadeTransitions` 而非 `counts.mutualExclusion`（平叠、`>= 7` 帧、超限或 `>= 3` 轨重叠仍保持 `severity: "warning"` 计入 `counts.mutualExclusion`）。传入 `morphSafety` 时，普通模式以 `{ observation, ..., morphSafety }` 顶层封装返回（可与 `poseIntent`、`contact`、`rhythm` 及下方 M13A 导演审计并存），`--report-v1` 摘要附加 `hasMorphSafety: true`。完整聚类规则（`mouth_primary` / `mouth_modifier` / 空间重叠切分 `eyelid_*` 与 `eyebrow_*` / `decal_or_sparse_overlay`）与风险标记定义见[表情安全分析与目录图谱](MORPH_SAFETY.md)。
+
+## 导演综合体检审计（`anatomy`、`floor`、`selfCollision`、`physics`、`fluidity`）
+
+除 `poseIntent`、`contact`、`rhythm`、`morphSafety` 之外，`ObservationRequest` 支持 5 个可选的导演审计段。全部采用严格 camelCase DTO 校验（未知字段触发零泄露 `(allowed: ...)` 诊断，且在 `pipeline-preview` Pass 0 前置校验阶段即拦截非法参数）；**全部省略时，`observe` 的普通 JSON 输出与 `--report-v1` 原有 13 键摘要保持零变更。**启用任意一项或多项时，普通模式将各段输出置于顶层键 `report["anatomy"]`、`report["floor"]`、`report["selfCollision"]`、`report["physics"]`、`report["fluidity"]`（连同 `observation` 一起返回），可在 CPU-only 环境下直接运行：
+
+```powershell
+$cli = "Pmm/bin/Release/net10.0-windows/Ydl.Pmm.dll"
+python -B sample/m13a_director_audits.py $cli m13a-director-audits-result
+```
+
+### 通用骨架角色覆盖（`rig` / `RigRoleOverrides`）
+
+`anatomy`、`floor`、`selfCollision` 与 `fluidity` 共用可选的 `autoBind`（默认 `true`）与 `rig`（`RigRoleOverrides`）对象。默认开启 `autoBind` 时自动识别标准 MMD A-pose、T-pose 与斜轴 `LocalAxis`（`0x0800`）人型骨架，并将缺失骨骼如实记入 `unknownRoles`；对非标准命名或局部骨架可通过 `rig` 显式覆盖以下 27 个角色键：
+
+`center`、`groove`、`pelvis`、`lowerBody`、`spine`、`upperBody2`、`neck`、`head`、`eyes`、`leftEye`、`rightEye`、`leftShoulder`、`leftUpperArm`、`leftElbow`、`leftWrist`、`rightShoulder`、`rightUpperArm`、`rightElbow`、`rightWrist`、`leftHip`、`leftKnee`、`leftAnkle`、`leftToe`、`rightHip`、`rightKnee`、`rightAnkle`、`rightToe`。
+
+### 1. 解剖学与骨架合理性审计（`observe.anatomy`）
+
+检测骨盆塌陷/重心水平偏移、脊柱过弯、颈部过仰/过俯、肘/膝非铰链扭转、万向锁翻转、过伸以及上臂相对静止姿态的极端角度（全面兼容 A-pose、T-pose 与 `LocalAxis 0x0800` 斜轴骨）。
+
+```json
+{
+  "actor": 0,
+  "tracks": ["m0/b0", "m0/b1"],
+  "start": 0,
+  "end": 60,
+  "anatomy": {
+    "autoBind": true,
+    "pelvisDropRatio": 3.5,
+    "pelvisOffsetRatio": 3.8,
+    "spineFlexMaxDeg": 52.0,
+    "neckPitchMaxDeg": 32.0,
+    "elbowNonHingeMaxDeg": 25.0,
+    "kneeNonHingeMaxDeg": 20.0,
+    "upperArmRestDeltaMaxDeg": 130.0,
+    "gimbalFlipMinDeg": 155.0,
+    "detail": false
+  }
+}
+```
+
+- **请求参数**：`rig`（可选 `RigRoleOverrides`）、`autoBind`（默认 `true`）、`pelvisDropRatio`（`3.5`）、`pelvisOffsetRatio`（`3.8`）、`spineFlexMaxDeg`（`52.0`）、`neckPitchMaxDeg`（`32.0`）、`elbowNonHingeMaxDeg`（`25.0`）、`kneeNonHingeMaxDeg`（`20.0`）、`upperArmRestDeltaMaxDeg`（`130.0`）、`gimbalFlipMinDeg`（`155.0`）、`detail`（默认 `false`）。
+- **输出结构（`report["anatomy"]`）**：
+  - `rig`：`{ scale, legLength, torsoLength, boundRoles, unknownRoles }`；
+  - `summary`：`{ warningCount, errorCount, boundRoleCount, unknownRoleCount }`；
+  - `intervals`：`[{ code, severity, role, track, start, end, frameCount, peakFrame, peakValue, limit, ... }]`；
+  - `samples`：仅 `detail: true` 时输出逐帧明细。
+- **发现码（11 项）**：`PELVIS_COLLAPSE`、`PELVIS_HORIZONTAL_OFFSET`、`SPINE_OVERFLEX`、`NECK_OVEREXTEND`、`ELBOW_NON_HINGE`、`ELBOW_GIMBAL_FLIP`、`ELBOW_HYPEREXTENSION`、`KNEE_NON_HINGE`、`KNEE_GIMBAL_FLIP`、`KNEE_HYPEREXTENSION`、`UPPER_ARM_EXTREME_ANGLE`。
+
+### 2. 地面接触与脚滑审计（`observe.floor`）
+
+针对显式地坪高度 `floorY` 或指定地坪角色 `floorActor` 检查足底穿地、持续悬空与接地滑步。
+
+- **请求参数**：`floorY`（默认 `0.0`）、`floorActor`（可选整数角色号）、`rig`（可选 `RigRoleOverrides`）、`autoBind`（默认 `true`）、`penetrationThreshold`（`0.08`）、`floatThreshold`（`0.35`）、`minFloatFrames`（`12`）、`slideThreshold`（`0.15`）、`step`（`1`）、`detail`（默认 `false`）。
+- **输出结构（`report["floor"]`）**：`summary: { warningCount, penetrationIntervals, floatIntervals, slideIntervals, minFootY }` 与 `intervals: [{ code, ... }]`。
+- **发现码（3 项）**：`FOOT_FLOOR_PENETRATION`、`SUSTAINED_FLOAT`、`GROUNDED_FOOT_SLIDE`。
+
+### 3. 自穿模与道具穿模审计（`observe.selfCollision`）
+
+基于变形后网格检查同角色肢体与躯干/头部之间的深度穿插，以及与指定道具角色（`targetProps`）之间的网格穿模。
+
+- **请求参数**：`rig`（可选 `RigRoleOverrides`）、`autoBind`（默认 `true`）、`step`（默认 `2`）、`penetrationDepth`（`0.15`）、`targetProps`（可选 `int[]` 目标道具角色号列表）、`maxTriangles`（`120000`）、`detail`（默认 `false`）。
+- **输出结构（`report["selfCollision"]`）**：`summary: { warningCount, selfIntervals, propIntervals, peakDepth }` 与 `intervals: [{ code, ... }]`。
+- **发现码（2 项）**：`SELF_COLLISION_PENETRATION`、`PROP_PENETRATION`。
+
+### 4. 纯 CPU 无头 `BepuMmd` 物理审计（`observe.physics`）
+
+在纯 CPU 环境下无需 D3D12 设备即可驱动纯托管 **`BepuMmd`** 刚体与关节模拟（完整支持 `YDL_RENDERER=cpu` 与无头 CI），在 `[start, end)` 前先执行 `preRollFrames` 安定预跑，并自动对工程 `scope.cuts` 切镜相邻帧（`exemptFrames`）豁免瞬移速度尖峰误报。无动态刚体的模型直接返回 `status: "no_dynamic_bodies"` 且零告警。
+
+- **请求参数**：`preRollFrames`（默认 `15`）、`step`（`1`）、`floorY`（`0.0`）、`maxVertexSpeed`（`3.5`）、`maxStretchRatio`（`2.5`）、`floorPenetrationDepth`（`0.15`）、`bodyPenetrationDepth`（`0.18`）、`sharedPhysicsWorld`（默认 `false`）、`detail`（默认 `false`）。
+- **输出结构（`report["physics"]`）**：`status`（`"simulated"` 或 `"no_dynamic_bodies"`）、`backend`（`"BepuMmd"`）、`dynamicBodyCount`、`exemptFrames`、`summary: { status, warningCount, dynamicBodyCount, velocityIntervals, stretchIntervals, floorPenetrationIntervals, bodyPenetrationIntervals, exemptFrameCount }` 与 `intervals: [{ code, ... }]`。
+- **发现码（4 项）**：`PHYSICS_VELOCITY_SPIKE`、`PHYSICS_EDGE_STRETCH`、`PHYSICS_FLOOR_PENETRATION`、`PHYSICS_BODY_PENETRATION`。
+
+### 5. 曲线流畅度与表演自然度审计（`observe.fluidity`）
+
+从原生 PMM 贝塞尔插值曲线与多轨道时序检测 AI 常见僵硬缺陷：单调路径上的双零斜率 S 曲线顿挫、跨轴曲线雷同刚性、长时间全骨死停、慢速不自然眨眼、眼神滞后于转头以及多轨道同帧机械齐落。
+
+- **请求参数**：`rig`（可选 `RigRoleOverrides`）、`autoBind`（默认 `true`）、`stutterSlopeThreshold`（`0.55`）、`stutterWarningRatio`（`0.25`）、`deadFreezeFrames`（`24`）、`maxBlinkFrames`（`8`）、`eyeLeadWindowFrames`（`10`）、`simultaneousLandingMinTracks`（`5`）、`detail`（默认 `false`）。
+- **输出结构（`report["fluidity"]`）**：`summary: { warningCount, passThroughCount, doubleZeroCount, doubleZeroRatio, curveSeparationRatio, deadFreezeCount, slowBlinkCount, eyeLagCount, simultaneousLandingCount }` 与 `warnings: [{ code, ... }]`。
+- **发现码（6 项）**：`HIGH_DOUBLE_ZERO_STUTTER`、`UNIFORM_CURVE_RIGIDITY`、`DEAD_FREEZE`、`SLOW_BLINK`、`EYE_LEAD_LAG`、`SIMULTANEOUS_LANDING`。

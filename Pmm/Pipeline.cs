@@ -412,6 +412,16 @@ static class Pipeline
                 }
                 if (obsReq.MorphSafety != null)
                     MorphSafety.ValidateRequest(obsReq.MorphSafety);
+                if (obsReq.Anatomy != null)
+                    AnatomyAudit.ValidateRequest(obsReq.Anatomy);
+                if (obsReq.Floor != null)
+                    FloorAudit.ValidateRequest(obsReq.Floor);
+                if (obsReq.SelfCollision != null)
+                    SelfCollisionAudit.ValidateRequest(obsReq.SelfCollision);
+                if (obsReq.Physics != null)
+                    PhysicsAudit.ValidateRequest(obsReq.Physics);
+                if (obsReq.Fluidity != null)
+                    FluidityAudit.ValidateRequest(obsReq.Fluidity);
                 break;
             }
             case "camera":
@@ -464,6 +474,8 @@ static class Pipeline
                         o.From != o.To && o.Segments is >= 2 and <= 3600 &&
                         (o.Radius == null || (o.Radius > 0 && float.IsFinite(o.Radius.Value))),
                         "invalid orbit");
+                if (camQuery.Craft != null)
+                    CameraCraftAudit.ValidateRequest(camQuery.Craft);
                 break;
             }
             case "blend":

@@ -136,8 +136,8 @@ internal sealed class McpDirector : IMcpBridge
 
         Add<EmptyArgs>("info", "Read path-free project overview, scope, actors, accessories, clips and revision.");
         Add<EmptyArgs>("diagnose", "Inspect path-free timeline diagnostics, track slopes and key inventory.");
-        Add<ObservationRequest>("observe", "Observe evaluated world/local bone poses, morphs, morph safety, rhythm, contact and pose intent.");
-        Add<CameraQuery>("camera", "Evaluate stage geometry, keypoint framing, ray visibility and camera orbit safety.");
+        Add<ObservationRequest>("observe", "Observe evaluated world/local bone poses, morphs, morph safety, rhythm, contact, pose intent, anatomy, floor/prop grounding, self-collision, physics simulation audit and fluidity.");
+        Add<CameraQuery>("camera", "Evaluate stage geometry, keypoint framing, ray visibility, camera orbit safety and camera craft audit (out-of-frame coverage, cut density, micro-zoom/jitter, orbit spin, parented drift).");
         Add<SeamRequest>("seam", "Review bone X and independent camera distance curve seams and optional proposals.");
         Add<ImpactArgs>("impact", "Preview spatial local and world impact of edits in memory without emitting an approval token.");
         Add<SnapshotArgs>("snapshot", "Capture a shot continuity snapshot with head/tail world poses, holds and replay checks.");
@@ -211,6 +211,16 @@ internal sealed class McpDirector : IMcpBridge
             try { MorphSafety.ValidateRequest(req.MorphSafety); }
             catch (InvalidDataException) { Arg(false); }
         }
+        if (req.Anatomy != null)
+            AnatomyAudit.ValidateRequest(req.Anatomy);
+        if (req.Floor != null)
+            FloorAudit.ValidateRequest(req.Floor);
+        if (req.SelfCollision != null)
+            SelfCollisionAudit.ValidateRequest(req.SelfCollision);
+        if (req.Physics != null)
+            PhysicsAudit.ValidateRequest(req.Physics);
+        if (req.Fluidity != null)
+            FluidityAudit.ValidateRequest(req.Fluidity);
         if (req.Rhythm != null)
         {
             if (req.Rhythm.Gait is { } g)
@@ -242,6 +252,8 @@ internal sealed class McpDirector : IMcpBridge
         foreach (var p in req!.Points)
             Arg(p != null && p.Name != null && p.Bone != null && p.Local != null);
         if (req.Orbit != null) Arg(req.Orbit.Pivot != null);
+        if (req.Craft != null)
+            CameraCraftAudit.ValidateRequest(req.Craft);
     }
 
     static void ValidateSeam(SeamRequest? req) =>
@@ -1222,6 +1234,66 @@ internal sealed class McpDirector : IMcpBridge
             "invalid camera cuts" => "invalid camera cuts",
             "duplicate camera cut frame" => "duplicate camera cut frame",
             "adjacent camera cuts" => "adjacent camera cuts",
+            "invalid rig override bone" => "invalid rig override bone",
+            "invalid rig override track" => "invalid rig override bone",
+            "invalid anatomy audit request" => "invalid anatomy audit request",
+            "invalid anatomy audit window" => "invalid anatomy audit window",
+            "invalid pelvisDropRatio" => "invalid pelvisDropRatio",
+            "invalid pelvisOffsetRatio" => "invalid pelvisOffsetRatio",
+            "invalid spineFlexMaxDeg" => "invalid spineFlexMaxDeg",
+            "invalid neckPitchMaxDeg" => "invalid neckPitchMaxDeg",
+            "invalid elbowNonHingeMaxDeg" => "invalid elbowNonHingeMaxDeg",
+            "invalid kneeNonHingeMaxDeg" => "invalid kneeNonHingeMaxDeg",
+            "invalid upperArmRestDeltaMaxDeg" => "invalid upperArmRestDeltaMaxDeg",
+            "invalid gimbalFlipMinDeg" => "invalid gimbalFlipMinDeg",
+            "invalid floor audit request" => "invalid floor audit request",
+            "invalid floor audit window" => "invalid floor audit window",
+            "invalid floorY" => "invalid floorY",
+            "invalid floorActor" => "invalid floorActor",
+            "invalid floor actor" => "invalid floor actor",
+            "invalid penetrationThreshold" => "invalid penetrationThreshold",
+            "invalid floatThreshold" => "invalid floatThreshold",
+            "invalid minFloatFrames" => "invalid minFloatFrames",
+            "invalid slideThreshold" => "invalid slideThreshold",
+            "nonfinite surface vertex" => "nonfinite surface vertex",
+            "invalid selfCollision audit request" => "invalid selfCollision audit request",
+            "invalid selfCollision audit window" => "invalid selfCollision audit window",
+            "invalid penetrationDepth" => "invalid penetrationDepth",
+            "invalid maxTriangles" => "invalid maxTriangles",
+            "invalid targetProps" => "invalid targetProps",
+            "invalid target prop actor" => "invalid target prop actor",
+            "selfCollision triangle budget" => "selfCollision triangle budget",
+            "invalid physics audit request" => "invalid physics audit request",
+            "invalid physics audit arguments" => "invalid physics audit arguments",
+            "invalid physics audit window" => "invalid physics audit window",
+            "invalid physics preRollFrames" => "invalid physics preRollFrames",
+            "invalid physics step" => "invalid physics step",
+            "invalid physics floorY" => "invalid physics floorY",
+            "invalid physics maxVertexSpeed" => "invalid physics maxVertexSpeed",
+            "invalid physics maxStretchRatio" => "invalid physics maxStretchRatio",
+            "invalid physics floorPenetrationDepth" => "invalid physics floorPenetrationDepth",
+            "invalid physics bodyPenetrationDepth" => "invalid physics bodyPenetrationDepth",
+            "invalid fluidity audit request" => "invalid fluidity audit request",
+            "invalid fluidity audit scene" => "invalid fluidity audit scene",
+            "invalid fluidity audit scope" => "invalid fluidity audit scope",
+            "invalid fluidity audit window" => "invalid fluidity audit window",
+            "stutterSlopeThreshold must be finite and in (0, 10)" => "stutterSlopeThreshold must be finite and in (0, 10)",
+            "stutterWarningRatio must be finite and in (0, 1]" => "stutterWarningRatio must be finite and in (0, 1]",
+            "deadFreezeFrames must be >= 2" => "deadFreezeFrames must be >= 2",
+            "maxBlinkFrames must be >= 1" => "maxBlinkFrames must be >= 1",
+            "eyeLeadWindowFrames must be >= 1" => "eyeLeadWindowFrames must be >= 1",
+            "simultaneousLandingMinTracks must be >= 2" => "simultaneousLandingMinTracks must be >= 2",
+            "invalid camera craft request" => "invalid camera craft request",
+            "invalid camera craft viewport" => "invalid camera craft viewport",
+            "invalid camera craft minShotFrames" => "invalid camera craft minShotFrames",
+            "invalid camera craft maxCutsPer1000Frames" => "invalid camera craft maxCutsPer1000Frames",
+            "invalid camera craft minOutOfFrameFrames" => "invalid camera craft minOutOfFrameFrames",
+            "invalid camera craft microZoomMaxDelta" => "invalid camera craft microZoomMaxDelta",
+            "invalid camera craft microJitterMaxDeg" => "invalid camera craft microJitterMaxDeg",
+            "invalid camera craft maxContinuousOrbitDeg" => "invalid camera craft maxContinuousOrbitDeg",
+            "invalid camera craft parentedManualKeyWarning" => "invalid camera craft parentedManualKeyWarning",
+            string s when s.StartsWith("invalid rig override track id ", StringComparison.Ordinal) => "invalid rig override bone",
+            string s when s.StartsWith("invalid anatomy ", StringComparison.Ordinal) => "invalid arguments",
             string s when s.StartsWith("manual lock ", StringComparison.Ordinal) => "manual lock",
             string s when s.StartsWith("outside selection ", StringComparison.Ordinal) => "outside selection",
             string s when s.StartsWith("ambiguous half turn ", StringComparison.Ordinal) => "ambiguous half turn",
